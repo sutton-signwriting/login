@@ -7,12 +7,13 @@ import { request as forward } from "node:http";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { testPostgres } from "./postgres.js";
+import { isInvalidAccessToken, PartnerAuthorizationRequired } from "../../src/partner/grants.js";
 import { PartnerSessions, type PartnerSession } from "../../src/partner/sessions.js";
 import { parseCookie } from "cookie";
 import * as oidc from "openid-client";
 import { httpsOrigin } from "./oidc-https.js";
 
-type ContinuedAuthorization = { sessionId: string; purpose: "step-up" | "silent" };
+type ContinuedAuthorization = { sessionId: string; purpose: "step-up" | "silent" | "renew-access" };
 
 function sessionId(req: Request) {
   return parseCookie(req.headers.cookie ?? "")["__Host-partner"] ?? "";
@@ -30,8 +31,7 @@ export function partnerAccount(sessions: PartnerSessions, configFor: (issuer: st
         profile = await oidc.fetchUserInfo(configFor(session.issuer), session.accessToken, session.sub);
       } catch (error) {
         // A session-bound token can expire with Login while the partner session remains live.
-        if (!(error instanceof oidc.WWWAuthenticateChallengeError && error.status === 401 &&
-            error.cause.some(c => c.scheme === "bearer" && c.parameters.error === "invalid_token"))) throw error;
+        if (!isInvalidAccessToken(error)) throw error;
       }
     }
     res.json({ account: session.account, iss: session.issuer, profile });
@@ -102,15 +102,17 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       if (continuation) {
         if (sessionId(req) !== continuation.sessionId) return res.sendStatus(403);
         const session = await sessions.use(continuation.sessionId, "background", (state, renewable) => {
-          if (state.issuer !== iss || state.sub !== sub) throw Error("Session binding mismatch");
+          if (state.issuer !== iss || state.sub !== sub || state.clientId !== config.clientMetadata().client_id) {
+            throw Error("Session binding mismatch");
+          }
           if (continuation.purpose === "step-up") {
             if (!hasRecentAuthentication(signedInAt, now)) throw Error("Stale authentication");
             state.recentAuthTime = signedInAt;
           }
-          if (!renewable) Object.assign(state, access);
+          if (!renewable || continuation.purpose === "renew-access") Object.assign(state, access);
         });
         if (!session) return res.sendStatus(403);
-        return continuation.purpose === "silent" ? res.sendStatus(204) : res.redirect(303, "/account");
+        return continuation.purpose === "step-up" ? res.redirect(303, "/account") : res.sendStatus(204);
       }
       const remembered = tokens.scope?.split(" ").includes(rememberScope) === true;
       const timing = { signedInAt, lastActivity: now, remembered };
@@ -189,6 +191,11 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   });
   app.get("/signed-out", (_req, res) => res.send("Signed out of partner"));
 
+  const handleExpiredAccess: ErrorRequestHandler = (error, req, res, next) => {
+    if (!(error instanceof PartnerAuthorizationRequired)) return next(error);
+    return authorize(req, res, configs.get(error.issuer)!, { sessionId: sessionId(req), purpose: "renew-access" });
+  };
+  app.use(handleExpiredAccess);
   app.use(partnerFailure);
 
   return { origin, database, key, pool, collectionReaders,

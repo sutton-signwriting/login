@@ -29,3 +29,9 @@ Use synthetic fixtures only. Never read, copy, or derive fixtures from real `sec
 - Two registered clients completed authorization against one isolated issuer. UserInfo returned universal grants and each client's own assignments across all five roles. A site, client ID and country supplied in the request did not change the result.
 - The partner's 45-second read cache remained usable after a regional admin grant was withdrawn. The next review was denied before mutation. A later UserInfo outage also left the review count unchanged.
 - Country and region bounds were checked against partner-owned entries. Only an explicit partner-side Collection Grant opened the matching private collection.
+- Typechecking and all 50 tests passed with zero skips after the review fixes.
+
+## Review
+
+- The standards and spec reviews found that a session could close while UserInfo was in flight and that expired tokens on a default partner session surfaced as an outage. The partner now rechecks local liveness before allowing the write and uses session-bound authorization to replace an invalid access token before retrying.
+- The standards review also identified a delayed grant read crossing its deadline and duplicate registered-site validation. The returned grants must still be fresh when delivered, and issuer and partner now share the site validator.

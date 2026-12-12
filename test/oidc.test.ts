@@ -461,12 +461,38 @@ test("a partner uses cached grants for reads and current authority over the reso
   assert.equal(await revisions(), 1);
 });
 
-test("sensitive partner writes require native recent authentication while ordinary writing continues", async t => {
-  const { partner, issuer, page, advance } = await timedPartner(t, true);
+test("a delayed UserInfo response cannot outlive the read deadline or local logout", async t => {
+  const { partner, issuer, page, config, advance } = await timedPartner(t);
   const db = new Pool({ ...issuer.database, maxUses: 1 });
   t.after(() => db.end());
   await db.query("INSERT INTO site_grants (account_id, site, scope, role) VALUES ($1, '*', 'global', 'admin')", [subject]);
-  await page.goto(partner.origin + "/start/login?renew=yes");
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  const post = (path: string) => page.request.post(partner.origin + path, {
+    headers: { origin: partner.origin }, maxRedirects: 0,
+  });
+  const challenge = await post("/review-decision/california");
+  await page.goto(challenge.headers().location);
+  const fetch = config[oidc.customFetch]!;
+  let beforeReturn: () => Promise<void> = () => advance(45);
+  config[oidc.customFetch] = async (url, init) => {
+    const response = await fetch(url, init);
+    if (url === config.serverMetadata().userinfo_endpoint) await beforeReturn();
+    return response;
+  };
+  assert.equal((await page.request.get(partner.origin + "/grants")).status(), 503);
+  beforeReturn = async () => { assert.equal((await post("/logout")).status(), 303); };
+  assert.equal((await post("/review-decision/california")).status(), 401);
+  const entry = await page.request.get(partner.origin + "/entries/california");
+  assert.equal((await entry.json()).revisions, 0);
+});
+
+test("sensitive partner writes require native recent authentication while ordinary writing continues", async t => {
+  const { partner, issuer, page, advance } = await timedPartner(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query("INSERT INTO site_grants (account_id, site, scope, role) VALUES ($1, '*', 'global', 'admin')", [subject]);
+  await page.goto(partner.origin + "/start/login");
   await signInAndConsent(page);
   const post = (path: string) => page.request.post(partner.origin + path, {
     headers: { origin: partner.origin }, maxRedirects: 0,
@@ -489,7 +515,14 @@ test("sensitive partner writes require native recent authentication while ordina
   await page.goto(challenge.headers().location);
   await enterCredentials(page);
   assert.equal(page.url(), partner.origin + "/account");
+  await advance(1501); // The step-up access token has expired. Authentication is still recent.
+  const read = await page.request.get(partner.origin + "/grants", { maxRedirects: 0 });
+  assert.equal(read.status(), 303);
   await advance(1801);
+  const renew = await post("/review-decision");
+  assert.equal(renew.status(), 303);
+  assert.equal(new URL(renew.headers().location).searchParams.has("max_age"), false);
+  assert.equal((await page.request.get(renew.headers().location)).status(), 204);
   assert.equal((await post("/review-decision")).status(), 204);
   await advance(1802);
   assert.equal((await post("/admin-delete")).status(), 303);

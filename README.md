@@ -97,7 +97,7 @@ Run staging at `https://login-test.signwriting.org` as `svc-login-test` with its
 
 ### Site-Scoped Grants
 
-UserInfo includes a `site_grants` array for the authenticated subject. Login resolves the access token's client ID to its registered site. It returns assignments for that site and universal assignments (`*`). An empty array conveys no authority. Each assignment has one role (`view`, `add`, `edit`, `manage` or `admin`) and one geographic scope. Example UserInfo assignments follow.
+UserInfo includes a `site_grants` array for the authenticated subject. Login resolves the access token's client ID to its registered site. It returns assignments for that site and universal assignments (`*`). An empty array conveys no authority. Each assignment has one role (`view`, `add`, `edit`, `manage` or `admin`) and one geographic scope.
 
 ```json
 [
@@ -109,7 +109,7 @@ UserInfo includes a `site_grants` array for the authenticated subject. Login res
 
 On the partner server, set the trusted `site` in the client metadata passed to `openid-client` discovery. For ordinary UI and reads, use `PartnerSessions.readSiteGrants(handle)`. It caches grants for up to 45 seconds on the server-side session, bounded by the token and session deadlines. Closing the session also disables its cache.
 
-Before a privileged write, call `PartnerSessions.authorizeSiteWrite(handle, requiredRole, resourceGeography, recentAuthRequired)`. The handler supplies the role for its action and loads the target's geography from partner-owned data. The check matches the exact required role. A country grant covers its subdivisions and a region grant covers only that subdivision. Require recent authentication for administrative actions. Complete step-up when requested and repeat the check before committing. Apply the mutation only on an explicit `allow`. An issuer or validation error defers the write.
+Before a privileged write, call `PartnerSessions.authorizeSiteWrite(handle, requiredRole, resourceGeography, recentAuthRequired)`. The handler supplies the role for its action and loads the target's geography from partner-owned data. The check matches the exact required role. A country grant covers its subdivisions and a region grant covers only that subdivision. Require recent authentication for administrative actions. Complete step-up when requested and repeat the check before committing. Apply the mutation immediately on an explicit `allow`. For a resource whose geography can change concurrently, commit against the same resource version that was checked. Partners that serialize mutations with local logout should lock and check the live session in their own write transaction. If UserInfo rejects the access token as invalid, the grant methods raise `PartnerAuthorizationRequired`. Start a new authorization-code flow bound to the live session, validate the returned identity and retry the grant check. Other issuer or validation errors defer the write.
 
 SignPuddle checks private collection access against its own Collection Grants for the signed-in account and target collection. A Site-Scoped Grant conveys geographic authority only.
 

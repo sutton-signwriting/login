@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import * as oidc from "openid-client";
-import { covers, currentSiteGrants, registeredSite, type Geography, type SiteGrant, type SiteRole } from "./grants.js";
+import { currentSiteGrants, PartnerAuthorizationRequired, registeredSite } from "./grants.js";
+import { covers, type Geography, type SiteGrant, type SiteRole } from "../site-grants.js";
 import { hasRecentAuthentication, sessionDeadline, type ApplicationSession } from "../oidc/session-policy.js";
 
 export interface PartnerSession extends ApplicationSession {
@@ -82,18 +83,27 @@ export class PartnerSessions {
     const updated = await this.pool.query(`UPDATE partner_sessions
       SET state = jsonb_set(state, '{grantCache}', $2::jsonb) WHERE id = $1 AND NOT closing`,
       [id, { site, expiresAt, grants }]);
-    return updated.rowCount ? grants : undefined;
+    if (!updated.rowCount) return undefined;
+    const receivedAt = Math.floor(Date.now() / 1000);
+    if (receivedAt >= sessionDeadline(session)) return undefined;
+    if (receivedAt >= session.accessExpiresAt) throw new PartnerAuthorizationRequired(session.issuer);
+    if (receivedAt >= expiresAt) throw Error("Grant read deadline elapsed");
+    return grants;
   }
 
   // The handler supplies the operation's role and the location of the stored resource.
   async authorizeSiteWrite(id: string, role: Exclude<SiteRole, "view">, resource: Geography, recentAuthRequired: boolean) {
     const session = await this.use(id, "user");
     if (!session) return { decision: "sign-in" } as const;
-    const needsStepUp = () => recentAuthRequired && !hasRecentAuthentication(session.recentAuthTime, Math.floor(Date.now() / 1000));
-    if (needsStepUp()) return { decision: "step-up", session } as const;
+    const needsStepUp = (now: number) => recentAuthRequired && !hasRecentAuthentication(session.recentAuthTime, now);
+    if (needsStepUp(Math.floor(Date.now() / 1000))) return { decision: "step-up", session } as const;
     const grants = await currentSiteGrants(this.client(session), session.accessToken, session.sub);
-    if (Math.floor(Date.now() / 1000) >= sessionDeadline(session)) return { decision: "sign-in" } as const;
-    if (needsStepUp()) return { decision: "step-up", session } as const;
+    // Logout may have closed this local session while UserInfo was in flight.
+    const live = await this.pool.query("SELECT 1 FROM partner_sessions WHERE id = $1 AND NOT closing", [id]);
+    const now = Math.floor(Date.now() / 1000);
+    if (!live.rowCount || now >= sessionDeadline(session)) return { decision: "sign-in" } as const;
+    if (needsStepUp(now)) return { decision: "step-up", session } as const;
+    if (now >= session.accessExpiresAt) throw new PartnerAuthorizationRequired(session.issuer);
     return { decision: grants.some(grant => covers(grant, role, resource)) ? "allow" : "deny" } as const;
   }
 

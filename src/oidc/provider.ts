@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import Provider, { errors, interactionPolicy, type JWK } from "oidc-provider";
 import type { Pool } from "pg";
 import type { Accounts } from "../accounts/accounts.js";
+import { isRegisteredSite } from "../site-grants.js";
 import { browserToken, sessionCookie } from "../web/form-protection.js";
 import type { Profiles } from "../accounts/profiles.js";
 import locales from "../web/locales.json" with { type: "json" };
@@ -37,8 +38,7 @@ function readIssuerFile(path: string): IssuerFile {
     if (!Array.isArray(file.cookieKeys) || !file.cookieKeys.length ||
       !file.cookieKeys.every(key => typeof key === "string" && key.length >= 32)) throw Error("Configure issuer cookie keys.");
     for (const client of file.clients) {
-      if (!client.id || typeof client.site !== "string" || !client.site || client.site.trim() !== client.site ||
-        client.site === "*" || typeof client.secret !== "string" || client.secret.length < 32 ||
+      if (!client.id || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
         ![client.redirectUri, client.postLogoutUri].every(uri => new URL(uri).protocol === "https:")) {
         throw Error("Invalid OIDC partner registration.");
       }
