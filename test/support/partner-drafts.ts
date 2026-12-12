@@ -74,20 +74,19 @@ export async function partnerDrafts(app: Express, pool: Pool, sessions: PartnerS
     if (authority.decision === "sign-in") return res.sendStatus(401);
     if (authority.decision !== "allow") return res.sendStatus(403);
 
-    // Check the local grant and session in the same statement that moves the draft into the collection.
-    const result = await pool.query(`
-      WITH saved AS (
-        DELETE FROM writer_drafts AS draft WHERE collection_id = $1 AND EXISTS (
-          SELECT 1 FROM collection_edit_grants AS permission JOIN partner_sessions AS session
-            ON session.state->>'issuer' = permission.issuer AND session.state->>'sub' = permission.subject
-          WHERE session.id = $2 AND NOT session.closing AND permission.collection_id = draft.collection_id
-            AND permission.issuer = draft.issuer AND permission.subject = draft.subject
-          FOR UPDATE OF session FOR KEY SHARE OF permission
-        )
+    const result = await sessions.withLiveSession(id, (db, session) => db.query(`
+      WITH permitted AS (
+        SELECT collection_id, issuer, subject FROM collection_edit_grants
+        WHERE collection_id = $1 AND issuer = $2 AND subject = $3 FOR KEY SHARE
+      ), saved AS (
+        DELETE FROM writer_drafts AS draft USING permitted
+        WHERE draft.collection_id = permitted.collection_id
+          AND draft.issuer = permitted.issuer AND draft.subject = permitted.subject
         RETURNING draft.body
       )
       UPDATE draft_collections SET body = saved.body FROM saved WHERE id = $1
-    `, [req.params.id, id]);
+    `, [req.params.id, session.issuer, session.sub]));
+    if (!result) return res.sendStatus(401);
     return res.sendStatus(result.rowCount ? 204 : 403);
   });
 }

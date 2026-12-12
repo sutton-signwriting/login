@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import * as oidc from "openid-client";
 import { currentSiteGrants, PartnerAuthorizationRequired, registeredSite } from "./grants.js";
 import { covers, type Geography, type SiteGrant, type SiteRole } from "../site-grants.js";
@@ -111,6 +111,30 @@ export class PartnerSessions {
     if (needsStepUp(now)) return { decision: "step-up", session } as const;
     if (now >= session.accessExpiresAt) throw new PartnerAuthorizationRequired(session.issuer);
     return { decision: grants.some(grant => covers(grant, role, resource)) ? "allow" : "deny" } as const;
+  }
+
+  // Run a local mutation under the session lock so logout and the mutation are ordered.
+  async withLiveSession<T>(id: string, mutate: (db: PoolClient, session: PartnerSession) => Promise<T>) {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      const { rows: [row] } = await db.query<Pick<SessionRow, "state">>(
+        "SELECT state FROM partner_sessions WHERE id = $1 AND NOT closing FOR UPDATE", [id]);
+      if (row && Math.floor(Date.now() / 1000) < sessionDeadline(row.state)) {
+        const result = await mutate(db, row.state);
+        if (Math.floor(Date.now() / 1000) < sessionDeadline(row.state)) {
+          await db.query("COMMIT");
+          return result;
+        }
+      }
+      await db.query("ROLLBACK");
+      return undefined;
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    } finally {
+      db.release();
+    }
   }
 
   async close(id: string) {

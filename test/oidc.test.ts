@@ -328,10 +328,20 @@ async function timedPartner(t: TestContext, allowRenewal = false, accountWorker?
   return { partner, issuer, page, config, advance, issued: issuer.issued, start };
 }
 
+function writerDraft(page: Page, origin: string) {
+  const collection = origin + "/collections/writing";
+  const url = collection + "/draft";
+  const headers = { origin };
+  return {
+    url, collection,
+    update: (body: string) => page.request.put(url, { headers, data: { body } }),
+    save: () => page.request.post(url + "/save", { headers, maxRedirects: 0 }),
+  };
+}
+
 test("a writer resumes a draft after token expiry, session expiry and a change to their Global Account", async t => {
   const { partner, issuer, page, advance } = await timedPartner(t);
-  const draft = partner.origin + "/collections/writing/draft";
-  const update = (body: string) => page.request.put(draft, { headers: { origin: partner.origin }, data: { body } });
+  const { url: draft, update } = writerDraft(page, partner.origin);
   await page.goto(partner.origin + "/start/login");
   await signInAndConsent(page);
 
@@ -380,11 +390,8 @@ test("saving a draft requires current Site-Scoped and Collection Grants", async 
   await grantCollectionEdit();
   await page.goto(partner.origin + "/start/login");
   await signInAndConsent(page);
-  const collection = partner.origin + "/collections/writing";
-  const draft = collection + "/draft";
-  const save = () => page.request.post(draft + "/save", { headers: { origin: partner.origin }, maxRedirects: 0 });
+  const { url: draft, collection, update, save } = writerDraft(page, partner.origin);
   const read = async (url: string) => (await page.request.get(url)).json();
-  const update = (body: string) => page.request.put(draft, { headers: { origin: partner.origin }, data: { body } });
 
   await advance(600);
   assert.equal((await update("First entry")).status(), 204);
@@ -434,30 +441,75 @@ test("a draft is private to its issuer and subject even among collection editors
     await partner.pool.query("INSERT INTO collection_edit_grants VALUES ('writing', $1, $2)", [origin, sub]);
   }
 
-  const collection = partner.origin + "/collections/writing";
-  const draft = collection + "/draft";
-  const headers = { origin: partner.origin };
+  const { url: draft, collection, update, save } = writerDraft(page, partner.origin);
   await page.goto(partner.origin + "/start/login");
   await signInAndConsent(page);
-  assert.equal((await page.request.put(draft, { headers, data: { body: "Owner draft" } })).status(), 204);
+  assert.equal((await update("Owner draft")).status(), 204);
 
-  const other = await page.context().browser()!.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
-  await other.goto(partner.origin + "/start/login");
-  await signInAndConsent(other, otherEmail);
+  const signOutOfFirstIssuer = async () => {
+    await page.goto(issuer.origin + "/en/account");
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  };
+  await signOutOfFirstIssuer();
+  await until(async () => (await page.request.get(draft)).status() === 401);
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page, otherEmail);
   for (const [iss, sub] of [[issuer.origin, otherSubject], [secondIssuer.origin, subject]]) {
     if (iss === secondIssuer.origin) {
-      await other.goto(partner.origin + "/start/second");
-      await signInAndConsent(other);
+      await page.goto(partner.origin + "/start/second");
+      await signInAndConsent(page);
     }
-    const account = await (await other.request.get(partner.origin + "/account")).json();
+    const account = await (await page.request.get(partner.origin + "/account")).json();
     assert.equal(account.iss, iss);
     assert.equal(account.profile.sub, sub);
-    assert.equal((await other.request.get(draft)).status(), 404);
-    assert.equal((await other.request.post(draft + "/save", { headers })).status(), 403);
-    assert.deepEqual(await (await other.request.get(collection + "/content")).json(), { body: "" });
-    assert.equal((await other.request.put(draft, { headers, data: { body: "Separate draft" } })).status(), 204);
+    assert.equal((await page.request.get(draft)).status(), 404);
+    assert.equal((await save()).status(), 403);
+    assert.deepEqual(await (await page.request.get(collection + "/content")).json(), { body: "" });
+    assert.equal((await update("Separate draft")).status(), 204);
   }
+  await signOutOfFirstIssuer();
+  await page.goto(partner.origin + "/start/login");
+  await enterCredentials(page);
+  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
   assert.deepEqual(await (await page.request.get(draft)).json(), { body: "Owner draft" });
+});
+
+test("a save delayed past the application deadline leaves the draft and collection intact", async t => {
+  const { partner, issuer, page, start, advance } = await timedPartner(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query("INSERT INTO site_grants (account_id, site, scope, role) VALUES ($1, '*', 'global', 'edit')", [subject]);
+  await partner.pool.query("INSERT INTO collection_edit_grants VALUES ('writing', $1, $2)", [issuer.origin, subject]);
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  const { url: draft, collection, update, save } = writerDraft(page, partner.origin);
+  assert.equal((await update("Pending draft")).status(), 204);
+  await partner.pool.query("UPDATE partner_sessions SET state = jsonb_set(state, '{signedInAt}', to_jsonb($1::bigint))",
+    [start / 1000 - 8 * 3600 + 1]);
+
+  const lock = await partner.pool.connect();
+  let saving: ReturnType<typeof save>;
+  try {
+    await lock.query("BEGIN");
+    await lock.query("SELECT 1 FROM draft_collections WHERE id = 'writing' FOR NO KEY UPDATE");
+    const { rows: [{ pid }] } = await lock.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    saving = save();
+    await until(async () => {
+      const { rows: [{ blocked }] } = await partner.pool.query<{ blocked: boolean }>(`
+        SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked
+      `, [pid]);
+      return blocked;
+    }, "Expected the collection write to wait for the lock");
+    await advance(1);
+  } finally {
+    await lock.query("ROLLBACK");
+    lock.release();
+  }
+  assert.equal((await saving).status(), 401);
+
+  assert.equal((await page.request.get(partner.origin + "/start/login")).status(), 200);
+  assert.deepEqual(await (await page.request.get(draft)).json(), { body: "Pending draft" });
+  assert.deepEqual(await (await page.request.get(collection + "/content")).json(), { body: "" });
 });
 
 test("issuer tokens last ten minutes and silent authorization leaves the issuer idle deadline unchanged", async t => {
@@ -939,12 +991,12 @@ test("a closed browser's partner sessions and cached grants end on issuer revoca
   assert.deepEqual(new Set(await partner.storedSessions()), new Set(sessions.filter(session => session !== first)));
 });
 
-async function until(check: () => Promise<boolean>) {
+async function until(check: () => Promise<boolean>, message = "Expected observable logout state was not reached") {
   for (let i = 0; i < 160; i++) {
     if (await check()) return;
     await new Promise(resolve => setTimeout(resolve, 30));
   }
-  assert.fail("Expected observable logout state was not reached");
+  assert.fail(message);
 }
 
 for (const entry of ["account", "OIDC"]) {
