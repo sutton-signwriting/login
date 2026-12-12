@@ -1,6 +1,7 @@
 # 24. Unify admin destinations across locales
 
-**Status:** open
+**Status:** done
+**Implementation:** `caa3749`, `765b50f`
 **Blocked by:** 23
 
 ## Goal
@@ -15,7 +16,21 @@ Give one module ownership of approved admin destinations so localized links, Exp
 
 ## Acceptance Criteria
 
-- [ ] One module owns the approved admin destination definitions across all four supported locales.
-- [ ] Localized account links, web routes, and OIDC redirect/return handling derive from that module without hand-maintained parallel lists.
-- [ ] All existing admin navigation, step-up return URLs, and ADRs remain intact.
-- [ ] Typecheck and full test suite pass.
+- [x] One module owns the approved admin destination definitions across all four supported locales.
+- [x] Localized account links, web routes, and OIDC redirect/return handling derive from that module without hand-maintained parallel lists.
+- [x] All existing admin navigation, step-up return URLs, and ADRs remain intact.
+- [x] Typecheck and full test suite pass.
+
+## Verification
+
+Typechecking and all 97 tests passed. The new browser test follows all three account links in English, Arabic, Portuguese and Brazilian Portuguese with JavaScript disabled. It checks each step-up return URI and locale and confirms the issuer accepts the request. After review, typechecking and all four focused admin browser tests passed again.
+
+## Review
+
+### Standards
+
+No documented violations. The follow-up bundles each localized destination with its page context so handlers receive them together.
+
+### Spec
+
+No gaps found. Account navigation and route access use the same authorization checks. The registry preserves link order and supplies all 12 OIDC return targets.
