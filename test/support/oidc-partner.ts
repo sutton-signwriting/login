@@ -15,6 +15,7 @@ import { PartnerSessions, type PartnerSession } from "../../src/partner/sessions
 import { parseCookie } from "cookie";
 import * as oidc from "openid-client";
 import { httpsOrigin } from "./oidc-https.js";
+import { partnerDrafts } from "./partner-drafts.js";
 
 type ContinuedAuthorization = { sessionId: string; purpose: "step-up" | "silent" | "renew-access" };
 
@@ -87,6 +88,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   loopback.use(partnerFailure);
   const key = randomBytes(32).toString("base64url");
   const sessions = new PartnerSessions(pool, issuer => configs.get(issuer)!, key);
+  await partnerDrafts(app, pool, sessions, origin, sessionId);
   const accounts = new Map<string, string>();
   const cookie = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
 
