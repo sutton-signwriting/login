@@ -1,11 +1,5 @@
 BEGIN;
 
--- The web grant writer can mutate only these rows. CHECK OPTION also checks the
--- proposed geography when a row is inserted or updated through the view.
-CREATE OR REPLACE VIEW web_site_grants AS
-  SELECT * FROM site_grants WHERE scope IN ('country', 'region')
-  WITH CASCADED CHECK OPTION;
-
 CREATE TABLE IF NOT EXISTS operator_audit (
   event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   operator text NOT NULL,

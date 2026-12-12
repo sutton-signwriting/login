@@ -1,0 +1,105 @@
+import type { Pool, PoolClient } from "pg";
+import { liveAccountSession } from "./accounts/accounts.js";
+import { digest } from "./accounts/proofs.js";
+import { hasRecentAuthentication } from "./oidc/session-policy.js";
+import { Places } from "./places/reference.js";
+import { covers, type SiteGrant } from "./site-grants.js";
+
+export type LocalGrant = Exclude<SiteGrant, { scope: "global" }>;
+type Assignment = LocalGrant & { grant_id: string };
+type Mutation =
+  | { action: "create"; proposed: LocalGrant }
+  | { action: "update"; grantId: string; proposed: LocalGrant }
+  | { action: "remove"; grantId: string };
+type ActingSession = { token: string; uid: string; accountId: string; authTime: number | undefined };
+
+export function canDelegate(admins: SiteGrant[], grant: LocalGrant) {
+  return admins.some(admin => (admin.site === "*" || admin.site === grant.site) && covers(admin, "admin", grant));
+}
+
+export class DelegatedGrants {
+  constructor(private readonly pool: Pool, private readonly now: () => Date) {}
+
+  async administrators(account: string, db: Pick<Pool, "query"> = this.pool) {
+    const { rows } = await db.query<SiteGrant>(`SELECT scope, site, role, country, region FROM site_grants
+      WHERE account_id = $1 AND role = 'admin'`, [account]);
+    return rows;
+  }
+
+  async registeredSites(db: Pick<Pool, "query"> = this.pool, lock = false) {
+    const { rows: [row] } = await db.query<{ sites: string[] }>(
+      "SELECT sites FROM oidc_registered_sites WHERE singleton" + (lock ? " FOR SHARE" : ""));
+    return row?.sites ?? [];
+  }
+
+  async assignments(target: string, admins: SiteGrant[]) {
+    const { rows } = await this.pool.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
+      FROM web_site_grants WHERE account_id = $1 ORDER BY country, region, site, role`, [target]);
+    return rows.filter(grant => canDelegate(admins, grant));
+  }
+
+  async recent(session: ActingSession, db?: PoolClient) {
+    const connection = db ?? this.pool;
+    const now = this.now();
+    const { rowCount } = await connection.query(`SELECT 1 FROM account_sessions
+      JOIN oidc_session_bindings USING (token_hash)
+      WHERE token_hash = $1 AND account_id = $3 AND uid = $4 AND ${liveAccountSession("$2")}
+      ${db ? "FOR SHARE OF account_sessions, oidc_session_bindings" : ""}`,
+    [digest(session.token), now, session.accountId, session.uid]);
+    return rowCount === 1 && hasRecentAuthentication(session.authTime, Math.floor(this.now().getTime() / 1000));
+  }
+
+  async mutate(session: ActingSession, target: string, mutation: Mutation) {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      // Locking the view also locks its base table. This serializes checks and writes
+      // with other web changes and operator revocations using the same table lock.
+      await db.query("LOCK TABLE web_site_grants IN SHARE ROW EXCLUSIVE MODE");
+      const outcome = await this.change(db, session, target, mutation);
+      await db.query("COMMIT");
+      return outcome;
+    } catch (error) {
+      await db.query("ROLLBACK");
+      const code = (error as { code?: string }).code;
+      if (code === "23505") return "duplicate";
+      if (code === "23503") return "invalid";
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+
+  private async change(db: PoolClient, session: ActingSession, target: string, mutation: Mutation) {
+    const admins = await this.administrators(session.accountId, db);
+    if (mutation.action !== "create") {
+      const { rows: [existing] } = await db.query<Assignment>(`SELECT scope, site, role, country, region
+        FROM web_site_grants WHERE account_id = $1 AND grant_id = $2`, [target, mutation.grantId]);
+      if (!existing || !canDelegate(admins, existing)) return "forbidden";
+    }
+    if (mutation.action !== "remove") {
+      const grant = mutation.proposed;
+      if (!canDelegate(admins, grant)) return "forbidden";
+      if (grant.site !== "*" && !(await this.registeredSites(db, true)).includes(grant.site)) return "invalid";
+      const selection = await new Places(db).validate(grant.country, grant.scope === "region" ? grant.region : undefined);
+      if (!selection.valid) return "invalid";
+    }
+    // Check after waiting on authority and reference data, immediately before writing.
+    if (!await this.recent(session, db)) return "reauthenticate";
+    if (mutation.action === "remove") {
+      await db.query("DELETE FROM web_site_grants WHERE account_id = $1 AND grant_id = $2", [target, mutation.grantId]);
+    } else {
+      const { scope, site, role, country } = mutation.proposed;
+      const values = [target, scope, site, role, country, mutation.proposed.scope === "region" ? mutation.proposed.region : null];
+      if (mutation.action === "create") {
+        await db.query(`INSERT INTO web_site_grants (account_id, scope, site, role, country, region)
+          VALUES ($1, $2, $3, $4, $5, $6)`, values);
+      } else {
+        // A previously rendered edit or removal can only act on the version it displayed.
+        await db.query(`UPDATE web_site_grants SET scope = $2, site = $3, role = $4, country = $5, region = $6,
+          grant_id = gen_random_uuid() WHERE account_id = $1 AND grant_id = $7`, [...values, mutation.grantId]);
+      }
+    }
+    return "saved";
+  }
+}

@@ -1,0 +1,93 @@
+{% extends "layout.njk" %}
+{% block content %}
+  <h1>{{ title }}</h1>
+  {% if authorize %}
+    <p>{{ messages.grantRecentAuthentication }}</p>
+    <p><a href="{{ authorize }}">{{ messages.grantAuthenticate }}</a></p>
+  {% elif problem and not countries %}
+    <p role="alert">{{ problem }}</p>
+    <p><a href="{{ path }}{% if target %}?target={{ target }}{% endif %}">{{ messages.manageGrants }}</a></p>
+  {% else %}
+    {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+    <form method="get" action="{{ path }}">
+      <label for="target">{{ messages.accountUuid }}</label>
+      <input id="target" name="target" value="{{ target }}" maxlength="36" required>
+      <button>{{ messages.grantFind }}</button>
+    </form>
+    {% if target %}
+      {% if assignments.length %}
+        <ul>
+          {% for assignment in assignments %}
+            <li>
+              <a href="{{ path }}?target={{ target }}&amp;grant={{ assignment.grant_id }}">
+                {{ messages.grantEdit }} <bdi>{{ assignment.region or assignment.country }}</bdi> ·
+                {% if assignment.site == "*" %}{{ messages.grantAllSites }}{% else %}<bdi>{{ assignment.site }}</bdi>{% endif %} ·
+                {{ assignment.role }}
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+      {% if selected %}
+        <h2>{{ messages.grantEdit }}</h2>
+        <p><a href="{{ path }}?target={{ target }}">{{ messages.grantAssign }}</a></p>
+      {% else %}
+        <h2>{{ messages.grantAssign }}</h2>
+      {% endif %}
+      {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
+      <form method="get" action="{{ path }}">
+        <input type="hidden" name="target" value="{{ target }}">
+        {% if selected %}<input type="hidden" name="grant" value="{{ selected.grant_id }}">{% endif %}
+        {% include "country-field.njk" %}
+        <button>{{ messages.useCountry }}</button>
+      </form>
+      {% if selectedCountry and sites.length %}
+        <form method="post" action="{{ path }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="target" value="{{ target }}">
+          <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+          {% if selected %}<input type="hidden" name="grant" value="{{ selected.grant_id }}">{% endif %}
+          <fieldset>
+            <legend>{{ selectedCountry.name }}</legend>
+            <label for="region">{{ messages.subdivision }}</label>
+            <select id="region" name="region"{% if not wholeCountry %} required{% endif %}>
+              {% if wholeCountry %}<option value="">{{ messages.grantWholeCountry }}</option>
+              {% else %}<option value="" disabled{% if not region %} selected{% endif %}>{{ messages.noSelection }}</option>{% endif %}
+              {% for option in subdivisions %}
+                <option value="{{ option.code }}"{% if option.code == region %} selected{% endif %}>{{ option.name }}</option>
+              {% endfor %}
+            </select>
+            <label for="site">{{ messages.grantSite }}</label>
+            <select id="site" name="site" required>
+              <option value="">{{ messages.noSelection }}</option>
+              {% for site in sites %}
+                <option value="{{ site }}"{% if site == selected.site %} selected{% endif %}>{% if site == "*" %}{{ messages.grantAllSites }}{% else %}{{ site }}{% endif %}</option>
+              {% endfor %}
+            </select>
+            <label for="role">{{ messages.grantRole }}</label>
+            <select id="role" name="role" required>
+              <option value="">{{ messages.noSelection }}</option>
+              {% for role in roles %}
+                <option value="{{ role }}"{% if role == selected.role %} selected{% endif %}>{{ role }}</option>
+              {% endfor %}
+            </select>
+            {% if selected %}
+              <button name="action" value="update">{{ messages.grantUpdate }}</button>
+            {% else %}
+              <button name="action" value="create">{{ messages.grantAssign }}</button>
+            {% endif %}
+          </fieldset>
+        </form>
+      {% endif %}
+      {% if selected %}
+        <form method="post" action="{{ path }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="target" value="{{ target }}">
+          <input type="hidden" name="grant" value="{{ selected.grant_id }}">
+          <button name="action" value="remove">{{ messages.grantRemove }}</button>
+        </form>
+      {% endif %}
+    {% endif %}
+  {% endif %}
+  <p><a href="{{ base }}/account">{{ messages.account }}</a></p>
+{% endblock %}

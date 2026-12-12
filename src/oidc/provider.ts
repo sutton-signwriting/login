@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import Provider, { errors, interactionPolicy, type JWK } from "oidc-provider";
 import type { Pool } from "pg";
@@ -11,6 +12,7 @@ import { defaultLimits, rememberedLimits, rememberScope, sessionDeadline } from 
 import { installTokenTransactions, tokenDatabase } from "./token-transaction.js";
 import { LogoutDeliveries } from "./logout.js";
 import { postgresAdapter } from "./adapter.js";
+import { grantManagementClient, grantManagementPath } from "./grant-management.js";
 
 interface Registration {
   id: string;
@@ -44,7 +46,7 @@ function readIssuerFile(path: string): IssuerFile {
       if (logout.hostname !== "127.0.0.1" || !["http:", "https:"].includes(logout.protocol) ||
           logout.username || logout.password || logout.hash) throw Error("Invalid loopback logout URI.");
       client.backchannelLogoutUri = logout.href;
-      if (!client.id || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
+      if (!client.id || client.id === grantManagementClient || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
         ![client.redirectUri, client.postLogoutUri].every(uri => new URL(uri).protocol === "https:")) {
         throw Error("Invalid OIDC partner registration.");
       }
@@ -86,16 +88,31 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     fetch: deliveries.fetch,
     clockTolerance: 0,
     jwks, adapter: name => postgresAdapter(pool, name),
-    clients: clients.map(client => ({
+    clients: [...clients.map(client => ({
       client_id: client.id, client_secret: client.secret, require_auth_time: true, site: client.site,
       grant_types: client.allowRenewal === true ? ["authorization_code", "refresh_token"] : ["authorization_code"],
       backchannel_logout_uri: client.backchannelLogoutUri, backchannel_logout_session_required: true,
       redirect_uris: [client.redirectUri], post_logout_redirect_uris: [client.postLogoutUri],
-    })),
+    })), {
+      client_id: grantManagementClient,
+      client_secret: randomBytes(32).toString("base64url"),
+      response_types: ["none"], grant_types: [],
+      redirect_uris: locales.locales.map(locale => origin + "/" + locale.bcp47 + grantManagementPath),
+    }],
     extraClientMetadata: { properties: ["site"] },
     cookies: { keys: cookieKeys, long: { secure: true, signed: true }, short: { secure: true, signed: true } },
     clientAuthMethods: ["client_secret_basic"],
-    responseTypes: ["code"],
+    responseTypes: ["code", "none"],
+    async loadExistingGrant(ctx) {
+      if (ctx.oidc.client!.clientId === grantManagementClient) {
+        // Login consumes its own issuer session. The same-origin request issues no token.
+        const grant = new ctx.oidc.provider.Grant({ accountId: ctx.oidc.account!.accountId, clientId: grantManagementClient });
+        grant.addOIDCScope("openid");
+        return grant;
+      }
+      const id = ctx.oidc.result?.consent?.grantId ?? ctx.oidc.session!.grantIdFor(ctx.oidc.client!.clientId);
+      return id ? ctx.oidc.provider.Grant.find(id) : undefined;
+    },
     async expiresWithSession(ctx, source) {
       if (!source.scopes.has("offline_access")) return true;
       // Native reuse revokes the entire grant. Give each renewable sign-in its own

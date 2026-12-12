@@ -22,6 +22,8 @@
     {% include "profile-form.njk" %}
   {% elif pagePath == "/account" %}
     {% include "profile-summary.njk" %}
+    <p>{{ messages.accountUuid }} <bdi>{{ accountId }}</bdi></p>
+    {% if manageGrants %}<p><a href="{{ base }}/admin/grants">{{ messages.manageGrants }}</a></p>{% endif %}
     <p><a href="{{ base }}/change-email">{{ messages.changeEmail }}</a></p>
     <form method="post" action="{{ base }}/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -1,4 +1,5 @@
 import type Provider from "oidc-provider";
+import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { Router, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
 import { Accounts, canonicalEmail, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
@@ -19,9 +20,11 @@ function validToken(token: unknown) {
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
   accounts: Accounts, profiles: Profiles, placeOptions: ReturnType<typeof localizedPlaceOptions>,
-  origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices, issuer?: Provider) {
+  origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices,
+  administration?: { issuer: Provider; grants: DelegatedGrants }) {
   const base = "/" + locale;
   const router = Router();
+  const issuer = administration?.issuer;
   const recoveryTitles = {
     "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange,
@@ -212,6 +215,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     page(request, response, {
       shared, location, username: current.profile.username,
+      accountId: current.id, manageGrants: !!(await administration?.grants.administrators(current.id))?.length,
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });
   });

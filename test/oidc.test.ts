@@ -36,7 +36,7 @@ type FixturePartner = { origin: string; backchannelLogoutUri: string };
 const discoveryPartner = { origin: "https://partner.example.test", backchannelLogoutUri: "http://127.0.0.1:1/logout" };
 
 async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner, host = "127.0.0.1",
-  clock?: number, allowRenewal = false, second?: FixturePartner) {
+  clock?: number, allowRenewal = false, second?: FixturePartner, restrictedWebRole = false) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config } = await testPostgres(t);
@@ -45,6 +45,11 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   await pool.query(await readFile("db/oidc.sql", "utf8"));
   importTestPlaces(config);
   await pool.query(await readFile("db/site-grants.sql", "utf8"));
+  if (restrictedWebRole) {
+    await pool.query(`CREATE ROLE login_web LOGIN;
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO login_web;
+      REVOKE INSERT, UPDATE, DELETE ON site_grants FROM login_web`);
+  }
   await pool.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1, $2, '')",
     [subject, email]);
   await pool.query("INSERT INTO account_passwords VALUES ($1, $2)", [subject, await argon2.hash(password)]);
@@ -86,7 +91,8 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   async function start() {
     const { child, port, stop } = await startWorker("issuer", {
       env: { ...process.env, ...(clock === undefined ? {} : { TEST_CLOCK: String(clock) }), LOGIN_ORIGIN: origin, LOGIN_OIDC_FILE: file,
-        PGHOST: config.host, PGPORT: String(config.port), PGDATABASE: config.database, PGUSER: config.user },
+        PGHOST: config.host, PGPORT: String(config.port), PGDATABASE: config.database,
+        PGUSER: restrictedWebRole ? "login_web" : config.user },
     }, chunk => { logs += chunk; });
     upstream = "http://127.0.0.1:" + port;
     return {
@@ -140,7 +146,7 @@ test("issuer discovery advertises stable HTTPS endpoints and the configured publ
     "revocation_endpoint", "jwks_uri"]) assert.equal(new URL(metadata[field]).origin, issuer.origin);
   assert.equal(metadata.backchannel_logout_supported, true);
   assert.equal(metadata.backchannel_logout_session_supported, true);
-  assert.deepEqual(metadata.response_types_supported, ["code"]);
+  assert.deepEqual(metadata.response_types_supported, ["code", "none"]);
   const { keys } = await (await issuer.request(metadata.jwks_uri)).json();
   assert.deepEqual(keys.map((key: JsonWebKey & { kid: string }) => [key.kid, key.n, key.d]),
     [[issuer.jwk.kid, issuer.jwk.n, undefined]]);
@@ -222,6 +228,119 @@ test("UserInfo returns only universal grants and the token client's Site-Scoped 
     universal, { scope: "region", site: "second.example.test", role: "manage", country: "US", region: "US-TX" },
     { scope: "region", site: "second.example.test", role: "add", country: "US", region: "US-TX" },
   ]));
+});
+
+test("an administrator delegates country and region grants with JavaScript disabled", async t => {
+  const partner = await testPartner(t);
+  const second = await testPartner(t);
+  const clock = Date.now();
+  const issuer = await issuerFixture(t, partner, "127.0.0.1", clock, false, second, true);
+  const config = await partner.register("login", issuer);
+  const secondConfig = await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const administrator = "11111111-1111-4111-8111-111111111111";
+  const adminEmail = "delegate@example.test";
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale, profile_completed) VALUES ($1, $2, 'en', true)",
+    [administrator, adminEmail]);
+  await db.query("INSERT INTO account_passwords VALUES ($1, $2)", [administrator, await argon2.hash(password)]);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1, 'country', '*', 'admin', 'US')", [administrator]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const contributor = await browser.newPage({ ignoreHTTPSErrors: true });
+  await contributor.goto(partner.origin + "/start/login");
+  await signInAndConsent(contributor);
+  const [session] = await partner.storedSessions();
+  await contributor.goto(second.origin + "/start/login");
+  await contributor.getByRole("button", { name: "Continue to second.example.test" }).click();
+  const [secondSession] = await second.storedSessions();
+  async function grants(client = config, token = session.accessToken) {
+    const info = await issuer.request(client.serverMetadata().userinfo_endpoint!, {
+      headers: { authorization: "Bearer " + token },
+    });
+    assert.equal(info.status, 200);
+    return (await info.json()).site_grants;
+  }
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  const management = issuer.origin + "/en/admin/grants";
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page, adminEmail);
+  await page.getByRole("link", { name: "Manage Site-Scoped Grants" }).click();
+  const confirm = page.getByRole("link", { name: "Confirm sign-in" });
+  assert.equal(new URL((await confirm.getAttribute("href"))!, issuer.origin).searchParams.get("max_age"), "900");
+  await confirm.click();
+  await enterCredentials(page, adminEmail);
+  await page.getByLabel("Account UUID").fill(subject);
+  await page.getByRole("button", { name: "Find grants" }).click();
+  await page.getByLabel("Country", { exact: true }).selectOption("US");
+  await page.getByRole("button", { name: "Use this country" }).click();
+  await page.getByLabel("Site scope").selectOption("*");
+  await page.getByLabel("Role", { exact: true }).selectOption("edit");
+  await page.getByRole("button", { name: "Assign grant" }).click();
+  assert.deepEqual(await grants(), [{ scope: "country", country: "US", site: "*", role: "edit" }]);
+  assert.deepEqual(await grants(secondConfig, secondSession.accessToken), await grants());
+
+  await page.getByRole("link", { name: /Edit grant US.* edit/ }).click();
+  await page.getByLabel("Subdivision").selectOption("US-CA");
+  await page.getByLabel("Site scope").selectOption("partner.example.test");
+  await page.getByLabel("Role", { exact: true }).selectOption("manage");
+  await page.getByRole("button", { name: "Update grant" }).click();
+  const assigned = { scope: "region", country: "US", region: "US-CA", site: "partner.example.test", role: "manage" };
+  assert.deepEqual(await grants(), [assigned]);
+  assert.deepEqual(await grants(secondConfig, secondSession.accessToken), []);
+  await page.getByRole("link", { name: /Edit grant US-CA/ }).click();
+  const csrf = await page.locator("input[name=csrf]").first().inputValue();
+  const grant = await page.locator("form[method=post] input[name=grant]").first().inputValue();
+  const fields = { csrf, target: subject, country: "US", region: "US-CA", site: "partner.example.test", role: "edit" };
+  function post(form: Record<string, string>) {
+    return page.request.post(management, { form: { ...fields, ...form }, maxRedirects: 0 });
+  }
+  assert.equal((await post({ action: "create", country: "CA", region: "CA-ON" })).status(), 403);
+  assert.equal((await post({ action: "create", region: "CA-ON" })).status(), 422);
+  assert.equal((await post({ action: "create", region: "US-ZZZ" })).status(), 422);
+  assert.equal((await post({ action: "create", site: "unregistered.example.test" })).status(), 422);
+  assert.equal((await post({ action: "remove", grant, csrf: "" })).status(), 403);
+
+  // A previously rendered form cannot use authority that has since been narrowed.
+  await db.query("UPDATE site_grants SET scope = 'region', region = 'US-CA', site = $2 WHERE account_id = $1",
+    [administrator, fields.site]);
+  for (const [field, value] of [["site", "*"], ["site", "second.example.test"], ["region", ""], ["region", "US-TX"]]) {
+    assert.equal((await post({ action: "update", grant, [field]: value })).status(), 403);
+  }
+  const { rows: protectedAssignments } = await db.query<{ grant_id: string }>(
+    `INSERT INTO site_grants (account_id, scope, site, role, country) VALUES
+      ($1, 'country', 'partner.example.test', 'view', 'CA'),
+      ($1, 'country', '*', 'view', 'US'),
+      ($1, 'global', '*', 'admin', NULL),
+      ($1, 'global', 'partner.example.test', 'admin', NULL)
+      RETURNING grant_id`, [subject]);
+  for (const { grant_id } of protectedAssignments) {
+    assert.equal((await post({ action: "update", grant: grant_id })).status(), 403);
+    assert.equal((await post({ action: "remove", grant: grant_id })).status(), 403);
+  }
+  for (const site of ["*", fields.site]) {
+    assert.equal((await post({ action: "create", scope: "global", role: "admin", site })).status(), 403);
+    assert.equal((await post({ action: "update", scope: "global", role: "admin", site, grant })).status(), 403);
+  }
+  await db.query("DELETE FROM site_grants WHERE grant_id = ANY($1::uuid[])", [protectedAssignments.map(row => row.grant_id)]);
+  await db.query("DELETE FROM site_grants WHERE account_id = $1", [administrator]);
+  assert.equal((await post({ action: "remove", grant })).status(), 403);
+  assert.deepEqual(await grants(), [assigned]);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES ($1, 'region', $2, 'admin', 'US', 'US-CA')",
+    [administrator, fields.site]);
+
+  await issuer.setTime(clock + 901_000);
+  assert.equal((await post({ action: "remove", grant })).status(), 403);
+  await page.goto(management);
+  await confirm.click();
+  await enterCredentials(page, adminEmail);
+  await page.getByLabel("Account UUID").fill(subject);
+  await page.getByRole("button", { name: "Find grants" }).click();
+  await page.getByRole("link", { name: /Edit grant US-CA/ }).click();
+  await page.getByRole("button", { name: "Remove grant" }).click();
+  assert.equal(await page.getByRole("status").innerText(), "Grant changes saved.");
+  await contributor.goto(partner.origin + "/start/login");
+  assert.deepEqual(JSON.parse(await contributor.locator("body").innerText()).profile.site_grants, []);
 });
 
 test("Operator CLI appointments and revocations change live UserInfo and reach both audit destinations", async t => {

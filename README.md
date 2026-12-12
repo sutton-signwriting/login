@@ -151,6 +151,8 @@ Login commits notification targets in PostgreSQL with revocation and delivers to
 
 ### Site-Scoped Grants
 
+Administrators can open **Manage Site-Scoped Grants** from **Your account**, confirm their sign-in, and enter the recipient's Account UUID. The recipient can find that UUID on their own account page. Choose a country and, for a region grant, a subdivision, then select the role and site scope. Existing assignments link to forms for editing and removal. On upgrade, reapply `db/site-grants.sql` to add the assignment IDs used by these forms.
+
 UserInfo includes a `site_grants` array for the authenticated subject. Login resolves the access token's client ID to its registered site. It returns assignments for that site and universal assignments (`*`). An empty array conveys no authority. Each assignment has one role (`view`, `add`, `edit`, `manage` or `admin`) and one geographic scope.
 
 ```json

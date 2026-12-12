@@ -1,5 +1,6 @@
 import { EmailChangeNotices } from "./accounts/email-change-notices.js";
 import { createIssuer } from "./oidc/provider.js";
+import { DelegatedGrants } from "./delegated-grants.js";
 import express from "express";
 import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
@@ -27,7 +28,8 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
 
   const app = express();
   app.set("trust proxy", "127.0.0.1");
-  const accounts = new Accounts(pool, options.now ?? (() => new Date()));
+  const now = options.now ?? (() => new Date());
+  const accounts = new Accounts(pool, now);
   const profiles = new Profiles(pool);
   const oidcFile = process.env.LOGIN_OIDC_FILE;
   if (oidcFile && !origin) throw Error("LOGIN_ORIGIN is required for OIDC.");
@@ -77,7 +79,8 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   }
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
-  app.use(createPages(new Places(pool), accounts, profiles, origin, sendMail, notices, issuer));
+  app.use(createPages(new Places(pool), accounts, profiles, origin, sendMail, notices,
+    issuer && { issuer, grants: new DelegatedGrants(pool, now) }));
 
   if (issuer) app.use(issuer.callback());
 

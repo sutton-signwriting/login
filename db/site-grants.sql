@@ -12,4 +12,11 @@ CREATE TABLE IF NOT EXISTS site_grants (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS site_grants_assignment ON site_grants
   (account_id, site, role, scope, coalesce(country, ''), coalesce(region, ''));
+ALTER TABLE site_grants ADD COLUMN IF NOT EXISTS grant_id uuid NOT NULL DEFAULT gen_random_uuid();
+CREATE UNIQUE INDEX IF NOT EXISTS site_grants_id ON site_grants (grant_id);
+
+-- The web role writes through this view. Global assignments remain operator-owned.
+CREATE OR REPLACE VIEW web_site_grants AS
+  SELECT * FROM site_grants WHERE scope IN ('country', 'region')
+  WITH CASCADED CHECK OPTION;
 COMMIT;

@@ -1,4 +1,5 @@
 import type Provider from "oidc-provider";
+import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { fileURLToPath } from "node:url";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
@@ -12,6 +13,7 @@ import type { Profiles } from "../accounts/profiles.js";
 import { localizedPlaceOptions, placeSelectionError } from "./place-options.js";
 import { signWritingAssets } from "./signwriting-name.js";
 import { accountPages } from "./account-pages.js";
+import { grantPages } from "./grant-pages.js";
 import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 
 const displayNameLimit = 80;
@@ -27,8 +29,10 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   };
 }
 
-export function createPages(places: Places, accounts: Accounts, profiles: Profiles, origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices, issuer?: Provider) {
+export function createPages(places: Places, accounts: Accounts, profiles: Profiles, origin: string | undefined,
+  sendMail: SendMail, notices: EmailChangeNotices, administration?: { issuer: Provider; grants: DelegatedGrants }) {
   const pages = Router();
+  const issuer = administration?.issuer;
   pages.use("/assets/signwriting", signWritingAssets());
 
   const pickerScript = fileURLToPath(new URL("./location-picker.js", import.meta.url));
@@ -47,8 +51,9 @@ export function createPages(places: Places, accounts: Accounts, profiles: Profil
     });
 
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
+    if (administration) pages.use(base, grantPages(context, accounts, administration.grants, placeOptions, administration.issuer));
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
-      templates.render("account.njk", { ...context, ...fields }), accounts, profiles, placeOptions, origin, sendMail, notices, issuer));
+      templates.render("account.njk", { ...context, ...fields }), accounts, profiles, placeOptions, origin, sendMail, notices, administration));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };

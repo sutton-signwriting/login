@@ -1,7 +1,7 @@
 import type { Database } from "./database.js";
 import { countryCodePattern, subdivisionCodePattern } from "./places/reference.js";
 
-const roles = ["view", "add", "edit", "manage", "admin"] as const;
+export const roles = ["view", "add", "edit", "manage", "admin"] as const;
 export type SiteRole = typeof roles[number];
 export type Geography =
   | { scope: "global" }
