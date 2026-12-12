@@ -9,6 +9,7 @@ export interface PartnerSession extends ApplicationSession {
   issuer: string;
   clientId: string;
   sub: string;
+  sid: string;
   account: string;
   accessToken: string;
   accessExpiresAt: number;

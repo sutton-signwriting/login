@@ -76,16 +76,25 @@ Apply `db/accounts.sql` and `db/oidc.sql` to the Login database. Import the geog
     "secret": "<random partner-specific client secret>",
     "site": "www.signpuddle.org",
     "redirectUri": "https://www.signpuddle.org/auth/callback",
-    "postLogoutUri": "https://www.signpuddle.org/signed-out"
+    "postLogoutUri": "https://www.signpuddle.org/signed-out",
+    "backchannelLogoutUri": "http://127.0.0.1:3100/oidc/backchannel-logout"
   }]
 }
 ```
 
-Generate an RSA key of at least 2048 bits and export its private JWK. Generate each cookie key and client secret independently from at least 32 random bytes, encoded as base64url. Each client ID identifies the ID token audience and maps to one operator-registered site. Register exact HTTPS callback and post-logout URIs. Reload configuration by restarting the service.
+Generate an RSA key of at least 2048 bits and export its private JWK. Generate each cookie key and client secret independently from at least 32 random bytes, encoded as base64url. Each client ID identifies the ID token audience and maps to one operator-registered site. Register exact HTTPS callback and post-logout URIs. Set each client's required `backchannelLogoutUri` to its private HTTP or HTTPS listener on `127.0.0.1`. Reload configuration by restarting the service.
 
 For signing-key rotation, append the incoming JWK, restart to publish both public keys, and allow time for partners to refresh their JWKS caches. Move the incoming key to the front and restart to sign with it. Retain the outgoing key through the lifetime of outstanding tokens plus clock tolerance. For cookie-key rotation, prepend the new key and retain the previous one until existing sessions expire. Remove retired keys and restart.
 
 Run staging at `https://login-test.signwriting.org` as `svc-login-test` with its own `login_test` database, signing keys, cookie keys, partner credentials and synthetic accounts. Cookies are Secure and host-only. Apply the staging access gate and noindex header at the proxy. Keep the public Host and HTTPS scheme intact as shown above. Exclude OIDC codes, tokens and credentials from request logs. Periodically remove expired provider records with `DELETE FROM oidc_objects WHERE expires_at <= now()`.
+
+### Back-Channel Logout
+
+Apply `db/oidc.sql` at Login and `db/partner-sessions.sql` at each partner when upgrading. Sessions created before the partner stored the verified ID token’s `sid` require a fresh sign-in.
+
+Keep `sid` with the issuer, subject and client ID in each partner session. Mount a form-encoded POST handler on the registered loopback URI. Create `partnerLogout(config, pool)` from `src/partner/logout.ts` once per trusted registration and pass its returned function the form’s `logout_token`. Return its HTTP status and use 503 for a temporary storage or verification-key outage. The handler verifies the issuer signature and logout claims, then deletes matching sessions along with their cached Site-Scoped Grants and credentials.
+
+Login commits notification targets in PostgreSQL with revocation and delivers to each partner independently. A timeout, connection failure or transient server error gets two retries after one and five seconds. Terminal failures appear in `oidc_logout_audit` under the event reference and client ID. Keep logout request bodies out of HTTP logs.
 
 ### Partner sign-in contract
 

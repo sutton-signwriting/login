@@ -17,4 +17,31 @@ CREATE TABLE IF NOT EXISTS oidc_session_bindings (
   token_hash bytea NOT NULL REFERENCES account_sessions(token_hash) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS oidc_binding_token ON oidc_session_bindings (token_hash);
+-- Only routing identifiers are queued. The provider signs a fresh token for each attempt.
+CREATE TABLE IF NOT EXISTS oidc_logout_deliveries (
+  event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_id text NOT NULL,
+  subject text NOT NULL,
+  sid text NOT NULL,
+  attempts smallint NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 3),
+  next_attempt timestamptz NOT NULL DEFAULT '-infinity'
+);
+CREATE INDEX IF NOT EXISTS oidc_logout_due ON oidc_logout_deliveries (next_attempt);
+CREATE TABLE IF NOT EXISTS oidc_logout_audit (
+  event_id uuid PRIMARY KEY,
+  client_id text NOT NULL,
+  recorded_at timestamptz NOT NULL,
+  attempts smallint NOT NULL,
+  failure_category text NOT NULL
+);
+-- Renewal grants can outlive a browser session. Explicit logout retires those grants too.
+CREATE INDEX IF NOT EXISTS oidc_token_sid ON oidc_objects ((payload->>'sid')) WHERE payload ? 'sid';
+CREATE OR REPLACE FUNCTION end_oidc_partner_session(partner text, account text, session_id text)
+RETURNS void LANGUAGE sql AS $$
+  DELETE FROM oidc_objects WHERE model = 'Grant' AND id IN (
+    SELECT payload->>'grantId' FROM oidc_objects WHERE payload ? 'sid' AND payload->>'sid' = session_id
+      AND payload->>'clientId' = partner AND payload->>'accountId' = account
+  );
+  INSERT INTO oidc_logout_deliveries (client_id, subject, sid) VALUES (partner, account, session_id);
+$$;
 COMMIT;

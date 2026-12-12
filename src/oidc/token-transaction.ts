@@ -26,7 +26,7 @@ export function installTokenTransactions(provider: Provider, pool: Pool) {
     let pending: Promise<unknown> = Promise.resolve();
     let revoked = false;
     const transaction: TokenTransaction = {
-      active: () => ctx.oidc?.route === "token" || ctx.oidc?.route === "revocation",
+      active: () => ctx.oidc?.route === "token" || ctx.oidc?.route === "revocation" || ctx.oidc?.route === "end_session_confirm",
       recordRevocation() { revoked = true; },
       query<T extends QueryResultRow>(sql: string, values?: unknown[]) {
         // The native provider runs some adapter calls in parallel. Queue them on
@@ -45,6 +45,11 @@ export function installTokenTransactions(provider: Provider, pool: Pool) {
     try {
       await transactions.run(transaction, next);
       await pending;
+      const token = ctx.oidc?.entities.RefreshToken ?? ctx.oidc?.entities.AccessToken ?? ctx.oidc?.entities.AuthorizationCode;
+      if (revoked && token?.sid && ctx.status <= 400 && ctx.oidc.route !== "end_session_confirm") {
+        await db!.query(`INSERT INTO oidc_logout_deliveries (client_id, subject, sid) VALUES ($1, $2, $3)`,
+          [token.clientId, token.accountId, token.sid]);
+      }
       // Native replay handling deliberately revokes before sending its 400 response.
       await db?.query(ctx.status < 400 || (revoked && ctx.status === 400) ? "COMMIT" : "ROLLBACK");
     } catch (error) {

@@ -43,7 +43,8 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const profiles = new Profiles(pool);
   const oidcFile = process.env.LOGIN_OIDC_FILE;
   if (oidcFile && !origin) throw Error("LOGIN_ORIGIN is required for OIDC.");
-  const issuer = oidcFile && origin ? createIssuer(origin, oidcFile, pool, accounts, profiles) : undefined;
+  const oidc = oidcFile && origin ? createIssuer(origin, oidcFile, pool, accounts, profiles) : undefined;
+  const issuer = oidc?.provider;
   if (issuer) {
     const host = new URL(issuer.issuer).host;
     app.use((request, response, next) => {
@@ -60,11 +61,15 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   if (issuer) app.use(issuer.callback());
 
   const server = app.listen(port, "127.0.0.1");
+  const retryLogout = oidc && setInterval(() => {
+    void oidc.deliver().catch(() => console.error("Logout delivery storage unavailable."));
+  }, 250).unref();
   const retryNotices = setInterval(() => {
     void notices.deliver();
   }, 10_000).unref();
   server.once("close", () => {
     clearInterval(retryNotices);
+    clearInterval(retryLogout);
     void pool.end();
   });
   return server;

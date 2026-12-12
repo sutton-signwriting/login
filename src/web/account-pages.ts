@@ -287,7 +287,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   });
   router.post("/logout", async (request, response) => {
     const token = browserToken(request, sessionCookie);
-    if (token) await accounts.signOut(token);
+    if (token) await accounts.signOut(token, !!issuer);
     response.clearCookie(sessionCookie, { path: "/", secure: true });
     response.redirect(303, base + "/login");
   });

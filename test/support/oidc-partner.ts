@@ -1,4 +1,7 @@
 // Synthetic confidential partner. Only opaque transaction and session handles reach the browser.
+import { decodeJwt } from "jose";
+import { partnerLogout } from "../../src/partner/logout.js";
+import { once } from "node:events";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import express, { type ErrorRequestHandler, type Request, type Response as ExpressResponse } from "express";
@@ -51,6 +54,13 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     req.pipe(proxy);
   });
   const { origin } = await httpsOrigin(t, "127.0.0.3", app);
+  const loopback = express();
+  const listener = loopback.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  t.after(() => listener[Symbol.asyncDispose]());
+  const address = listener.address();
+  if (!address || typeof address === "string") throw Error("Missing loopback listener");
+  const backchannelLogoutUri = "http://127.0.0.1:" + address.port + "/logout";
   const issuers = new Map<string, oidc.Configuration>();
   const pending = new Map<string, {
     config: oidc.Configuration; verifier: string; state: string; nonce: string; continuation?: ContinuedAuthorization;
@@ -60,6 +70,21 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   t.after(() => pool.end());
   await pool.query(await readFile("db/partner-sessions.sql", "utf8"));
   const configs = new Map<string, oidc.Configuration>();
+  const logoutHandlers = new Map<string, ReturnType<typeof partnerLogout>>();
+  const logoutRequests: string[] = [];
+  const delivery = { respond: undefined as undefined | ((attempt: number) => Promise<number | "disconnect" | undefined>) };
+  loopback.post("/logout", express.urlencoded({ extended: false, limit: "16kb" }), async (req, res) => {
+    const token = req.body?.logout_token;
+    logoutRequests.push(token);
+    const status = await delivery.respond?.(logoutRequests.length);
+    if (status === "disconnect") return req.socket.destroy();
+    if (status) return res.sendStatus(status);
+    let issuer;
+    try { issuer = decodeJwt(token).iss; } catch { return res.sendStatus(400); }
+    const handle = issuer && logoutHandlers.get(issuer);
+    res.sendStatus(handle ? await handle(token) : 400);
+  });
+  loopback.use(partnerFailure);
   const key = randomBytes(32).toString("base64url");
   const sessions = new PartnerSessions(pool, issuer => configs.get(issuer)!, key);
   const accounts = new Map<string, string>();
@@ -95,9 +120,10 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
         pkceCodeVerifier: verifier, expectedState: state, expectedNonce: nonce, idTokenExpected: true,
         ...(continuation?.purpose === "step-up" ? { maxAge: recentAuthenticationAge } : {}),
       });
-      const { iss, sub, auth_time: signedInAt } = tokens.claims()!;
+      const { iss, sub, sid, auth_time: signedInAt } = tokens.claims()!;
       const now = Math.floor(Date.now() / 1000);
       if (typeof signedInAt !== "number" || !Number.isSafeInteger(signedInAt) || signedInAt > now) return res.sendStatus(400);
+      if (typeof sid !== "string" || !sid) return res.sendStatus(400);
       const access = { accessToken: tokens.access_token, accessExpiresAt: now + (tokens.expires_in ?? 0) };
       if (continuation) {
         if (sessionId(req) !== continuation.sessionId) return res.sendStatus(403);
@@ -109,6 +135,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
             if (!hasRecentAuthentication(signedInAt, now)) throw Error("Stale authentication");
             state.recentAuthTime = signedInAt;
           }
+          state.sid = sid;
           if (!renewable || continuation.purpose === "renew-access") Object.assign(state, access);
         });
         if (!session) return res.sendStatus(403);
@@ -121,7 +148,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       const account = accounts.get(reference) ?? randomUUID();
       accounts.set(reference, account);
       const session = await sessions.open({ ...timing, ...access, issuer: iss, clientId: config.clientMetadata().client_id,
-        sub, account }, tokens.refresh_token);
+        sub, sid, account }, tokens.refresh_token);
       const persistence = remembered ? { maxAge: (signedInAt + rememberedLimits.absolute - now) * 1000 } : {};
       res.cookie("__Host-partner", session, { ...cookie, ...persistence }).redirect(303, "/account");
     } catch {
@@ -198,13 +225,14 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   app.use(handleExpiredAccess);
   app.use(partnerFailure);
 
-  return { origin, database, key, pool, collectionReaders,
+  return { origin, backchannelLogoutUri, delivery, logoutRequests, database, key, pool, collectionReaders,
     async storedSessions() { return (await pool.query<{ state: PartnerSession }>("SELECT state FROM partner_sessions")).rows.map(row => row.state); },
     async register(name: string, issuer: { origin: string; clientSecret: string; request: (url: string, options?: RequestInit) => Promise<Response> }, clientId = "partner", site = "partner.example.test") {
       const config = await oidc.discovery(new URL(issuer.origin), clientId, { site, client_secret: issuer.clientSecret, [oidc.clockTolerance]: 0 },
         oidc.ClientSecretBasic(issuer.clientSecret), {
           [oidc.customFetch]: (url, init) => issuer.request(url, init as RequestInit), execute: [oidc.enableNonRepudiationChecks],
         });
+      logoutHandlers.set(issuer.origin, partnerLogout(config, pool));
       issuers.set(name, config);
       configs.set(issuer.origin, config);
       return config;

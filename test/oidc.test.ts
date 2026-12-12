@@ -31,7 +31,11 @@ async function startWorker(name: "issuer" | "partner", options: ForkOptions, log
   return { child, port: Number(port), async stop() { child.kill(); await exited; } };
 }
 
-async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1", clock?: number, allowRenewal = false, secondOrigin?: string) {
+type FixturePartner = { origin: string; backchannelLogoutUri: string };
+const discoveryPartner = { origin: "https://partner.example.test", backchannelLogoutUri: "http://127.0.0.1:1/logout" };
+
+async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner, host = "127.0.0.1",
+  clock?: number, allowRenewal = false, second?: FixturePartner) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config } = await testPostgres(t);
@@ -53,8 +57,8 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
   const file = join(root, "oidc.json");
   await writeFile(file, JSON.stringify({ jwks: { keys: [jwk] }, cookieKeys: [secret()],
     clients: [{ id: "partner", allowRenewal, secret: clientSecret, site: "partner.example.test",
-      redirectUri: partnerOrigin + "/callback", postLogoutUri: partnerOrigin + "/signed-out" }, ...(secondOrigin ? [{ id: "second", secret: secondSecret,
-      site: "second.example.test", redirectUri: secondOrigin + "/callback", postLogoutUri: secondOrigin + "/signed-out" }] : [])] }), { mode: 0o600 });
+      redirectUri: partner.origin + "/callback", backchannelLogoutUri: partner.backchannelLogoutUri, postLogoutUri: partner.origin + "/signed-out" }, ...(second ? [{ id: "second", secret: secondSecret,
+      site: "second.example.test", redirectUri: second.origin + "/callback", backchannelLogoutUri: second.backchannelLogoutUri, postLogoutUri: second.origin + "/signed-out" }] : [])] }), { mode: 0o600 });
 
   let upstream: string;
   const issued: string[] = [];
@@ -133,6 +137,8 @@ test("issuer discovery advertises stable HTTPS endpoints and the configured publ
   assert.equal(metadata.issuer, issuer.origin);
   for (const field of ["authorization_endpoint", "token_endpoint", "userinfo_endpoint", "end_session_endpoint",
     "revocation_endpoint", "jwks_uri"]) assert.equal(new URL(metadata[field]).origin, issuer.origin);
+  assert.equal(metadata.backchannel_logout_supported, true);
+  assert.equal(metadata.backchannel_logout_session_supported, true);
   assert.deepEqual(metadata.response_types_supported, ["code"]);
   const { keys } = await (await issuer.request(metadata.jwks_uri)).json();
   assert.deepEqual(keys.map((key: JsonWebKey & { kid: string }) => [key.kid, key.n, key.d]),
@@ -141,7 +147,7 @@ test("issuer discovery advertises stable HTTPS endpoints and the configured publ
 
 test("a verified Global Account signs into a partner and UserInfo survives restart and tracks profile edits", async t => {
   const partner = await testPartner(t);
-  const issuer = await issuerFixture(t, partner.origin);
+  const issuer = await issuerFixture(t, partner);
   await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -183,7 +189,7 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
 test("UserInfo returns only universal grants and the token client's Site-Scoped Grants", async t => {
   const first = await testPartner(t);
   const second = await testPartner(t);
-  const issuer = await issuerFixture(t, first.origin, "127.0.0.1", undefined, false, second.origin);
+  const issuer = await issuerFixture(t, first, "127.0.0.1", undefined, false, second);
   await first.register("login", issuer);
   const config = await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
   const db = new Pool({ ...issuer.database, maxUses: 1 });
@@ -219,8 +225,8 @@ test("UserInfo returns only universal grants and the token client's Site-Scoped 
 
 test("two isolated issuers give the partner distinct accounts for the same Account UUID", async t => {
   const partner = await testPartner(t);
-  const first = await issuerFixture(t, partner.origin);
-  const second = await issuerFixture(t, partner.origin, "127.0.0.2");
+  const first = await issuerFixture(t, partner);
+  const second = await issuerFixture(t, partner, "127.0.0.2");
   const firstConfig = await partner.register("first", first);
   const secondConfig = await partner.register("second", second);
   const browser = await chromium.launch();
@@ -251,7 +257,7 @@ test("two isolated issuers give the partner distinct accounts for the same Accou
 
 test("the partner rejects invalid request bindings and ID tokens before opening a session", async t => {
   const partner = await testPartner(t);
-  const issuer = await issuerFixture(t, partner.origin);
+  const issuer = await issuerFixture(t, partner);
   let invalid: string | undefined;
   const config = await partner.register("login", {
     ...issuer,
@@ -307,7 +313,7 @@ async function timedPartner(t: TestContext, allowRenewal = false, accountWorker?
   const start = Math.floor(Date.now() / 1000) * 1000;
   t.mock.timers.enable({ apis: ["Date"], now: start });
   const partner = await testPartner(t, accountWorker);
-  const issuer = await issuerFixture(t, partner.origin, "127.0.0.1", start, allowRenewal);
+  const issuer = await issuerFixture(t, partner, "127.0.0.1", start, allowRenewal);
   const config = await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -573,7 +579,7 @@ test("only an approved confidential partner receives a rotating refresh token on
   const browser = await chromium.launch();
   t.after(() => browser.close());
   for (const approved of [true, false]) {
-    const issuer = await issuerFixture(t, partner.origin, approved ? "127.0.0.1" : "127.0.0.2", undefined, approved);
+    const issuer = await issuerFixture(t, partner, approved ? "127.0.0.1" : "127.0.0.2", undefined, approved);
     const config = await partner.register("login", issuer);
     const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
     await page.goto(partner.origin + "/start/login?renew=yes");
@@ -590,7 +596,7 @@ test("only an approved confidential partner receives a rotating refresh token on
 
 test("Login persists refresh token hashes and rolls back an interrupted rotation", async t => {
   const partner = await testPartner(t);
-  const issuer = await issuerFixture(t, partner.origin, "127.0.0.1", undefined, true);
+  const issuer = await issuerFixture(t, partner, "127.0.0.1", undefined, true);
   const config = await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -767,5 +773,167 @@ for (const remembered of [false, true]) {
     await request(idle + 10, "/write");
     await request(idle + 590, "/background");
     assert.equal(issued.length, 3);
+  });
+}
+
+test("a closed browser's partner sessions and cached grants end on issuer revocation", async t => {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner);
+  const config = await partner.register("login", issuer);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (let i = 0; i < 2; i++) {
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    await page.goto(partner.origin + "/start/login");
+    await enterCredentials(page);
+    if (!i) await page.getByRole("button", { name: "Skip for now" }).click();
+    await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+    assert.equal((await page.goto(partner.origin + "/grants"))?.status(), 200);
+    await page.close();
+  }
+  const [first, other] = await partner.storedSessions();
+  assert.ok(first.grantCache && other.grantCache);
+  await oidc.tokenRevocation(config, first.accessToken);
+  await until(async () => (await partner.storedSessions()).length === 1);
+  assert.deepEqual(await partner.storedSessions(), [other]);
+});
+
+async function until(check: () => Promise<boolean>) {
+  for (let i = 0; i < 160; i++) {
+    if (await check()) return;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.fail("Expected observable logout state was not reached");
+}
+
+for (const entry of ["account", "OIDC"]) {
+  test(entry + " logout reaches the partner after the browser closes and revokes renewable credentials", async t => {
+    const { partner, issuer, config, page, issued } = await timedPartner(t, true);
+    await page.goto(partner.origin + "/start/login?renew=yes");
+    await signInAndConsent(page);
+    assert.equal((await page.goto(partner.origin + "/grants"))?.status(), 200);
+    const [before] = await partner.storedSessions();
+    assert.ok(before.grantCache);
+    const uri = entry === "account" ? issuer.origin + "/en/account" : config.serverMetadata().end_session_endpoint!;
+    await page.goto(uri);
+    const button = page.getByRole("button", { name: "Sign out", exact: true });
+    const action = await button.evaluate((b: HTMLButtonElement) => ({
+      url: b.form!.action, data: Array.from(new FormData(b.form!, b).entries()) as string[][],
+    }));
+    const cookie = (await page.context().cookies(issuer.origin)).map(c => c.name + "=" + c.value).join("; ");
+    await page.context().close();
+    const response = await issuer.request(action.url, { method: "POST", body: new URLSearchParams(action.data),
+      headers: { cookie } });
+    assert.equal(response.status, 303);
+    await assert.rejects(oidc.refreshTokenGrant(config, issued[0]), { error: "invalid_grant" });
+    await until(async () => (await partner.storedSessions()).length === 0);
+  });
+}
+
+test("the partner validates a logout token before clearing its matching session and acknowledges duplicates", async t => {
+  const { partner, issuer, config, page } = await timedPartner(t);
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  await page.goto(partner.origin + "/grants");
+  await page.context().close();
+  const [original] = await partner.storedSessions();
+  partner.delivery.respond = async () => 503;
+  await oidc.tokenRevocation(config, original.accessToken);
+  await until(async () => partner.logoutRequests.length === 1);
+  partner.delivery.respond = undefined;
+  const [native] = partner.logoutRequests;
+  const claims = decodeJwt(native);
+  const key = await importJWK(issuer.jwk, "RS256");
+  const deliver = (token: string) => fetch(partner.backchannelLogoutUri, { method: "POST",
+    body: new URLSearchParams({ logout_token: token }) });
+  for (const change of [{ iss: "https://other.example.test" }, { aud: "another" }, { exp: claims.iat },
+    { iat: claims.iat! + 60 }, { nonce: "unexpected" }, { events: {} }, { sid: undefined }, { jti: undefined }]) {
+    const token = await new SignJWT({ ...claims, ...change }).setProtectedHeader({
+      kid: issuer.jwk.kid, alg: "RS256", typ: "logout+jwt",
+    }).sign(key);
+    assert.equal((await deliver(token)).status, 400);
+  }
+  const otherKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+  const wrongSignature = await new SignJWT(claims).setProtectedHeader({
+    kid: issuer.jwk.kid, alg: "RS256", typ: "logout+jwt",
+  }).sign(otherKey);
+  assert.equal((await deliver(wrongSignature)).status, 400);
+  assert.deepEqual(await partner.storedSessions(), [original]);
+  assert.equal((await deliver(native)).status, 200);
+  assert.equal((await deliver(native)).status, 200);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+for (const recovers of [true, false]) {
+  test("logout delivers independently and " + (recovers ? "stops retries on acknowledgement" : "audits three exhausted attempts"), async t => {
+    const start = Date.now();
+    t.mock.timers.enable({ apis: ["Date"], now: start });
+    const first = await testPartner(t);
+    const second = await testPartner(t);
+    const issuer = await issuerFixture(t, first, "127.0.0.1", start, false, second);
+    await first.register("login", issuer);
+    await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
+    const db = new Pool({ ...issuer.database, maxUses: 1 });
+    t.after(() => db.end());
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    await page.goto(first.origin + "/start/login");
+    await signInAndConsent(page);
+    await page.goto(first.origin + "/grants");
+    await page.goto(second.origin + "/start/login");
+    await page.getByRole("button", { name: "Continue to second.example.test" }).click();
+    await page.goto(second.origin + "/grants");
+    const [session] = await first.storedSessions();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    first.delivery.respond = async attempt => {
+      if (attempt === 1) { await held; return 503; }
+      if (!recovers) return "disconnect";
+    };
+    await page.goto(issuer.origin + "/en/account");
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.context().close();
+    await until(async () => first.logoutRequests.length === 1 && (await second.storedSessions()).length === 0);
+    assert.equal((await issuer.request("/me", { headers: { authorization: "Bearer " + session.accessToken } })).status, 401);
+    if (!recovers) release(); // The recovering client times out on its first request.
+
+    const rescheduled = async (ms: number) => until(async () => {
+      const { rows: [row] } = await db.query("SELECT next_attempt FROM oidc_logout_deliveries WHERE client_id = 'partner'");
+      return row?.next_attempt?.getTime() === start + ms;
+    });
+    const advance = async (ms: number) => {
+      t.mock.timers.setTime(start + ms);
+      await issuer.setTime(start + ms);
+    };
+    await rescheduled(1000);
+    release();
+    await advance(999);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(first.logoutRequests.length, 1);
+    await advance(1000);
+    await until(async () => first.logoutRequests.length === 2);
+    if (recovers) {
+      await until(async () => (await first.storedSessions()).length === 0);
+    } else {
+      await rescheduled(6000);
+      await issuer.restart();
+      await advance(5999);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      assert.equal(first.logoutRequests.length, 2);
+      await advance(6000);
+      await until(async () => (await db.query("SELECT 1 FROM oidc_logout_audit")).rowCount === 1);
+    }
+    await advance(60_000);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(first.logoutRequests.length, recovers ? 2 : 3);
+    assert.equal(second.logoutRequests.length, 1);
+    const audit = (await db.query("SELECT * FROM oidc_logout_audit")).rows;
+    if (recovers) assert.deepEqual(audit, []);
+    else {
+      assert.match(audit[0].event_id, /^[0-9a-f-]{36}$/);
+      assert.deepEqual(audit, [{ client_id: "partner", event_id: audit[0].event_id, attempts: 3,
+        recorded_at: new Date(start + 6000), failure_category: "connection" }]);
+    }
   });
 }

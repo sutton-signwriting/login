@@ -9,6 +9,7 @@ import locales from "../web/locales.json" with { type: "json" };
 import { pageContext, selectLocale, templates, uiLocaleCookie } from "../web/localization.js";
 import { defaultLimits, rememberedLimits, rememberScope, sessionDeadline } from "./session-policy.js";
 import { installTokenTransactions, tokenDatabase } from "./token-transaction.js";
+import { LogoutDeliveries } from "./logout.js";
 import { postgresAdapter } from "./adapter.js";
 
 interface Registration {
@@ -17,6 +18,7 @@ interface Registration {
   site: string;
   redirectUri: string;
   postLogoutUri: string;
+  backchannelLogoutUri: string;
   allowRenewal?: boolean;
 }
 
@@ -38,6 +40,10 @@ function readIssuerFile(path: string): IssuerFile {
     if (!Array.isArray(file.cookieKeys) || !file.cookieKeys.length ||
       !file.cookieKeys.every(key => typeof key === "string" && key.length >= 32)) throw Error("Configure issuer cookie keys.");
     for (const client of file.clients) {
+      const logout = new URL(client.backchannelLogoutUri);
+      if (logout.hostname !== "127.0.0.1" || !["http:", "https:"].includes(logout.protocol) ||
+          logout.username || logout.password || logout.hash) throw Error("Invalid loopback logout URI.");
+      client.backchannelLogoutUri = logout.href;
       if (!client.id || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
         ![client.redirectUri, client.postLogoutUri].every(uri => new URL(uri).protocol === "https:")) {
         throw Error("Invalid OIDC partner registration.");
@@ -75,12 +81,15 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     "remember_session", "Choose whether to remember this application session", "consent_required",
     ctx => ctx.oidc.requestParamOIDCScopes.has(rememberScope) && !ctx.oidc.result?.consent,
   ));
+  const deliveries = new LogoutDeliveries(pool, new Map(clients.map(c => [c.id, c.backchannelLogoutUri])));
   const provider = new Provider(origin, {
+    fetch: deliveries.fetch,
     clockTolerance: 0,
     jwks, adapter: name => postgresAdapter(pool, name),
     clients: clients.map(client => ({
       client_id: client.id, client_secret: client.secret, require_auth_time: true, site: client.site,
       grant_types: client.allowRenewal === true ? ["authorization_code", "refresh_token"] : ["authorization_code"],
+      backchannel_logout_uri: client.backchannelLogoutUri, backchannel_logout_session_required: true,
       redirect_uris: [client.redirectUri], post_logout_redirect_uris: [client.postLogoutUri],
     })),
     extraClientMetadata: { properties: ["site"] },
@@ -141,6 +150,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     } },
     pkce: { required: () => true },
     features: {
+      backchannelLogout: { enabled: true },
       rpInitiatedLogout: {
         enabled: true,
         logoutSource(ctx, form) {
@@ -177,9 +187,9 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     await next();
     if (ctx.oidc?.route === "end_session_confirm" && ctx.status === 303 && ctx.oidc.params.logout) {
       const token = browserToken(ctx.req, sessionCookie);
-      if (token) await accounts.signOut(token);
+      if (token) await accounts.signOut(token, true);
       ctx.cookies.set(sessionCookie, null, { secure: true, signed: false, path: "/" });
     }
   });
-  return provider;
+  return { provider, deliver: () => deliveries.deliver(provider) };
 }

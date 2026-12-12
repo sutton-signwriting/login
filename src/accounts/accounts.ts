@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool } from "pg";
+import { tokenDatabase } from "../oidc/token-transaction.js";
 import { defaultLimits } from "../oidc/session-policy.js";
 
 const digest = (token: string) => createHash("sha256").update(token).digest();
@@ -279,7 +280,20 @@ export class Accounts {
     return result.rowCount === 1;
   }
 
-  async signOut(token: string) {
-    await this.pool.query("DELETE FROM account_sessions WHERE token_hash = $1", [digest(token)]);
+  async signOut(token: string, withIssuer = false) {
+    const db = tokenDatabase(this.pool);
+    const remove = "DELETE FROM account_sessions WHERE token_hash = $1";
+    if (!withIssuer) {
+      await db.query(remove, [digest(token)]);
+      return;
+    }
+    // Capture each native authorization before the session binding cascades away.
+    await db.query(`WITH ended AS (${remove} RETURNING token_hash, account_id)
+      SELECT end_oidc_partner_session(a.key, ended.account_id::text, a.value->>'sid')
+      FROM ended JOIN oidc_session_bindings b USING (token_hash)
+      JOIN oidc_objects s ON s.model = 'Session' AND s.payload->>'uid' = b.uid
+        AND s.payload->>'accountId' = ended.account_id::text
+      CROSS JOIN LATERAL jsonb_each(s.payload->'authorizations') a
+      WHERE a.value->>'sid' IS NOT NULL`, [digest(token)]);
   }
 }
