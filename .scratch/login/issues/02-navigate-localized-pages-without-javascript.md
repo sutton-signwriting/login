@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-sol` (reasoning effort: low, `-p quick`)
+
 **Implementation:** `f0a95f4`
 
 **Recommended model tier:** quick
