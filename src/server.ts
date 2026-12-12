@@ -1,4 +1,5 @@
 import { EmailChangeNotices } from "./accounts/email-change-notices.js";
+import { createIssuer } from "./oidc/provider.js";
 import express from "express";
 import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
@@ -38,10 +39,25 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
     response.json({ status: "ok" });
   });
 
+  const accounts = new Accounts(pool, options.now ?? (() => new Date()));
+  const profiles = new Profiles(pool);
+  const oidcFile = process.env.LOGIN_OIDC_FILE;
+  if (oidcFile && !origin) throw Error("LOGIN_ORIGIN is required for OIDC.");
+  const issuer = oidcFile && origin ? createIssuer(origin, oidcFile, pool, accounts, profiles) : undefined;
+  if (issuer) {
+    const host = new URL(issuer.issuer).host;
+    app.use((request, response, next) => {
+      if (request.headers.host !== host || !request.secure) return response.sendStatus(400);
+      // Koa builds endpoint URLs from the request, including the forwarded host.
+      request.headers["x-forwarded-host"] = host;
+      next();
+    });
+  }
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
-  app.use(createPages(new Places(pool), new Accounts(pool, options.now ?? (() => new Date())),
-    new Profiles(pool), origin, sendMail, notices));
+  app.use(createPages(new Places(pool), accounts, profiles, origin, sendMail, notices, issuer));
+
+  if (issuer) app.use(issuer.callback());
 
   const server = app.listen(port, "127.0.0.1");
   const retryNotices = setInterval(() => {

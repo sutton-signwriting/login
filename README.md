@@ -46,6 +46,7 @@ Set `LOGIN_ORIGIN` to this instance's public HTTPS origin, `LOGIN_MAIL_FROM` to 
 In the HTTPS nginx location that proxies to Login, overwrite the forwarding headers so Express sees the client address and the original scheme.
 
 ```nginx
+proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $remote_addr;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
@@ -57,6 +58,40 @@ Open `/en/signup` to register or `/en/login` to sign in. Account and recovery fo
 Use **Request a password reset** on the sign-in page for a reset link or to open a manual recovery case. On the account page, **Change sign-in email** requires the current password and verification of the proposed address. After a switch, Login sends a notice to the previous address and retries pending notices after a mail outage.
 
 The first sign-in after verification opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Sign language preferences accept comma-separated names. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
+
+## Enable OpenID Connect
+
+Apply `db/oidc.sql` to the same Login database as `db/accounts.sql`. Set `LOGIN_ORIGIN` to the public HTTPS origin and `LOGIN_OIDC_FILE` to the absolute path of a mode-600 JSON file outside the checkout, readable by the service user. Preserve this file and the database across restarts. For example, the following shape registers one confidential partner. Replace all placeholders locally.
+
+```json
+{
+  "jwks": { "keys": ["<private RSA JWK object with alg RS256 and a unique kid>"] },
+  "cookieKeys": ["<random cookie signing key>"],
+  "clients": [{
+    "id": "signpuddle",
+    "secret": "<random partner-specific client secret>",
+    "site": "www.signpuddle.org",
+    "redirectUri": "https://www.signpuddle.org/auth/callback",
+    "postLogoutUri": "https://www.signpuddle.org/signed-out"
+  }]
+}
+```
+
+Generate an RSA key of at least 2048 bits and export its private JWK. Generate each cookie key and client secret independently from at least 32 random bytes, encoded as base64url. Each client ID identifies the ID token audience and maps to one operator-registered site. Register exact HTTPS callback and post-logout URIs. Reload configuration by restarting the service.
+
+For signing-key rotation, append the incoming JWK, restart to publish both public keys, and allow time for partners to refresh their JWKS caches. Move the incoming key to the front and restart to sign with it. Retain the outgoing key through the lifetime of outstanding tokens plus clock tolerance. For cookie-key rotation, prepend the new key and retain the previous one until existing sessions expire. Remove retired keys and restart.
+
+Run staging at `https://login-test.signwriting.org` as `svc-login-test` with its own `login_test` database, signing keys, cookie keys, partner credentials and synthetic accounts. Cookies are Secure and host-only. Apply the staging access gate and noindex header at the proxy. Keep the public Host and HTTPS scheme intact as shown above. Exclude OIDC codes, tokens and credentials from request logs. Periodically remove expired provider records with `DELETE FROM oidc_objects WHERE expires_at <= now()`.
+
+### Partner sign-in contract
+
+1. Configure the trusted issuer's HTTPS origin, client ID, client secret and registered redirect URI on the partner server. Fetch `/.well-known/openid-configuration` from that origin and require the exact configured issuer in discovery. Discover the authorization, token, UserInfo, JWKS, revocation and end-session URLs there.
+2. Start an authorization-code request with `scope=openid profile`, a random state, a nonce and an S256 PKCE challenge. Bind the state, nonce, verifier, issuer and callback to a single-use transaction in the browser's server-side session. Supply `ui_locales` to select the sign-in language.
+3. On callback, consume that browser's transaction, check the state and authorization response issuer, then exchange the code at the configured issuer using the original redirect URI, verifier and `client_secret_basic`. Verify the ID token's RS256 signature against the issuer's public JWKS, issuer, client audience, expiry, nonce and applicable OIDC claims before opening an application session. With `openid-client`, explicitly enable `enableNonRepudiationChecks` for signature verification.
+4. Use the exact pair `(iss, sub)` as the partner account key. `sub` is the permanent Global Account UUID. Fetch UserInfo with the server-held access token and match its subject to the validated ID token. The `profile` scope supplies the current preferred UI `locale`, defaulting to English. Store tokens on the server and give the browser an opaque partner session cookie.
+5. To sign out, end the partner's local session and use the discovered end-session endpoint with the registered post-logout URI and client identifier or ID token hint. A confidential client may revoke its access token at the discovered revocation endpoint.
+
+An independent SignPuddle installation chooses its own issuer and registration or a local authentication adapter. It owns its accounts, sessions and collection permissions. Neither integration requires account synchronization with SignWriting Login.
 
 ## Import geographic references
 

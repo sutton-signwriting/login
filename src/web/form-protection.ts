@@ -2,6 +2,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { parseCookie } from "cookie";
 import { urlencoded, type Request, type Response } from "express";
 
+export const sessionCookie = "__Host-login-session";
+
 export const parseForm = urlencoded({ extended: false, limit: "4kb" });
 
 export const tokenPattern = /^[a-f0-9]{64}$/;
@@ -11,7 +13,7 @@ function cookieName(request: Request) {
   return request.secure ? "__Host-login-csrf" : "login-csrf";
 }
 
-export function browserToken(request: Request, name: string) {
+export function browserToken(request: Pick<Request, "headers">, name: string) {
   const token = parseCookie(request.headers.cookie ?? "")[name];
   return token && tokenPattern.test(token) ? token : undefined;
 }

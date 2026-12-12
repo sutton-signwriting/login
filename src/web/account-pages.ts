@@ -1,16 +1,17 @@
+import type Provider from "oidc-provider";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { Router, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
 import { Accounts, canonicalEmail, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
 import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
 import { parseProfileForm, profileError, profileInput } from "./profile-form.js";
+import { partnerInteraction } from "./partner-interaction.js";
 import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
-import { browserToken, formToken, hasValidFormToken, parseForm, tokenPattern } from "./form-protection.js";
+import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern } from "./form-protection.js";
 
 type Render = (fields: Record<string, unknown>) => string;
-const sessionCookie = "__Host-login-session";
 
 function validToken(token: unknown) {
   return typeof token === "string" && tokenPattern.test(token) ? token : "";
@@ -18,7 +19,7 @@ function validToken(token: unknown) {
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
   accounts: Accounts, profiles: Profiles, placeOptions: ReturnType<typeof localizedPlaceOptions>,
-  origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices) {
+  origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices, issuer?: Provider) {
   const base = "/" + locale;
   const router = Router();
   const recoveryTitles = {
@@ -126,16 +127,23 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.verifyResult });
   });
 
-  router.post("/login", throttle("login"), async (request, response) => {
+  async function signIn(request: Request, response: Response) {
     const email = canonicalEmail(request.body.email);
     const password = request.body.password;
     const token = email && typeof password === "string" && password && await accounts.signIn(email, password);
-    if (!token) return page(request, response.status(401), { email, error: messages.signInFailed });
+    if (!token) return;
     response.cookie(sessionCookie, token, {
       httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: sessionLifetime,
     });
+    return token;
+  }
+  router.post("/login", throttle("login"), async (request, response) => {
+    if (!await signIn(request, response)) {
+      return page(request, response.status(401), { email: canonicalEmail(request.body.email), error: messages.signInFailed });
+    }
     response.redirect(303, base + "/account");
   });
+  if (issuer) router.use("/partner/:uid", partnerInteraction(issuer, accounts, signIn, messages, render));
   async function currentProfile(request: Request, response: Response) {
     const token = browserToken(request, sessionCookie);
     const id = token && await accounts.session(token);

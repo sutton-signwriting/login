@@ -9,6 +9,7 @@
 <body>
   <header>
     <a href="{{ base }}/">{{ messages.siteName }}</a>
+    {% if not partner %}
     <details>
       <summary>{{ messages.language }} · {{ locale.native }}</summary>
       <ul>
@@ -17,6 +18,7 @@
         {% endfor %}
       </ul>
     </details>
+    {% endif %}
   </header>
   <main>
     {% block content %}{% endblock %}
