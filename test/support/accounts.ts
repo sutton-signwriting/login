@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 import { Pool } from "pg";
@@ -18,10 +18,19 @@ export async function accountFixture(t: TestContext, withPlaces = false) {
     });
   }
   const mailbox: { to: string; text: string }[] = [];
+  const delivery = new EventEmitter();
+  let mailAvailable = true;
   let time = Date.parse("2026-12-12T12:00:00Z");
   const server = startLogin(0, config, {
     origin: "https://login.example.test", now: () => new Date(time),
-    sendMail: async (message) => { mailbox.push(message); },
+    sendMail: async (message) => {
+      if (!mailAvailable) {
+        delivery.emit("unavailable");
+        throw new Error("Synthetic mail outage");
+      }
+      mailbox.push(message);
+      delivery.emit("mail");
+    },
   });
   await once(server, "listening");
   const address = server.address();
@@ -41,6 +50,12 @@ export async function accountFixture(t: TestContext, withPlaces = false) {
   }
   return {
     pool, mailbox, origin, post, signup, advance(ms: number) { time += ms; },
+    setMailAvailable(value: boolean) { mailAvailable = value; },
+    nextFailedDelivery() { return once(delivery, "unavailable", { signal: AbortSignal.timeout(5000) }); },
+    async waitForMail(count: number) {
+      const signal = AbortSignal.timeout(15_000);
+      while (mailbox.length < count) await once(delivery, "mail", { signal });
+    },
     async [Symbol.asyncDispose]() {
       await server[Symbol.asyncDispose]();
       await pool.end();

@@ -21,13 +21,23 @@ export function accountPages(locale: string, messages: typeof english, render: R
   origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices) {
   const base = "/" + locale;
   const router = Router();
-  const routes = ["/signup", "/login", "/verify", "/account", "/logout", "/forgot-password", "/reset-password",
-    "/change-email", "/verify-email-change", "/recovery-review"];
+  const recoveryTitles = {
+    "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
+    "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange,
+    "/recovery-review": messages.recoveryReview,
+  };
+  const titles: Record<string, string> = {
+    "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
+    "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile, ...recoveryTitles,
+  };
+  const routes = Object.keys(titles);
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
-    response.send(render({ pagePath: request.path.toLowerCase().replace(/\/$/, ""), csrf: formToken(request, response), ...fields }));
+    const pagePath = request.path.toLowerCase().replace(/\/$/, "");
+    response.send(render({ pagePath, title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
+      csrf: formToken(request, response), ...fields }));
   }
 
-  router.all([...routes, "/profile"], (_request, response, next) => {
+  router.all(routes, (_request, response, next) => {
     response.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     next();
   });
@@ -37,7 +47,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   };
-  router.post(routes, parseForm, requireFormToken);
+  router.post(routes.filter(path => path !== "/profile"), parseForm, requireFormToken);
   router.post("/profile", parseProfileForm, requireFormToken);
 
   function throttle(action: AccountAction): RequestHandler {
@@ -53,6 +63,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const link = new URL(base + path, origin);
     link.searchParams.set("token", token);
     return sendMail({ to, subject, text: intro + "\n\n" + link.href });
+  }
+
+  function passwordError(password: unknown, confirmation: unknown) {
+    if (typeof password !== "string" || !password) return messages.passwordRequired;
+    if (password !== confirmation) return messages.passwordMismatch;
   }
 
   router.post("/forgot-password", throttle("forgot-password"), async (request, response) => {
@@ -79,11 +94,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
 
   router.post("/reset-password", throttle("reset-password"), async (request, response) => {
     const { token, password, confirmation } = request.body;
-    if (typeof password !== "string" || !password || password !== confirmation) {
-      return page(request, response.status(422), { token: validToken(token),
-        error: password ? messages.passwordMismatch : messages.passwordRequired });
-    }
-    if (validToken(token)) await accounts.resetPassword(token, password);
+    const error = passwordError(password, confirmation);
+    const proof = validToken(token);
+    if (error) return page(request, response.status(422), { token: proof, error });
+    if (proof) await accounts.resetPassword(proof, password);
     page(request, response, { notice: messages.resetResult });
   });
 
@@ -93,12 +107,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const { password, confirmation } = request.body;
     const fields = { email };
     if (!email) return page(request, response.status(422), { ...fields, error: messages.invalidEmail });
-    if (typeof password !== "string" || !password) {
-      return page(request, response.status(422), { ...fields, error: messages.passwordRequired });
-    }
-    if (password !== confirmation) {
-      return page(request, response.status(422), { ...fields, error: messages.passwordMismatch });
-    }
+    const error = passwordError(password, confirmation);
+    if (error) return page(request, response.status(422), { ...fields, error });
     const token = await accounts.register(email, password, locale);
     await sendLink(email, "/verify", token, messages.verify, messages.mailIntro);
     page(request, response, { notice: messages.checkMailbox });
@@ -160,7 +170,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const token = validToken(request.body.token);
     if (token) {
       const id = await accounts.verifyEmailChange(token, messages.emailChanged, messages.emailChangedNotice);
-      if (id) await notices.deliver(id);
+      if (id) void notices.deliver(id);
     }
     page(request, response, { notice: messages.changeResult });
   });

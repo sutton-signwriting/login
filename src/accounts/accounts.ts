@@ -17,7 +17,9 @@ export function canonicalEmail(value: unknown) {
   return email.length <= 254 && address.test(email) ? email : "";
 }
 
-export type AccountAction = "signup" | "login" | "verify" | "forgot-password" | "reset-password" | "change-email" | "verify-email-change" | "reauthenticate" | "recovery-review";
+export type AccountAction =
+  | "signup" | "login" | "verify" | "forgot-password" | "reset-password"
+  | "change-email" | "verify-email-change" | "reauthenticate" | "recovery-review";
 
 async function matchingCredential<T extends { password_hash: string }>(credential: T | undefined, password: string) {
   const matches = await verify(credential?.password_hash ?? dummyHash, password);
@@ -55,6 +57,8 @@ export class Accounts {
     const now = this.now();
     await this.clearExpired(now);
     if (!await this.countAttempt(action, "ip", ip, now)) return false;
+    // Charge a proposed address only after its requester proves the current password.
+    if (action === "change-email") return true;
     let email = canonicalEmail(submittedEmail);
     if (action === "verify") {
       email = "";
@@ -155,6 +159,9 @@ export class Accounts {
       return { status: "limited" } as const;
     }
     if (!await matchingCredential(account, password)) return { status: "denied" } as const;
+    if (!await this.countAttempt("change-email", "email", recipient, this.now())) {
+      return { status: "limited" } as const;
+    }
     const token = newToken();
     const expires = new Date(this.now().getTime() + verificationLifetime);
     const proof = await this.pool.query(`
@@ -190,6 +197,9 @@ export class Accounts {
               UPDATE global_accounts SET verified_email = $2, credential_version = credential_version + 1
               WHERE account_id = $1
             `, [proof.account_id, proof.recipient]);
+            await client.query(`
+              INSERT INTO former_account_emails (email_hash, account_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+            `, [digest(owner.verified_email), proof.account_id]);
             const result = await client.query<{ notice_id: string }>(`
               INSERT INTO email_change_notices (recipient, subject, body) VALUES ($1, $2, $3) RETURNING notice_id
             `, [owner.verified_email, subject, notice]);
@@ -213,29 +223,34 @@ export class Accounts {
 
   async openRecoveryCase(email: string, contact: string) {
     await this.pool.query(`
-      WITH opened AS (
+      WITH candidates AS (
+        SELECT account_id FROM global_accounts WHERE verified_email = $1
+        UNION
+        SELECT account_id FROM former_account_emails WHERE email_hash = $4
+      ), opened AS (
         INSERT INTO account_recovery_cases (account_id, claimed_email, contact_email)
-        VALUES ((SELECT account_id FROM global_accounts WHERE verified_email = $1), $1, $2)
+        VALUES ((SELECT account_id FROM candidates WHERE (SELECT count(*) FROM candidates) = 1), $1, $2)
         RETURNING case_id
       )
       INSERT INTO account_recovery_audit (case_id, event_type, recorded_at)
       SELECT case_id, 'opened', $3 FROM opened
-    `, [email, contact, this.now()]);
+    `, [email, contact, this.now(), digest(email)]);
   }
 
   async signIn(email: string, password: string) {
-    const result = await this.pool.query<{ account_id: string; password_hash: string }>(`
-      SELECT account_id, password_hash FROM global_accounts JOIN account_passwords USING (account_id)
+    const result = await this.pool.query<{ account_id: string; password_hash: string; credential_version: string }>(`
+      SELECT account_id, password_hash, credential_version FROM global_accounts JOIN account_passwords USING (account_id)
       WHERE verified_email = $1
     `, [email]);
     const credential = await matchingCredential(result.rows[0], password);
     if (!credential) return;
     const token = newToken();
     const now = this.now();
-    await this.pool.query(`
-      INSERT INTO account_sessions (token_hash, account_id, expires_at, last_activity) VALUES ($1, $2, $3, $4)
-    `, [digest(token), credential.account_id, new Date(now.getTime() + sessionLifetime), now]);
-    return token;
+    const session = await this.pool.query(`
+      INSERT INTO account_sessions (token_hash, account_id, expires_at, last_activity)
+      SELECT $1, account_id, $3, $4 FROM global_accounts WHERE account_id = $2 AND credential_version = $5 FOR SHARE
+    `, [digest(token), credential.account_id, new Date(now.getTime() + sessionLifetime), now, credential.credential_version]);
+    return session.rowCount ? token : undefined;
   }
 
   async session(token: string) {

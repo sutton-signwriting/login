@@ -45,7 +45,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
 
   const server = app.listen(port, "127.0.0.1");
   const retryNotices = setInterval(() => {
-    void notices.deliver().catch(() => console.error("Email change notification queue unavailable."));
+    void notices.deliver();
   }, 10_000).unref();
   server.once("close", () => {
     clearInterval(retryNotices);

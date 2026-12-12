@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 import { test } from "node:test";
+import { setInterval } from "node:timers/promises";
 import { accountFixture, verificationLink } from "./support/accounts.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
@@ -12,9 +13,15 @@ function lastProof(fixture: Fixture) {
   return verificationLink(fixture.mailbox.at(-1)!).searchParams.get("token")!;
 }
 
+async function waitUntil(check: () => Promise<boolean>) {
+  for await (const _ of setInterval(10, undefined, { signal: AbortSignal.timeout(1500) })) {
+    if (await check()) return;
+  }
+}
+
 async function register(fixture: Fixture, email = owner) {
-  await fixture.signup(email, original);
-  await fixture.post("verify", { token: lastProof(fixture), password: original });
+  assert.equal((await fixture.signup(email, original)).status, 200);
+  assert.equal((await fixture.post("verify", { token: lastProof(fixture), password: original })).status, 200);
 }
 
 function login(fixture: Fixture, email: string, password = original) {
@@ -70,6 +77,7 @@ test("changing Verified Email requires reauthentication and mailbox proof, and p
   assert.equal((await login(f, address)).status, 401);
   assert.equal((await f.post("verify-email-change", { token })).status, 200);
   assert.equal((await f.post("verify-email-change", { token })).status, 200);
+  await f.waitForMail(4);
   assert.deepEqual(f.mailbox.map(m => m.to), [owner, owner, address, owner]);
   assert.doesNotMatch(f.mailbox.at(-1)!.text, /token=|replacement@example/);
   await f.post("reset-password", { token: oldReset, password: "stale", confirmation: "stale" });
@@ -123,6 +131,7 @@ test("two accounts competing for the same canonical email keep their distinct hi
   const winner = after.rows.findIndex(r => r.verified_email === target);
   assert.ok(winner >= 0);
   assert.deepEqual(after.rows[1 - winner], before.rows[1 - winner]);
+  await f.waitForMail(5);
   assert.equal(f.mailbox.length, 5);
   assert.equal(f.mailbox.at(-1)?.to, before.rows[winner].verified_email);
   assert.equal((await login(f, before.rows[winner].verified_email)).status, 401);
@@ -215,8 +224,86 @@ test("a holder can reset, change address, and find manual review in forms withou
     await followMail();
     await page.getByRole("button", { name: "Verify new email" }).click();
     assert.match(await page.getByRole("status").innerText(), /Try signing in/);
+    await f.waitForMail(4);
     assert.equal(f.mailbox.at(-1)?.to, owner);
   } finally {
     await browser.close();
   }
+});
+
+test("rejected changes leave the destination mailbox quota available to a reauthenticated holder", async t => {
+  await using f = await accountFixture(t);
+  const second = "second@example.test";
+  await register(f);
+  await register(f, second);
+  const firstSession = await signInSession(f, owner);
+  const secondSession = await signInSession(f, second);
+  const email = "proposed@example.test";
+  for (let i = 0; i < 5; i++) {
+    await f.post("change-email", { email, password: "incorrect" }, undefined, firstSession);
+  }
+  assert.equal((await f.post("change-email", { email, password: original }, undefined, secondSession)).status, 200);
+  assert.equal(f.mailbox.at(-1)?.to, email);
+});
+
+test("the former sign-in address can identify a review case until its ownership is ambiguous", async t => {
+  await using f = await accountFixture(t);
+  await register(f);
+  const id = (await f.pool.query("SELECT account_id FROM global_accounts")).rows[0].account_id;
+  const session = await signInSession(f, owner);
+  await f.post("change-email", { password: original, email: "changed@example.test" }, undefined, session);
+  await f.post("verify-email-change", { token: lastProof(f) });
+  const submit = (contactEmail: string) => f.post("recovery-review", { email: owner, contactEmail });
+  await submit("contact1@example.test");
+  await register(f); // A different Global Account now holds the former address.
+  await submit("contact2@example.test");
+  const cases = await f.pool.query("SELECT account_id FROM account_recovery_cases ORDER BY contact_email");
+  assert.deepEqual(cases.rows, [{ account_id: id }, { account_id: null }]);
+});
+
+test("an unavailable old mailbox leaves the switch committed and its notice ready for retry", async t => {
+  await using f = await accountFixture(t);
+  await register(f);
+  const session = await signInSession(f, owner);
+  const email = "reachable@example.test";
+  await f.post("change-email", { email, password: original }, undefined, session);
+  const token = lastProof(f);
+  f.setMailAvailable(false);
+  const failed = f.nextFailedDelivery();
+  const confirmation = await f.post("verify-email-change", { token });
+  assert.equal(confirmation.status, 200);
+  await failed;
+  assert.equal((await login(f, email)).status, 303);
+  assert.equal((await login(f, owner)).status, 401);
+  f.setMailAvailable(true);
+  // Make the durable retry due now rather than waiting for the one-minute delivery lease.
+  await f.pool.query("UPDATE email_change_notices SET next_attempt = now()");
+  await f.waitForMail(3);
+  assert.equal(f.mailbox[2].to, owner);
+  await waitUntil(async () => (await f.pool.query("SELECT 1 FROM email_change_notices")).rowCount === 0);
+});
+
+test("an in-flight sign-in checks for credential changes before creating the session", async t => {
+  await using f = await accountFixture(t);
+  await register(f);
+  await f.post("forgot-password", { email: owner });
+  const token = lastProof(f);
+  const lock = await f.pool.connect();
+  let pending: Promise<Response>;
+  try {
+    await lock.query("BEGIN");
+    await lock.query("LOCK TABLE account_sessions IN SHARE MODE");
+    pending = login(f, owner);
+    // Pause session creation after password verification, while permitting the reset to commit.
+    await waitUntil(async () => (await f.pool.query(`
+      SELECT 1 FROM pg_locks WHERE relation = 'account_sessions'::regclass AND NOT granted
+    `)).rowCount === 1);
+    const password = "replacement";
+    assert.equal((await f.post("reset-password", { token, password, confirmation: password })).status, 200);
+  } finally {
+    await lock.query("ROLLBACK");
+    lock.release();
+  }
+  assert.equal((await pending).status, 401);
+  assert.equal((await login(f, owner, "replacement")).status, 303);
 });

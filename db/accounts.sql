@@ -78,6 +78,13 @@ CREATE TABLE IF NOT EXISTS email_change_notices (
 );
 CREATE INDEX IF NOT EXISTS email_notice_due ON email_change_notices (next_attempt);
 
+-- For operator review only. A former address is never a sign-in or reset identifier.
+CREATE TABLE IF NOT EXISTS former_account_emails (
+  email_hash bytea NOT NULL,
+  account_id uuid NOT NULL REFERENCES global_accounts ON DELETE CASCADE,
+  PRIMARY KEY (email_hash, account_id)
+);
+
 CREATE TABLE IF NOT EXISTS account_recovery_cases (
   case_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   account_id uuid REFERENCES global_accounts,
