@@ -37,6 +37,68 @@ Point nginx at `127.0.0.1:3000` or set `PORT` to the configured upstream port. T
 
 `GET /healthz` returns HTTP 200 with `{"status":"ok"}` after a successful PostgreSQL ping, or HTTP 503 with `{"status":"unavailable"}` if the ping fails. Each request checks PostgreSQL again.
 
+## Deploy and smoke-test on Nexus
+
+The [systemd units](ops/systemd/) use separate releases under `/opt/signwriting-login/{production,staging}` and dedicated service users. Create each user with `useradd --system --user-group --no-create-home --shell /usr/sbin/nologin <unit-name>`. Build each release from its checkout with `npm ci` and `npm run build`. Install an operator-owned copy at the matching working directory, with the release files readable by the service user and Node LTS at `/usr/bin/node`.
+
+Use native PostgreSQL with separate database roles. Put staging's `login_test` database on its own Debian PostgreSQL cluster, for example `login-test` on port 5433. Use a socket or an IPv4 loopback listener. Apply `db/accounts.sql` and `db/oidc.sql`, import places, then apply `db/site-grants.sql`, `db/operator.sql`, `db/directory.sql` and `db/activity-telemetry.sql`. Use an operator role for migrations and apply the restricted web-role grants documented in this README. The isolated cluster lets the smoke exercise a PostgreSQL outage while the production cluster keeps running.
+
+Create the two private config directories under `/etc/signwriting-login`. Each should be owned by root and traversable by its own service group only (0750). In each directory, install `service.env` as root:root (0600) and `oidc.json` as the corresponding service user (0600). The environment file sets `PORT` (3000 production, 3001 staging), `LOGIN_ORIGIN` (the corresponding public HTTPS origin), `LOGIN_OIDC_FILE` (absolute path to that directory's `oidc.json`), and that instance's PostgreSQL connection settings. Generate independent signing keys, cookie keys and partner client secrets. Keep staging mail credentials separate if enabling mail. Deploy staging from empty schemas and synthetic fixtures.
+
+Install the two units into `/etc/systemd/system`, run `sudo systemctl daemon-reload`, then enable and start the units. Include [login-location.conf](ops/nginx/login-location.conf) in the production HTTPS vhost and install [login-test.conf](ops/nginx/login-test.conf) in nginx's HTTP configuration. Run `sudo nginx -t` before reloading. Route the staging public hostname to its loopback-only nginx origin through Cloudflare Tunnel. Create a self-hosted Access application for the whole hostname with a Service Auth policy for a staging-only [service token](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/). Enable [connector-side Access validation](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access) on its ingress rule and bypass edge caching for this hostname.
+
+```yaml
+- hostname: login-test.signwriting.org
+  service: http://127.0.0.1:3081
+  originRequest:
+    httpHostHeader: login-test.signwriting.org
+    access:
+      required: true
+      teamName: <Access team name>
+      audTag: [<staging Access application audience>]
+```
+
+Before running the browser smoke, check the deployed configuration over SSH on Nexus.
+
+```sh
+systemctl show svc-login svc-login-test -p Id -p User -p Group -p MainPID \
+  -p ProtectSystem -p PrivateTmp -p NoNewPrivileges -p MemoryMax -p EnvironmentFiles
+getent passwd svc-login svc-login-test
+sudo ss -ltnp '( sport = :3000 or sport = :3001 or sport = :3081 )'
+sudo stat -c '%a %U:%G %n' /etc/signwriting-login/{production,staging}/{service.env,oidc.json}
+pg_lsclusters
+```
+
+Check the effective users and non-login shells, all three hardening properties, 512 MiB cap, mode-600 files and distinct loopback ports. Match the Node listener PIDs to the unit PIDs. Check that nginx overwrites the forwarded headers and that the deployed app trusts only `127.0.0.1`. Check that staging connects to `login_test` on the isolated cluster using its own role. Compare the two private issuer configurations locally and confirm that no RSA moduli, cookie signing keys or OAuth secrets are shared. Record the result without logging file contents, credentials or tokens.
+
+Register a staging-only confidential partner with ID `nexus-smoke`, site `smoke.example.test` and callback `https://login-test.signwriting.org/__smoke/callback`. Use the usual registration shape above with a dedicated loopback logout URI and a staging HTTPS post-logout URI. The smoke browser handles the callback in memory. Create a verified, synthetic `@example.test` Global Account in `login_test`. For direct fixture setup, insert its UUID and email into `global_accounts` and its Argon2id password hash into `account_passwords` in one transaction. Use a randomly generated password and a parameterized local database client.
+
+On the operator workstation, install Chromium with `npx playwright install chromium` after `npm ci`, then run `npm run build`. Create a JSON credential file outside the checkout with mode 600 and the following fields, using staging values.
+
+```json
+{
+  "email": "nexus-smoke@example.test",
+  "password": "<synthetic account password>",
+  "subject": "<synthetic Account UUID>",
+  "clientId": "nexus-smoke",
+  "clientSecret": "<staging OAuth client secret>",
+  "site": "smoke.example.test",
+  "redirectUri": "https://login-test.signwriting.org/__smoke/callback",
+  "accessId": "<Cloudflare Access service token ID>",
+  "accessSecret": "<Cloudflare Access service token secret>"
+}
+```
+
+Run `npm run smoke:staging -- /absolute/path/to/smoke.json`. Keep a separate SSH session open for its prompts.
+
+1. The smoke checks that public discovery requires Access, authorized discovery identifies the staging issuer, nginx sets noindex, and health returns 200. It signs in to the synthetic partner and verifies the ID token and UserInfo subject.
+2. At the restart prompt, run `sudo systemctl restart svc-login-test`. The smoke checks the previous access token and signs in again using a fresh browser context.
+3. At prepublication, append a freshly generated private RS256 JWK with a unique `kid` to staging's `jwks.keys`. Use the same JWK shape as the existing key. Replace `oidc.json` atomically with a complete mode-600 file in the same directory, preserving the service owner, and restart staging. Let partner JWKS caches refresh before continuing. The smoke confirms the incoming key is published and obtains an ID token under the outgoing key.
+4. At promotion, move the incoming key to the beginning of the array, preserving the outgoing key, and restart staging again. Continue within the outgoing ID token's ten-minute lifetime. The smoke verifies the outgoing token against the current JWKS and checks that the fresh token uses the incoming key. Keep the outgoing key published until tokens issued under it have expired, plus partner clock tolerance.
+5. When prompted, run `sudo pg_ctlcluster <version> login-test stop` against the dedicated staging cluster. The smoke expects 503 from the running staging app. Run `sudo pg_ctlcluster <version> login-test start` at the restore prompt and confirm 200. If the smoke is interrupted during the outage, start the staging cluster from the SSH session and rerun the health check.
+
+Record the observed statuses, restart and rotation results in the ticket. The test suite exercises the same smoke workflow against a synthetic proxy, issuer and PostgreSQL cluster.
+
 ## Enable registration, sign-in, recovery and profiles
 
 Apply the account schema to the Login database before serving account traffic. Reapply the script to upgrade an existing account database and import the geographic references below to enable location selection. With the service's PostgreSQL connection variables set, run `psql -v ON_ERROR_STOP=1 -f db/accounts.sql` (pass `--dbname="$DATABASE_URL"` when using a connection URL).

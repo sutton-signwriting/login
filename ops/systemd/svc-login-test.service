@@ -1,0 +1,20 @@
+[Unit]
+Description=SignWriting Login staging
+After=network.target
+
+[Service]
+User=svc-login-test
+Group=svc-login-test
+WorkingDirectory=/opt/signwriting-login/staging
+EnvironmentFile=/etc/signwriting-login/staging/service.env
+ExecStart=/usr/bin/node dist/src/index.js
+Restart=on-failure
+RestartSec=2s
+ProtectSystem=strict
+PrivateTmp=true
+NoNewPrivileges=true
+MemoryMax=512M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

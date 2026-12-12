@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
     "import:places": "node dist/src/import-places.js",
-    "operator": "node dist/src/operator.js"
+    "operator": "node dist/src/operator.js",
+    "smoke:staging": "node dist/ops/smoke-staging.js"
   },
   "dependencies": {
     "@sutton-signwriting/core": "^2.0.1",

@@ -17,6 +17,7 @@ import argon2 from "argon2";
 import { testPartner } from "./support/oidc-partner.js";
 import { operatorFixture } from "./support/operator.js";
 import { importTestPlaces, testPostgres } from "./support/postgres.js";
+import { smokeStaging } from "../ops/smoke-staging.js";
 
 
 const subject = "d3c54cd4-ef7c-4b00-9985-bfe66475b0b8";
@@ -38,10 +39,10 @@ const discoveryPartner = { origin: "https://partner.example.test", backchannelLo
 
 async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner, host = "127.0.0.1",
   clock?: number, allowRenewal = false, second?: FixturePartner,
-  { restrictedWebRole = false }: { restrictedWebRole?: boolean } = {}) {
+  { restrictedWebRole = false, gated = false }: { restrictedWebRole?: boolean; gated?: boolean } = {}) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
-  const { config } = await testPostgres(t);
+  const { config, start: startDatabase, stop: stopDatabase } = await testPostgres(t);
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
   await pool.query(await readFile("db/oidc.sql", "utf8"));
@@ -66,15 +67,24 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   const clientSecret = secret();
   const secondSecret = secret();
   const file = join(root, "oidc.json");
-  await writeFile(file, JSON.stringify({ jwks: { keys: [jwk] }, cookieKeys: [secret()],
+  const issuerSettings = { jwks: { keys: [jwk] }, cookieKeys: [secret()],
     clients: [{ id: "partner", allowRenewal, secret: clientSecret, site: "partner.example.test",
       redirectUri: partner.origin + "/callback", backchannelLogoutUri: partner.backchannelLogoutUri, postLogoutUri: partner.origin + "/signed-out" }, ...(second ? [{ id: "second", secret: secondSecret,
-      site: "second.example.test", redirectUri: second.origin + "/callback", backchannelLogoutUri: second.backchannelLogoutUri, postLogoutUri: second.origin + "/signed-out" }] : [])] }), { mode: 0o600 });
+      site: "second.example.test", redirectUri: second.origin + "/callback", backchannelLogoutUri: second.backchannelLogoutUri, postLogoutUri: second.origin + "/signed-out" }] : [])] };
+  await writeFile(file, JSON.stringify(issuerSettings), { mode: 0o600 });
 
   let upstream: string;
   const issued: string[] = [];
   let logs = "";
   const { origin, request, certFile } = await httpsOrigin(t, host, (req, res) => {
+    if (gated) {
+      if (req.headers["cf-access-client-id"] !== "synthetic-access-id" ||
+        req.headers["cf-access-client-secret"] !== "synthetic-access-secret") {
+        res.writeHead(403).end();
+        return;
+      }
+      res.setHeader("x-robots-tag", "noindex");
+    }
     const proxy = proxyRequest(new URL(req.url!, upstream), {
       method: req.method, headers: { ...req.headers, "x-forwarded-proto": "https" },
     }, reply => {
@@ -111,7 +121,14 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   }
 
   server = await start();
-  return { origin, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config, setTime: (now: number) => server.setTime(now), async restart() { await server.stop(); server = await start(); } };
+  async function restart() { await server.stop(); server = await start(); }
+  async function configureKeys(keys: typeof issuerSettings.jwks.keys) {
+    issuerSettings.jwks.keys = keys;
+    await writeFile(file, JSON.stringify(issuerSettings));
+    await restart();
+  }
+  return { origin, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config,
+    startDatabase, stopDatabase, configureKeys, setTime: (now: number) => server.setTime(now), restart };
 }
 
 async function enterCredentials(page: Page, address = email) {
@@ -155,6 +172,32 @@ test("issuer discovery advertises stable HTTPS endpoints and the configured publ
   const { keys } = await (await issuer.request(metadata.jwks_uri)).json();
   assert.deepEqual(keys.map((key: JsonWebKey & { kid: string }) => [key.kid, key.n, key.d]),
     [[issuer.jwk.kid, issuer.jwk.n, undefined]]);
+});
+
+test("the staging smoke check signs in across restart and signing-key rotation and detects a database outage", async t => {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner, "127.0.0.1", undefined, false, undefined, { gated: true });
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const incoming = { ...privateKey.export({ format: "jwk" }), kid: "incoming", alg: "RS256" };
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  await smokeStaging({
+    origin: issuer.origin,
+    email, password, subject, clientId: "partner", clientSecret: issuer.clientSecret, site: "partner.example.test",
+    redirectUri: partner.origin + "/callback", accessId: "synthetic-access-id", accessSecret: "synthetic-access-secret",
+    request: issuer.request,
+    browser: () => browser.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled: false }),
+    checkpoint: async phase => {
+      switch (phase) {
+        case "restart": return issuer.restart();
+        case "publish": return issuer.configureKeys([issuer.jwk, incoming]);
+        case "rotate": return issuer.configureKeys([incoming, issuer.jwk]);
+        case "outage": return issuer.stopDatabase();
+        case "restore": return issuer.startDatabase();
+      }
+    },
+    report: () => {},
+  });
 });
 
 test("a verified Global Account signs into a partner and UserInfo survives restart and tracks profile edits", async t => {

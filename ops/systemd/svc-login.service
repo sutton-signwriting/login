@@ -1,0 +1,20 @@
+[Unit]
+Description=SignWriting Login
+After=network.target
+
+[Service]
+User=svc-login
+Group=svc-login
+WorkingDirectory=/opt/signwriting-login/production
+EnvironmentFile=/etc/signwriting-login/production/service.env
+ExecStart=/usr/bin/node dist/src/index.js
+Restart=on-failure
+RestartSec=2s
+ProtectSystem=strict
+PrivateTmp=true
+NoNewPrivileges=true
+MemoryMax=512M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

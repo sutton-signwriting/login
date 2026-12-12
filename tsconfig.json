@@ -7,5 +7,5 @@
     "types": ["node"],
     "strict": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
+  "include": ["ops/**/*.ts", "src/**/*.ts", "test/**/*.ts"]
 }
