@@ -1,5 +1,6 @@
 import express from "express";
-import { pages } from "./web/pages.js";
+import { Places } from "./places/reference.js";
+import { createPages } from "./web/pages.js";
 import { Pool, type PoolConfig } from "pg";
 
 export function startLogin(port: number, database: PoolConfig = {}) {
@@ -27,7 +28,7 @@ export function startLogin(port: number, database: PoolConfig = {}) {
     response.json({ status: "ok" });
   });
 
-  app.use(pages);
+  app.use(createPages(new Places(pool)));
 
   const server = app.listen(port, "127.0.0.1");
   server.once("close", () => {

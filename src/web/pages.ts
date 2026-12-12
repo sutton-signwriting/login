@@ -7,6 +7,7 @@ import english from "./messages/en.json" with { type: "json" };
 import portuguese from "./messages/pt.json" with { type: "json" };
 import brazilianPortuguese from "./messages/pt-BR.json" with { type: "json" };
 
+import { Places } from "../places/reference.js";
 import { formToken, hasValidFormToken } from "./form-protection.js";
 
 const catalogs: Record<string, Partial<typeof english>> = {
@@ -21,64 +22,123 @@ const templates = new nunjucks.Environment(
   { autoescape: true },
 );
 
-export const pages = Router();
 const displayNameLimit = 80;
 const parseForm = urlencoded({ extended: false, limit: "4kb" });
 
-pages.get("/", (_request, response) => response.redirect(`/${metadata.defaultLocale}/`));
+export function createPages(places: Places) {
+  const pages = Router();
 
-for (const locale of metadata.locales) {
-  const base = `/${locale.bcp47}`;
-  const language = locale.bcp47.split("-")[0];
-  const messages = { ...english, ...catalogs[language], ...catalogs[locale.code] };
-  const context = { locale, locales: metadata.locales, base, messages };
-  pages.get(`${base}/`, (_request, response) => {
-    response.send(templates.render("home.njk", { ...context, pagePath: "/" }));
-  });
+  const pickerScript = fileURLToPath(new URL("./location-picker.js", import.meta.url));
+  pages.get("/assets/location-picker.js", (_request, response) => response.sendFile(pickerScript));
+  pages.get("/", (_request, response) => response.redirect(`/${metadata.defaultLocale}/`));
 
-  const formContext = { ...context, pagePath: "/form" };
-  pages.get(`${base}/form`, (request, response) => {
-    response.set("Cache-Control", "no-store");
-    const csrf = formToken(request, response);
-    response.send(templates.render("form.njk", { ...formContext, csrf }));
-  });
+  for (const locale of metadata.locales) {
+    const base = `/${locale.bcp47}`;
+    const language = locale.bcp47.split("-")[0];
+    const messages = { ...english, ...catalogs[language], ...catalogs[locale.code] };
+    const context = { locale, locales: metadata.locales, base, messages };
+    pages.get(`${base}/`, (_request, response) => {
+      response.send(templates.render("home.njk", { ...context, pagePath: "/" }));
+    });
 
-  const handleFormTooLarge: ErrorRequestHandler = (error, _request, response, next) => {
-    if (error.type !== "entity.too.large") {
-      next(error);
-      return;
-    }
-    response.set("Cache-Control", "no-store");
-    response.status(413).send(templates.render("form.njk", {
-      ...formContext, retryMessage: messages.formTooLarge,
-    }));
-  };
+    const locationPath = `${base}/location`;
+    const countryNames = new Intl.DisplayNames(locale.bcp47, { type: "region", fallback: "none" });
+    const collator = new Intl.Collator(locale.bcp47);
+    const byName = (a: { name: string }, b: { name: string }) => collator.compare(a.name, b.name);
 
-  pages.post(`${base}/form`, parseForm, handleFormTooLarge, (request: Request, response: Response) => {
-    response.set("Cache-Control", "no-store");
-    if (!hasValidFormToken(request)) {
-      response.status(403).send(templates.render("form.njk", {
-        ...formContext, retryMessage: messages.invalidRequest,
+    async function renderLocation(request: Request, response: Response, country: unknown, region: unknown) {
+      const locationContext = { ...context, pagePath: "/location", locationPath };
+      const submitted = request.method === "POST";
+      response.set("Cache-Control", "no-store");
+      if (submitted && !hasValidFormToken(request)) {
+        response.status(403).send(templates.render("location.njk", {
+          ...locationContext, problem: messages.invalidRequest,
+        }));
+        return;
+      }
+
+      let selection;
+      let countries;
+      let subdivisions;
+      try {
+        selection = await places.validate(country, region);
+        countries = (await places.countries()).map(({ code, name }) => ({
+          code, name: countryNames.of(code) ?? name,
+        })).sort(byName);
+        subdivisions = selection.country ? (await places.subdivisions(selection.country)).sort(byName) : [];
+      } catch {
+        response.status(503).send(templates.render("location.njk", {
+          ...locationContext, problem: messages.locationUnavailable,
+        }));
+        return;
+      }
+
+      const suggested = locale.suggestedCountries
+        .map((code) => countries.find((option) => option.code === code))
+        .filter((option) => option !== undefined);
+      const selectedCountry = countries.find((option) => option.code === selection.country);
+      response.status(selection.valid ? 200 : 422).send(templates.render("location.njk", {
+        ...locationContext, countries, subdivisions, selectedCountry,
+        csrf: formToken(request, response),
+        suggested: country === undefined && !submitted ? suggested : [],
+        accepted: selection.valid && submitted,
+        region: selection.valid ? selection.region : undefined,
+        error: selection.valid ? undefined
+          : selection.field === "country" ? messages.invalidCountry : messages.invalidRegion,
       }));
-      return;
     }
 
-    const submitted: unknown = request.body?.displayName;
-    const displayName = typeof submitted === "string" ? submitted.trim() : "";
-    let error: string | undefined;
-    if (displayName.length === 0) {
-      error = messages.nameRequired;
-    } else if (Array.from(displayName).length > displayNameLimit) {
-      const limit = new Intl.NumberFormat(locale.bcp47 === "ar" ? "ar-u-nu-arab" : locale.bcp47).format(displayNameLimit);
-      error = messages.nameTooLong.replace("{limit}", limit);
-    }
-    if (error) {
-      response.status(422).send(templates.render("form.njk", {
-        ...formContext, csrf: formToken(request, response), displayName, error,
+    pages.get(locationPath, (request, response) =>
+      renderLocation(request, response, request.query.country, undefined));
+    pages.post(locationPath, parseForm, (request, response) =>
+      renderLocation(request, response, request.body?.country, request.body?.region));
+
+    const formContext = { ...context, pagePath: "/form" };
+    pages.get(`${base}/form`, (request, response) => {
+      response.set("Cache-Control", "no-store");
+      const csrf = formToken(request, response);
+      response.send(templates.render("form.njk", { ...formContext, csrf }));
+    });
+
+    const handleFormTooLarge: ErrorRequestHandler = (error, _request, response, next) => {
+      if (error.type !== "entity.too.large") {
+        next(error);
+        return;
+      }
+      response.set("Cache-Control", "no-store");
+      response.status(413).send(templates.render("form.njk", {
+        ...formContext, retryMessage: messages.formTooLarge,
       }));
-      return;
-    }
+    };
 
-    response.send(templates.render("form.njk", { ...formContext, accepted: true }));
-  });
+    pages.post(`${base}/form`, parseForm, handleFormTooLarge, (request: Request, response: Response) => {
+      response.set("Cache-Control", "no-store");
+      if (!hasValidFormToken(request)) {
+        response.status(403).send(templates.render("form.njk", {
+          ...formContext, retryMessage: messages.invalidRequest,
+        }));
+        return;
+      }
+
+      const submitted: unknown = request.body?.displayName;
+      const displayName = typeof submitted === "string" ? submitted.trim() : "";
+      let error: string | undefined;
+      if (displayName.length === 0) {
+        error = messages.nameRequired;
+      } else if (Array.from(displayName).length > displayNameLimit) {
+        const limit = new Intl.NumberFormat(locale.bcp47 === "ar" ? "ar-u-nu-arab" : locale.bcp47).format(displayNameLimit);
+        error = messages.nameTooLong.replace("{limit}", limit);
+      }
+      if (error) {
+        response.status(422).send(templates.render("form.njk", {
+          ...formContext, csrf: formToken(request, response), displayName, error,
+        }));
+        return;
+      }
+
+      response.send(templates.render("form.njk", { ...formContext, accepted: true }));
+    });
+  }
+
+  return pages;
 }

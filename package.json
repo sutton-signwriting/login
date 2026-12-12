@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.json && cp -R src/web/views dist/src/web/",
     "start": "node dist/src/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/test/*.test.js"
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "import:places": "node dist/src/import-places.js"
   },
   "dependencies": {
     "cookie": "^2.0.2",
@@ -22,6 +23,7 @@
     "@types/node": "^22.20.8",
     "@types/nunjucks": "^3.2.7",
     "@types/pg": "^8.23.1",
+    "playwright": "^1.66.0",
     "typescript": "^7.0.2"
   }
 }

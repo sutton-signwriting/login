@@ -9,5 +9,19 @@
   "nameRequired": "أدخل الاسم المعروض.",
   "nameTooLong": "أدخل اسمًا معروضًا لا يتجاوز {limit} حرفًا.",
   "formTooLarge": "الإرسال كبير جدًا. افتح النموذج وجرّب اسمًا أقصر.",
-  "invalidRequest": "افتح النموذج مجددًا وأعد الإرسال."
+  "invalidRequest": "افتح النموذج مجددًا وأعد الإرسال.",
+  "location": "اختر موقعًا",
+  "country": "البلد",
+  "subdivision": "التقسيم الإداري",
+  "noSelection": "بلا اختيار",
+  "useCountry": "استخدم هذا البلد",
+  "suggestedCountry": "البلد المقترح",
+  "confirmLocation": "تأكيد الموقع",
+  "locationAccepted": "تم تأكيد الموقع.",
+  "noSubdivisions": "لا توجد تقسيمات إدارية لهذا البلد في القائمة.",
+  "invalidCountry": "اختر بلدًا من القائمة.",
+  "invalidRegion": "اختر تقسيمًا إداريًا من البلد المحدد.",
+  "locationUnavailable": "اختيار الموقع غير متاح مؤقتًا.",
+  "retryLocation": "افتح صفحة اختيار الموقع مجددًا.",
+  "locationSources": "البيانات الجغرافية وأسماء البلدان"
 }

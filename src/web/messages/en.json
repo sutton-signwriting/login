@@ -10,5 +10,19 @@
   "nameRequired": "Enter a display name.",
   "nameTooLong": "Enter a display name of {limit} characters or fewer.",
   "formTooLarge": "The submission is too large. Open the form and try a shorter name.",
-  "invalidRequest": "Open the form again and retry your submission."
+  "invalidRequest": "Open the form again and retry your submission.",
+  "location": "Choose a location",
+  "country": "Country",
+  "subdivision": "Subdivision",
+  "noSelection": "No selection",
+  "useCountry": "Use this country",
+  "suggestedCountry": "Suggested country",
+  "confirmLocation": "Confirm location",
+  "locationAccepted": "Location confirmed.",
+  "noSubdivisions": "This country has no subdivisions in the list.",
+  "invalidCountry": "Choose a country from the list.",
+  "invalidRegion": "Choose a subdivision from the selected country.",
+  "locationUnavailable": "The location picker is temporarily unavailable.",
+  "retryLocation": "Open the location picker again.",
+  "locationSources": "Geographic data and country names"
 }

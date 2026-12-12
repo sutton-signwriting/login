@@ -1,0 +1,61 @@
+{% extends "layout.njk" %}
+{% set title = messages.location %}
+{% block content %}
+  <h1>{{ messages.location }}</h1>
+  {% if problem %}
+    <p>{{ problem }} <a href="{{ locationPath }}">{{ messages.retryLocation }}</a></p>
+  {% else %}
+    {% if suggested.length %}
+      <p>{{ messages.suggestedCountry }}
+      {% for option in suggested %}
+        <a href="{{ locationPath }}?country={{ option.code }}">{{ option.name }}</a>
+      {% endfor %}
+      </p>
+    {% endif %}
+    <form id="choose-country" method="get" action="{{ locationPath }}">
+      <label for="country">{{ messages.country }}</label>
+      <select id="country" name="country">
+        <option value="">{{ messages.noSelection }}</option>
+        {% for option in countries %}
+          <option value="{{ option.code }}"{% if option.code == selectedCountry.code %} selected{% endif %}>{{ option.name }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit">{{ messages.useCountry }}</button>
+    </form>
+    <div id="location-selection" aria-live="polite">
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+      {% if accepted %}
+        <p role="status">{{ messages.locationAccepted }}
+          {% if selectedCountry %}<bdi>{{ selectedCountry.code }}</bdi>{% endif %}
+          {% if region %}<bdi>{{ region }}</bdi>{% endif %}
+        </p>
+      {% endif %}
+      <form method="post" action="{{ locationPath }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+        <fieldset>
+          <legend>{{ selectedCountry.name or messages.noSelection }}</legend>
+          {% if subdivisions.length %}
+            <label for="region">{{ messages.subdivision }}</label>
+            <select id="region" name="region">
+              <option value="">{{ messages.noSelection }}</option>
+              {% for option in subdivisions %}
+                <option value="{{ option.code }}"{% if option.code == region %} selected{% endif %}>{{ option.name }}</option>
+              {% endfor %}
+            </select>
+          {% elif selectedCountry %}
+            <p>{{ messages.noSubdivisions }}</p>
+          {% endif %}
+          <button type="submit">{{ messages.confirmLocation }}</button>
+        </fieldset>
+      </form>
+    </div>
+    <p>{{ messages.locationSources }}
+      <a href="https://salsa.debian.org/iso-codes-team/iso-codes">Debian iso-codes</a>
+      (<a href="https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html">LGPL-2.1-or-later</a>) ·
+      <a href="https://cldr.unicode.org/">Unicode CLDR</a>
+      (<a href="https://www.unicode.org/license.txt">Unicode License v3</a>)
+    </p>
+    <script type="module" src="/assets/location-picker.js"></script>
+  {% endif %}
+{% endblock %}

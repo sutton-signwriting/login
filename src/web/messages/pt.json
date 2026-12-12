@@ -9,5 +9,19 @@
   "nameRequired": "Informe um nome de exibição.",
   "nameTooLong": "Informe um nome de exibição com até {limit} caracteres.",
   "formTooLarge": "O envio é muito grande. Abra o formulário e tente um nome mais curto.",
-  "invalidRequest": "Abra o formulário novamente e tente enviá-lo."
+  "invalidRequest": "Abra o formulário novamente e tente enviá-lo.",
+  "location": "Escolher um local",
+  "country": "País",
+  "subdivision": "Subdivisão",
+  "noSelection": "Sem seleção",
+  "useCountry": "Usar este país",
+  "suggestedCountry": "País sugerido",
+  "confirmLocation": "Confirmar local",
+  "locationAccepted": "Local confirmado.",
+  "noSubdivisions": "Este país não tem subdivisões na lista.",
+  "invalidCountry": "Escolha um país da lista.",
+  "invalidRegion": "Escolha uma subdivisão do país selecionado.",
+  "locationUnavailable": "A seleção de local está temporariamente indisponível.",
+  "retryLocation": "Abra novamente a seleção de local.",
+  "locationSources": "Dados geográficos e nomes de países"
 }
