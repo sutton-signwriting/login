@@ -1,4 +1,4 @@
-import type { AdminDestination } from "./admin-destinations.js";
+import type { AdminPageContext } from "./admin-destinations.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { Directory } from "../directory.js";
 import type { localizedPlaceOptions } from "./place-options.js";
@@ -9,7 +9,7 @@ import type { ActingSession, DelegatedGrants } from "../delegated-grants.js";
 import { grantManagementAuthorization } from "../oidc/grant-management.js";
 import type { SiteGrant } from "../site-grants.js";
 import { browserToken, formToken, hasValidFormToken, parseForm, sessionCookie } from "./form-protection.js";
-import { templates, type pageContext } from "./localization.js";
+import { templates } from "./localization.js";
 
 export interface AdminServices {
   accounts: Accounts;
@@ -20,12 +20,12 @@ export interface AdminServices {
   placeOptions: ReturnType<typeof localizedPlaceOptions>;
 }
 
-export function adminPage(context: ReturnType<typeof pageContext>, { accounts, issuer, grants }: AdminServices,
-  destination: AdminDestination, template: string, title: string, allowed: (admins: SiteGrant[]) => boolean, parse = parseForm) {
+export function adminPage(context: AdminPageContext, { accounts, issuer, grants }: AdminServices,
+  template: string, title: string, allowed: (admins: SiteGrant[]) => boolean, parse = parseForm) {
   const router = Router();
   const { base, messages } = context;
-  const { pagePath, path } = destination;
-  const authorize = grantManagementAuthorization(issuer, destination);
+  const { pagePath, path } = context.destination;
+  const authorize = grantManagementAuthorization(issuer, context.destination);
 
   function render(request: Request, response: Response, status: number, fields: Record<string, unknown>) {
     response.status(status).send(templates.render(template, {

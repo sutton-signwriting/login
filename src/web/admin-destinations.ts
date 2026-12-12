@@ -17,9 +17,11 @@ function localize(pagePath: typeof destinations[number]["pagePath"], locale: str
 
 export type AdminDestination = ReturnType<typeof localize>;
 
+export type AdminPageContext = ReturnType<typeof pageContext> & { destination: AdminDestination };
+
 export function createAdminPages(context: ReturnType<typeof pageContext>, services: AdminServices) {
   return destinations.map(({ pagePath, create }) =>
-    create(context, services, localize(pagePath, context.locale.bcp47)));
+    create({ ...context, destination: localize(pagePath, context.locale.bcp47) }, services));
 }
 
 export function adminRedirectUris(origin: string) {

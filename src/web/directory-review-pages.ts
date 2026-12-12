@@ -1,19 +1,17 @@
 import { urlencoded } from "express";
 import { directoryOutcomes } from "../directory.js";
-import type { AdminDestination } from "./admin-destinations.js";
+import type { AdminPageContext } from "./admin-destinations.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
 import { uuid } from "./form-protection.js";
 import { exceedsLimit, textField } from "../form-text.js";
-import type { pageContext } from "./localization.js";
 
 const parseDecision = urlencoded({ extended: false, limit: "16kb" });
 
-export function directoryReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices,
-  destination: AdminDestination) {
-  const { pagePath } = destination;
+export function directoryReviewPages(context: AdminPageContext, services: AdminServices) {
+  const { pagePath } = context.destination;
   const { directory } = services;
   const { messages } = context;
-  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(context, services, destination,
+  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(context, services,
     "directory-reviews.njk", messages.directoryReviews, directory.authorized, parseDecision);
 
   reviewQueue("entries", session => directory.pending(session));

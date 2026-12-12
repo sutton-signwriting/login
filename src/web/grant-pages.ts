@@ -1,9 +1,8 @@
 import { canDelegate, coversSite } from "../delegated-grants.js";
-import type { AdminDestination } from "./admin-destinations.js";
+import type { AdminPageContext } from "./admin-destinations.js";
 import { isSiteGrant, roles, type SiteGrant } from "../site-grants.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
 import { uuid } from "./form-protection.js";
-import type { pageContext } from "./localization.js";
 
 function proposedGrant(body: Record<string, unknown>) {
   const { country, region, role, site } = body;
@@ -12,12 +11,11 @@ function proposedGrant(body: Record<string, unknown>) {
   return isSiteGrant(grant) ? grant : undefined;
 }
 
-export function grantPages(context: ReturnType<typeof pageContext>, services: AdminServices,
-  destination: AdminDestination) {
-  const { pagePath } = destination;
+export function grantPages(context: AdminPageContext, services: AdminServices) {
+  const { pagePath } = context.destination;
   const { placeOptions, grants } = services;
   const { messages } = context;
-  const { link, router, render, path, authorize, failure } = adminPage(context, services, destination,
+  const { link, router, render, path, authorize, failure } = adminPage(context, services,
     "grants.njk", messages.manageGrants, admins => admins.length > 0);
 
   router.get(pagePath, async (request, response) => {

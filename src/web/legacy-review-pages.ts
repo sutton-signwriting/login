@@ -1,14 +1,12 @@
-import type { AdminDestination } from "./admin-destinations.js";
+import type { AdminPageContext } from "./admin-destinations.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
 import { uuid } from "./form-protection.js";
-import type { pageContext } from "./localization.js";
 
-export function legacyReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices,
-  destination: AdminDestination) {
-  const { pagePath } = destination;
+export function legacyReviewPages(context: AdminPageContext, services: AdminServices) {
+  const { pagePath } = context.destination;
   const { reviews } = services;
   const { messages } = context;
-  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(context, services, destination,
+  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(context, services,
     "legacy-reviews.njk", messages.legacyReviews, reviews.authorized);
 
   reviewQueue("cases", session => reviews.pending(session));
