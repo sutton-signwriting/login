@@ -1,0 +1,40 @@
+{% if onboarding %}<p>{{ messages.optionalProfile }}</p>{% endif %}
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="{{ base }}/profile">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <p><label>{{ messages.communityHandle }} <input name="username" value="{{ fields.username }}" dir="ltr" maxlength="32" autocapitalize="none" spellcheck="false" aria-describedby="handle-hint"></label>
+    <small id="handle-hint">{{ messages.handleHint }}</small></p>
+  <p><label>{{ messages.displayName }} <input name="display_name" value="{{ fields.display_name }}" dir="auto"></label></p>
+  <p><label>{{ messages.signName }} <textarea name="signwriting_name" dir="ltr" maxlength="512" aria-describedby="sign-name-hint">{{ fields.signwriting_name }}</textarea></label>
+    <small id="sign-name-hint">{{ messages.signNameHint }}</small></p>
+  <p><label>{{ messages.preferredLocale }}
+    <select name="preferred_locale">
+      {% for option in locales %}
+        <option value="{{ option.bcp47 }}" lang="{{ option.bcp47 }}"{% if option.bcp47 == fields.preferred_locale %} selected{% endif %}>{{ option.native }}</option>
+      {% endfor %}
+    </select></label></p>
+  <p><label>{{ messages.preferredSignLanguages }} <input name="preferred_sign_languages" value="{{ fields.preferred_sign_languages | join(', ') }}" dir="auto" maxlength="240" aria-describedby="sign-languages-hint"></label>
+    <small id="sign-languages-hint">{{ messages.signLanguagesHint }}</small></p>
+  <fieldset>
+    <legend>{{ messages.location }}</legend>
+    {% include "country-field.njk" %}
+    <button name="action" value="country">{{ messages.updateSubdivisions }}</button>
+    {% include "location-fields.njk" %}
+  </fieldset>
+  <fieldset>
+    <legend>{{ messages.profileSharing }}</legend>
+    <p>{{ messages.profilePrivacy }}</p>
+    <p><label><input type="checkbox" name="share_display_name" value="yes"{% if fields.share_display_name %} checked{% endif %}> {{ messages.shareDisplayName }}</label></p>
+    <p><label><input type="checkbox" name="share_sign_languages" value="yes"{% if fields.share_sign_languages %} checked{% endif %}> {{ messages.shareSignLanguages }}</label></p>
+    <p><label><input type="checkbox" name="share_location" value="yes"{% if fields.share_location %} checked{% endif %}> {{ messages.shareLocation }}</label></p>
+  </fieldset>
+  <p>
+    <button name="action" value="save">{{ messages.saveProfile }}</button>
+    {% if onboarding %}
+      <button name="action" value="skip">{{ messages.skipProfile }}</button>
+    {% else %}
+      <a href="{{ base }}/account">{{ messages.account }}</a>
+    {% endif %}
+  </p>
+</form>
+{% include "location-sources.njk" %}

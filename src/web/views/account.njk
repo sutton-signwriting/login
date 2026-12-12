@@ -1,7 +1,16 @@
 {% extends "layout.njk" %}
-{% set titles = { "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify, "/account": messages.account, "/logout": messages.logout } %}
+{% set titles = { "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify, "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile } %}
 {% set title = titles[pagePath] %}
 {% if token %}{% set localeQuery = "?token=" + token %}{% endif %}
+{% block head %}
+  {% if signs.length %}
+    <style id="SgnwFontCss">
+      @font-face { font-family: SuttonSignWritingLine; src: url("/assets/signwriting/SuttonSignWritingLine.ttf"); }
+      @font-face { font-family: SuttonSignWritingFill; src: url("/assets/signwriting/SuttonSignWritingFill.ttf"); }
+      fsw-sign svg, sgnw-sign svg { max-width: 100%; height: auto; }
+    </style>
+  {% endif %}
+{% endblock %}
 {% block content %}
   <h1>{{ title }}</h1>
   {% if problem %}
@@ -10,7 +19,10 @@
     <p role="status">{{ notice }}</p>
     <p><a href="{{ base }}/login">{{ messages.login }}</a></p>
     <p><a href="{{ base }}/signup">{{ messages.signup }}</a></p>
+  {% elif pagePath == "/profile" %}
+    {% include "profile-form.njk" %}
   {% elif pagePath == "/account" %}
+    {% include "profile-summary.njk" %}
     <form method="post" action="{{ base }}/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button>{{ messages.logout }}</button>

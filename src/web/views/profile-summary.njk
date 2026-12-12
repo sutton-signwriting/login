@@ -1,0 +1,23 @@
+{% if username %}<p>{{ messages.communityHandle }} <bdi>@{{ username }}</bdi></p>{% endif %}
+{% if signs.length %}
+  <p>{{ messages.signName }}</p>
+  <div dir="ltr" role="img" aria-label="{{ messages.signName }}">
+    {% for sign in signs %}
+      <{{ sign.component }} sign="{{ sign.sign }}">{{ sign.svg | safe }}</{{ sign.component }}>
+    {% endfor %}
+  </div>
+  <script type="module" src="/assets/signwriting/sgnw-components/sgnw-components.esm.js"></script>
+{% endif %}
+<section aria-label="{{ messages.sharingPreview }}">
+  <p>{{ messages.sharingPreview }}</p>
+  {% if shared.displayName or shared.signLanguages.length or location %}
+    <dl>
+      {% if shared.displayName %}<dt>{{ messages.displayName }}</dt><dd><bdi>{{ shared.displayName }}</bdi></dd>{% endif %}
+      {% if shared.signLanguages.length %}<dt>{{ messages.preferredSignLanguages }}</dt><dd><bdi>{{ shared.signLanguages | join(", ") }}</bdi></dd>{% endif %}
+      {% if location %}<dt>{{ messages.location }}</dt><dd>{{ location }}</dd>{% endif %}
+    </dl>
+  {% else %}
+    <p>{{ messages.noSharedDetails }}</p>
+  {% endif %}
+</section>
+<p><a href="{{ base }}/profile">{{ messages.profile }}</a></p>

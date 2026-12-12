@@ -10,6 +10,9 @@ import brazilianPortuguese from "./messages/pt-BR.json" with { type: "json" };
 import { Places } from "../places/reference.js";
 import type { Accounts } from "../accounts/accounts.js";
 import type { SendMail } from "../accounts/mail.js";
+import type { Profiles } from "../accounts/profiles.js";
+import { localizedPlaceOptions } from "./place-options.js";
+import { signWritingAssets } from "./signwriting-name.js";
 import { accountPages } from "./account-pages.js";
 import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 
@@ -38,8 +41,9 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   };
 }
 
-export function createPages(places: Places, accounts: Accounts, origin: string | undefined, sendMail: SendMail) {
+export function createPages(places: Places, accounts: Accounts, profiles: Profiles, origin: string | undefined, sendMail: SendMail) {
   const pages = Router();
+  pages.use("/assets/signwriting", signWritingAssets());
 
   const pickerScript = fileURLToPath(new URL("./location-picker.js", import.meta.url));
   pages.get("/assets/location-picker.js", (_request, response) => response.sendFile(pickerScript));
@@ -54,14 +58,12 @@ export function createPages(places: Places, accounts: Accounts, origin: string |
       response.send(templates.render("home.njk", { ...context, pagePath: "/" }));
     });
 
+    const placeOptions = localizedPlaceOptions(places, locale.bcp47);
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
-      templates.render("account.njk", { ...context, ...fields }), accounts, origin, sendMail));
+      templates.render("account.njk", { ...context, ...fields }), accounts, profiles, placeOptions, origin, sendMail));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };
-    const countryNames = new Intl.DisplayNames(locale.bcp47, { type: "region", fallback: "none" });
-    const collator = new Intl.Collator(locale.bcp47);
-    const byName = (a: { name: string }, b: { name: string }) => collator.compare(a.name, b.name);
 
     async function renderLocation(request: Request, response: Response, country: unknown, region: unknown) {
       const submitted = request.method === "POST";
@@ -75,7 +77,7 @@ export function createPages(places: Places, accounts: Accounts, origin: string |
 
       let options;
       try {
-        options = await places.picker(country, region);
+        options = await placeOptions(country, region);
       } catch {
         response.status(503).send(templates.render("location.njk", {
           ...locationContext, problem: messages.locationUnavailable,
@@ -83,16 +85,12 @@ export function createPages(places: Places, accounts: Accounts, origin: string |
         return;
       }
 
-      const { selection, subdivisions } = options;
-      const countries = options.countries.map(({ code, name }) => ({
-        code, name: countryNames.of(code) ?? name,
-      })).sort(byName);
+      const { selection, countries } = options;
       const suggested = locale.suggestedCountries
         .map((code) => countries.find((option) => option.code === code))
         .filter((option) => option !== undefined);
-      const selectedCountry = countries.find((option) => option.code === selection.country);
       response.status(selection.valid ? 200 : 422).send(templates.render("location.njk", {
-        ...locationContext, countries, subdivisions: subdivisions.sort(byName), selectedCountry,
+        ...locationContext, ...options,
         choosingCountry: !submitted ? country === undefined || !selection.valid : selection.field === "country",
         csrf: formToken(request, response),
         suggested: country === undefined && !submitted ? suggested : [],

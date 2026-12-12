@@ -6,6 +6,20 @@ CREATE TABLE IF NOT EXISTS global_accounts (
   preferred_locale text NOT NULL
 );
 
+ALTER TABLE global_accounts
+  ADD COLUMN IF NOT EXISTS profile_completed boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS username text CHECK (username COLLATE "C" ~ '^[a-z0-9][a-z0-9_-]{2,31}$'),
+  ADD COLUMN IF NOT EXISTS display_name text,
+  ADD COLUMN IF NOT EXISTS signwriting_name text,
+  ADD COLUMN IF NOT EXISTS preferred_sign_languages text[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS country text CHECK (country COLLATE "C" ~ '^[A-Z]{2}$'),
+  ADD COLUMN IF NOT EXISTS region text CHECK (region IS NULL OR
+    (country IS NOT NULL AND left(region, 2) = country AND region COLLATE "C" ~ '^[A-Z]{2}-[A-Z0-9]{1,3}$')),
+  ADD COLUMN IF NOT EXISTS share_display_name boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS share_sign_languages boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS share_location boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS global_accounts_username_unique ON global_accounts (username COLLATE "C");
+
 CREATE TABLE IF NOT EXISTS account_passwords (
   account_id uuid PRIMARY KEY REFERENCES global_accounts ON DELETE CASCADE,
   password_hash text NOT NULL

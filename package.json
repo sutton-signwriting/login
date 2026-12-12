@@ -13,6 +13,9 @@
     "import:places": "node dist/src/import-places.js"
   },
   "dependencies": {
+    "@sutton-signwriting/core": "^2.0.1",
+    "@sutton-signwriting/font-ttf": "^1.6.0",
+    "@sutton-signwriting/sgnw-components": "^1.2.0",
     "argon2": "^0.45.3",
     "cookie": "^2.0.2",
     "express": "^5.3.0",

@@ -37,9 +37,9 @@ Point nginx at `127.0.0.1:3000` or set `PORT` to the configured upstream port. T
 
 `GET /healthz` returns HTTP 200 with `{"status":"ok"}` after a successful PostgreSQL ping, or HTTP 503 with `{"status":"unavailable"}` if the ping fails. Each request checks PostgreSQL again.
 
-## Enable registration and sign-in
+## Enable registration, sign-in and profiles
 
-Apply the account schema to the Login database before serving account traffic. With the service's PostgreSQL connection variables set, run `psql -v ON_ERROR_STOP=1 -f db/accounts.sql` (pass `--dbname="$DATABASE_URL"` when using a connection URL).
+Apply the account schema to the Login database before serving account traffic. Reapply the script to upgrade an existing account database and import the geographic references below to enable location selection. With the service's PostgreSQL connection variables set, run `psql -v ON_ERROR_STOP=1 -f db/accounts.sql` (pass `--dbname="$DATABASE_URL"` when using a connection URL).
 
 Set `LOGIN_ORIGIN` to this instance's public HTTPS origin, `LOGIN_MAIL_FROM` to its verified sender address, and `RESEND_API_KEY` to its mail credential in the mode-600 service environment file. Verification links use that origin and expire after 20 minutes.
 
@@ -53,6 +53,8 @@ proxy_set_header X-Forwarded-Proto $scheme;
 If another trusted proxy fronts nginx, configure nginx's real-IP module for that proxy so `$remote_addr` contains the client address. Configure the reverse proxy to omit query strings from access logs on verification pages.
 
 Open `/en/signup` to register or `/en/login` to sign in. Signup, verification, and sign-in each allow five attempts per canonical email and twenty per IP in a ten-minute window.
+
+The first sign-in after verification opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Sign language preferences accept comma-separated names. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
 
 ## Import geographic references
 

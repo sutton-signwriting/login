@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
@@ -8,10 +9,16 @@ import { chromium } from "playwright";
 import { startLogin } from "../src/server.js";
 import { testPostgres } from "./support/postgres.js";
 
-async function accountFixture(t: TestContext) {
+async function accountFixture(t: TestContext, withPlaces = false) {
   const { config } = await testPostgres(t);
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
+  if (withPlaces) {
+    execFileSync(process.execPath, ["dist/src/import-places.js"], {
+      env: { ...process.env, DATABASE_URL: "", PGHOST: config.host, PGUSER: config.user,
+        PGPORT: String(config.port), PGDATABASE: config.database },
+    });
+  }
   const mailbox: { to: string; text: string }[] = [];
   let time = Date.parse("2026-12-12T12:00:00Z");
   const server = startLogin(0, config, {
@@ -48,7 +55,7 @@ function verificationLink(message: { text: string }) {
 }
 
 test("registration requires matching passwords and mailbox proof in a localized browser without JavaScript", async (t) => {
-  await using fixture = await accountFixture(t);
+  await using fixture = await accountFixture(t, true);
   const { origin, mailbox } = fixture;
   const browser = await chromium.launch();
   try {
@@ -85,9 +92,16 @@ test("registration requires matching passwords and mailbox proof in a localized 
     await page.getByRole("button", { name: "Verificar e-mail" }).click();
     await page.getByRole("link", { name: "Entrar" }).waitFor();
     await login();
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/profile");
+    assert.equal(await page.getByLabel("Idioma de interface preferido").inputValue(), "pt-BR");
+    await page.getByLabel("Nome de exibição", { exact: true }).fill("Unsaved");
+    await page.getByRole("button", { name: "Pular por agora" }).click();
     assert.equal(new URL(page.url()).pathname, "/pt-BR/account");
     await page.reload();
     assert.equal(await page.getByRole("heading").innerText(), "Sua conta");
+    await page.getByRole("link", { name: "Editar perfil" }).click();
+    assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "");
+    await page.getByRole("link", { name: "Sua conta" }).click();
     await page.getByRole("button", { name: "Sair" }).click();
     await page.goto(origin + "/pt-BR/account");
     assert.equal(new URL(page.url()).pathname, "/pt-BR/login");
@@ -190,7 +204,8 @@ test("expired, wrong-purpose, and unconfirmed proofs cannot activate sign-in", a
   fixture.advance(20 * 60_000);
   assert.equal(await (await post("verify", { token: fresh, password })).text(), notice);
   assert.equal((await login()).status, 401);
-  for (const path of ["signup", "verify", "login", "logout"]) {
+  assert.equal((await post("profile", { action: "save" })).headers.get("location"), "/en/login");
+  for (const path of ["signup", "verify", "login", "logout", "profile"]) {
     assert.equal((await post(path, { csrf: "", email, password, token })).status, 403);
   }
 });
@@ -206,5 +221,130 @@ test("verification charges the token recipient and sign-in charges the canonical
     assert.equal(verify.status, i === 5 ? 429 : 200);
     const login = await fixture.post("login", { email: i % 2 ? email : " OWNER@example.test ", password: "invalid" }, ip);
     assert.equal(login.status, i === 5 ? 429 : 401);
+  }
+});
+
+test("verified contributors can save, skip, and edit multilingual profiles without JavaScript", async (t) => {
+  await using fixture = await accountFixture(t, true);
+  const { origin, mailbox, pool } = fixture;
+  const browser = await chromium.launch();
+  try {
+    const first = await browser.newPage({ javaScriptEnabled: false });
+    const second = await browser.newPage({ javaScriptEnabled: false });
+    const password = "synthetic profile password";
+    async function join(page: typeof first, email: string) {
+      assert.equal((await fixture.signup(email, password)).status, 200);
+      const link = verificationLink(mailbox.at(-1)!);
+      await page.goto(origin + link.pathname + link.search);
+      await page.getByLabel("Password").fill(password);
+      await page.getByRole("button", { name: "Verify email" }).click();
+      await page.getByRole("link", { name: "Sign in", exact: true }).click();
+      await page.getByLabel("Email").fill(email);
+      await page.getByLabel("Password").fill(password);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      assert.equal(new URL(page.url()).pathname, "/en/profile");
+      await page.getByRole("button", { name: "Skip for now" }).waitFor();
+    }
+
+    await join(first, "first@example.test");
+    await join(second, "second@example.test");
+    const { rows: [identity] } = await pool.query(
+      "SELECT account_id FROM global_accounts WHERE verified_email = 'first@example.test'");
+    assert.equal(await first.getByLabel("Preferred UI language").inputValue(), "en");
+    const handle = first.getByLabel("Community Handle");
+    const save = first.getByRole("button", { name: "Save", exact: true });
+    for (const invalid of ["Admin", "@writer", "ab", " writer", "Kelvin", "two words", "_writer"]) {
+      await handle.fill(invalid);
+      const [response] = await Promise.all([first.waitForNavigation(), save.click()]);
+      assert.equal(response?.status(), 422, invalid);
+      assert.ok(await first.getByRole("alert").isVisible());
+    }
+
+    const fswName = "M518x529S10000500x500";
+    const swuName = "𝠃𝤘𝤣񀀁𝤆𝤆";
+    await first.getByLabel("Display name", { exact: true }).fill("Same Name");
+    await first.getByLabel("SignWriting Name", { exact: true }).fill(fswName);
+    await first.getByLabel("Preferred UI language").selectOption("pt-BR");
+    await first.getByLabel("Preferred sign languages", { exact: true }).fill("ASL, Libras");
+    await first.getByLabel("Country", { exact: true }).selectOption("BR");
+    await first.getByRole("button", { name: "Update subdivisions" }).click();
+    assert.equal(await first.getByLabel("Display name", { exact: true }).inputValue(), "Same Name");
+    await first.getByLabel("Subdivision", { exact: true }).selectOption("BR-SP");
+    await first.getByLabel("Country", { exact: true }).selectOption("US");
+    const [mismatch] = await Promise.all([first.waitForNavigation(), save.click()]);
+    assert.equal(mismatch?.status(), 422);
+    assert.match(await first.getByRole("alert").innerText(), /subdivision.*selected country/i);
+    await first.getByLabel("Subdivision", { exact: true }).selectOption("US-CA");
+
+    await second.getByRole("button", { name: "Skip for now" }).click();
+    assert.equal(new URL(second.url()).pathname, "/en/account");
+    await second.getByRole("link", { name: "Edit profile" }).click();
+    assert.equal(await second.getByRole("button", { name: "Skip for now" }).count(), 0);
+    await second.getByLabel("Display name", { exact: true }).fill("Same Name");
+    await second.getByLabel("SignWriting Name", { exact: true }).fill(swuName);
+
+    for (const [page, value] of [[first, "Writer_1"], [second, "wRITER_1"]] as const) {
+      await page.getByLabel("Community Handle").fill(value);
+      for (const name of ["Share display name", "Share preferred sign languages", "Share location"]) {
+        assert.equal(await page.getByLabel(name).isChecked(), false);
+      }
+    }
+    await Promise.all([first, second].map(page => page.getByRole("button", { name: "Save", exact: true }).click()));
+    const winner = [first, second].find(page => new URL(page.url()).pathname === "/en/account")!;
+    const other = winner === first ? second : first;
+    assert.ok(winner);
+    assert.match(await other.getByRole("alert").innerText(), /handle.*in use/i);
+    await other.getByLabel("Community Handle").fill("another-writer");
+    await other.getByRole("button", { name: "Save", exact: true }).click();
+
+    for (const [page, component] of [[first, "fsw-sign"], [second, "sgnw-sign"]] as const) {
+      assert.equal(new URL(page.url()).pathname, "/en/account");
+      assert.ok(await page.locator(component + " svg .sym-line").isVisible());
+      assert.match(await page.getByRole("region", { name: "Sharing preview" }).innerText(), /No details are shared/);
+      assert.doesNotMatch(await page.locator("main").innerText(), /@example\.test|pt-BR/);
+      await page.getByRole("link", { name: "Edit profile" }).click();
+      assert.equal(await page.getByLabel("Display name", { exact: true }).inputValue(), "Same Name");
+    }
+    assert.equal(await winner.getByLabel("Community Handle").inputValue(), "writer_1");
+    assert.equal(await first.getByLabel("Preferred UI language").inputValue(), "pt-BR");
+    assert.equal(await first.getByLabel("Preferred sign languages", { exact: true }).inputValue(), "ASL, Libras");
+    assert.equal(await first.getByLabel("Subdivision", { exact: true }).inputValue(), "US-CA");
+
+    await first.getByLabel("Share display name").check();
+    await first.getByLabel("Share preferred sign languages").check();
+    await first.getByLabel("Share location").check();
+    await save.click();
+    const sharing = first.getByRole("region", { name: "Sharing preview" });
+    assert.match(await sharing.innerText(), /Same Name[\s\S]*ASL, Libras[\s\S]*United States.*California/);
+    assert.doesNotMatch(await sharing.innerText(), /@example\.test|pt-BR/);
+    await first.getByRole("link", { name: "Edit profile" }).click();
+    await first.getByLabel("Share location").uncheck();
+    await save.click();
+    assert.doesNotMatch(await sharing.innerText(), /California/);
+    assert.deepEqual((await pool.query(
+      "SELECT account_id, preferred_locale FROM global_accounts WHERE verified_email = 'first@example.test'")).rows,
+      [{ account_id: identity.account_id, preferred_locale: "pt-BR" }]);
+
+    for (const [owner, component] of [[first, "fsw-sign"], [second, "sgnw-sign"]] as const) {
+      const context = await browser.newContext({ storageState: await owner.context().storageState() });
+      try {
+        const page = await context.newPage();
+        const offOrigin = new Set<string>();
+        page.on("request", request => {
+          if (new URL(request.url()).origin !== origin) offOrigin.add(request.url());
+        });
+        await page.goto(origin + "/en/account");
+        await page.waitForFunction(tag => {
+          const element = document.querySelector(tag);
+          return element?.shadowRoot && element.querySelector("svg .sym-line") &&
+            document.fonts.check("30px SuttonSignWritingLine") && document.fonts.check("30px SuttonSignWritingFill");
+        }, component, { timeout: 5000 });
+        assert.deepEqual([...offOrigin], []);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
   }
 });

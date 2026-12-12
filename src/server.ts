@@ -1,4 +1,5 @@
 import express from "express";
+import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
 import { sendTransactionalMail, type SendMail } from "./accounts/mail.js";
 import { Places } from "./places/reference.js";
@@ -37,7 +38,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   });
 
   app.use(createPages(new Places(pool), new Accounts(pool, options.now ?? (() => new Date())),
-    origin, options.sendMail ?? sendTransactionalMail));
+    new Profiles(pool), origin, options.sendMail ?? sendTransactionalMail));
 
   const server = app.listen(port, "127.0.0.1");
   server.once("close", () => {

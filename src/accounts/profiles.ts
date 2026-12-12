@@ -1,0 +1,67 @@
+import type { Pool } from "pg";
+
+export const handlePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$/;
+export const reservedHandles = new Set([
+  "admin", "login", "logout", "api", "oauth", "oidc", "account", "directory", "map", "support", "healthz",
+]);
+
+export interface ProfileFields {
+  username: string | null;
+  display_name: string | null;
+  signwriting_name: string | null;
+  preferred_locale: string;
+  preferred_sign_languages: string[];
+  country: string | null;
+  region: string | null;
+  share_display_name: boolean;
+  share_sign_languages: boolean;
+  share_location: boolean;
+}
+
+interface Profile extends ProfileFields {
+  profile_completed: boolean;
+}
+
+export function sharedProfile(profile: ProfileFields) {
+  return {
+    displayName: profile.share_display_name ? profile.display_name : null,
+    signLanguages: profile.share_sign_languages ? profile.preferred_sign_languages : [],
+    country: profile.share_location ? profile.country : null,
+    region: profile.share_location ? profile.region : null,
+  };
+}
+
+export class Profiles {
+  constructor(private readonly pool: Pool) {}
+
+  async get(accountId: string) {
+    const { rows: [profile] } = await this.pool.query<Profile>(`
+      SELECT username, display_name, signwriting_name, preferred_locale, preferred_sign_languages,
+        country, region, share_display_name, share_sign_languages, share_location, profile_completed
+      FROM global_accounts WHERE account_id = $1
+    `, [accountId]);
+    return profile;
+  }
+
+  async skip(accountId: string) {
+    await this.pool.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [accountId]);
+  }
+
+  async save(accountId: string, fields: ProfileFields) {
+    try {
+      await this.pool.query(`
+        UPDATE global_accounts SET username = $2, display_name = $3, signwriting_name = $4,
+          preferred_locale = $5, preferred_sign_languages = $6, country = $7, region = $8,
+          share_display_name = $9, share_sign_languages = $10, share_location = $11, profile_completed = true
+        WHERE account_id = $1
+      `, [accountId, fields.username, fields.display_name, fields.signwriting_name,
+        fields.preferred_locale, fields.preferred_sign_languages, fields.country, fields.region,
+        fields.share_display_name, fields.share_sign_languages, fields.share_location]);
+      return true;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "23505" &&
+          "constraint" in error && error.constraint === "global_accounts_username_unique") return false;
+      throw error;
+    }
+  }
+}
