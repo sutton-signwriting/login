@@ -112,6 +112,16 @@ Before grant changes, review decisions and administrative deletes, request `max_
 
 An independent SignPuddle installation chooses its own issuer and registration or a local authentication adapter. It owns its accounts, sessions and collection permissions. Neither integration requires account synchronization with SignWriting Login.
 
+### Confidential partner renewal
+
+To approve renewal, set `"allowRenewal": true` on that confidential client's registration in `LOGIN_OIDC_FILE` and restart Login. Existing registrations default to authorization-code sign-in. At initial sign-in an approved partner requests `offline_access` and `prompt=consent`. It can also request `remember_session` for the device choice above.
+
+On the partner server, apply `db/partner-sessions.sql` to its own PostgreSQL database. Generate a dedicated random 32-byte key encoded as unpadded base64url. Put `PARTNER_TOKEN_KEY=<key>` in a mode-600 file outside the checkout and configure the partner's systemd unit to load it with `EnvironmentFile=`. Every worker for that partner needs the same key across restarts. Keep staging and production keys separate.
+
+The reference client in `src/partner/sessions.ts` accepts a PostgreSQL pool and a resolver for trusted issuer/client configurations. After validating the sign-in response, call `open` with the session state and issued refresh token. Put the returned opaque handle in the secure HTTP-only cookie. Call `use(handle, "user")` on user activity or `use(handle, "background")` for background work. It locks the session row before reading credentials, rotates an expired access token once, and stores the successor using AES-256-GCM. An absent session requires sign-in. Call `close(handle)` on partner logout to discard local credentials and revoke the renewal grant.
+
+Each server-side refresh request authenticates with `client_secret_basic`. Partners report the previously recorded user activity in `last_activity` (Unix seconds) and send `user_active=1` only for an interactive request. Login accepts prior activity only within the live session interval. Background exchanges preserve both deadlines. Login stores SHA-256 token hashes, commits consumption and issuance together, and revokes the affected grant on reuse. A lost response after an issuer commit can require a new sign-in. Exclude token request and response bodies, authorization headers and database bind parameters from logs.
+
 ## Import geographic references
 
 After building, run `npm run import:places` with the Login database connection variables set. Use a database role that can create and update the reference tables in the Login database. The command verifies both SHA-256 digests against the bundled manifest before connecting to the database, then replaces the reference data in one transaction. You can rerun it with the same source files.

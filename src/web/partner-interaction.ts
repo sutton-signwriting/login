@@ -49,7 +49,7 @@ export function partnerInteraction(provider: Provider, accounts: Accounts, profi
     function page(status = 200, error?: string) {
       res.status(status).send(render({ title, consent, offerRemember, partner: client!.site, formAction: req.baseUrl,
         privateDevice: prompt.details.privateDeviceConfirmed === true,
-        sharesLocale: requestedScopes.has("profile"), pagePath: "/login",
+        renewsSession: requestedScopes.has("offline_access"), sharesLocale: requestedScopes.has("profile"), pagePath: "/login",
         csrf: formToken(req, res), error }));
     }
     if (req.method === "GET") return page();

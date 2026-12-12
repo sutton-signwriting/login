@@ -1,0 +1,54 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type Provider from "oidc-provider";
+import type { Pool, PoolClient, QueryResultRow } from "pg";
+
+import type { Database } from "../database.js";
+
+interface TokenTransaction extends Database {
+  active(): boolean;
+  revoking: boolean;
+}
+
+const transactions = new AsyncLocalStorage<TokenTransaction>();
+
+export function tokenDatabase(pool: Pool): Database & { revoking?: boolean } {
+  const transaction = transactions.getStore();
+  return transaction?.active() ? transaction : pool;
+}
+
+export function installTokenTransactions(provider: Provider, pool: Pool) {
+  provider.use(async (ctx, next) => {
+    if (ctx.method !== "POST") return next();
+    let db: PoolClient | undefined;
+    let pending: Promise<unknown> = Promise.resolve();
+    const transaction: TokenTransaction = {
+      active: () => ctx.oidc?.route === "token" || ctx.oidc?.route === "revocation",
+      revoking: false,
+      query<T extends QueryResultRow>(sql: string, values?: unknown[]) {
+        // The native provider runs some adapter calls in parallel. Queue them on
+        // one connection, acquired only once the protocol handler needs storage.
+        const result = pending.then(async () => {
+          if (!db) {
+            db = await pool.connect();
+            await db.query("BEGIN");
+          }
+          return db.query<T>(sql, values);
+        });
+        pending = result.catch(() => {});
+        return result;
+      },
+    };
+    try {
+      await transactions.run(transaction, next);
+      await pending;
+      // Native replay handling deliberately revokes before sending its 400 response.
+      await db?.query(ctx.status < 400 || (transaction.revoking && ctx.status === 400) ? "COMMIT" : "ROLLBACK");
+    } catch (error) {
+      await pending;
+      await db?.query("ROLLBACK");
+      throw error;
+    } finally {
+      db?.release();
+    }
+  });
+}

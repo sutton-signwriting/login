@@ -1,0 +1,128 @@
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import * as oidc from "openid-client";
+import { sessionDeadline, type ApplicationSession } from "../oidc/session-policy.js";
+
+export interface PartnerSession extends ApplicationSession {
+  issuer: string;
+  clientId: string;
+  sub: string;
+  account: string;
+  accessToken: string;
+  accessExpiresAt: number;
+  recentAuthTime?: number;
+}
+
+interface SessionRow {
+  state: PartnerSession;
+  refresh_ciphertext: Buffer | null;
+}
+
+type Activity = "user" | "background";
+type Update = (state: PartnerSession, renewable: boolean) => void;
+type PartnerConfiguration = (issuer: string, clientId: string) => oidc.Configuration;
+
+// Fixed format: 96-bit random nonce, 128-bit authentication tag, ciphertext.
+function seal(key: Buffer, binding: Buffer, token: string) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(binding);
+  const encrypted = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
+  return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
+}
+
+function unseal(key: Buffer, binding: Buffer, value: Buffer) {
+  const cipher = createDecipheriv("aes-256-gcm", key, value.subarray(0, 12));
+  cipher.setAAD(binding);
+  cipher.setAuthTag(value.subarray(12, 28));
+  return Buffer.concat([cipher.update(value.subarray(28)), cipher.final()]).toString("utf8");
+}
+
+function binding(id: string, state: PartnerSession) {
+  return Buffer.from(JSON.stringify([id, state.issuer, state.clientId, state.sub]));
+}
+
+export class PartnerSessions {
+  private readonly key: Buffer;
+  constructor(private pool: Pool, private configuration: PartnerConfiguration, key = process.env.PARTNER_TOKEN_KEY) {
+    this.key = Buffer.from(key ?? "", "base64url");
+    if (this.key.length !== 32 || this.key.toString("base64url") !== key) throw Error("Invalid partner token encryption key");
+  }
+
+  // Called after verification of the authorization response and ID token.
+  async open(state: PartnerSession, refreshToken?: string) {
+    const id = randomUUID();
+    const ciphertext = refreshToken ? seal(this.key, binding(id, state), refreshToken) : null;
+    await this.pool.query("INSERT INTO partner_sessions (id, state, refresh_ciphertext) VALUES ($1, $2, $3)",
+      [id, state, ciphertext]);
+    return id;
+  }
+
+  private client(state: PartnerSession) {
+    const config = this.configuration(state.issuer, state.clientId);
+    if (config.serverMetadata().issuer !== state.issuer || config.clientMetadata().client_id !== state.clientId) {
+      throw Error("Partner registration mismatch");
+    }
+    return config;
+  }
+
+  async close(id: string) {
+    const { rows: [row] } = await this.pool.query<SessionRow>(
+      "DELETE FROM partner_sessions WHERE id = $1 RETURNING state, refresh_ciphertext", [id]);
+    if (row?.refresh_ciphertext) {
+      const token = unseal(this.key, binding(id, row.state), row.refresh_ciphertext);
+      await oidc.tokenRevocation(this.client(row.state), token, { token_type_hint: "refresh_token" });
+    }
+    return row?.state;
+  }
+
+  private async prepare(id: string, row: SessionRow, activity: Activity, update?: Update) {
+    const { state, refresh_ciphertext: ciphertext } = row;
+    const now = Math.floor(Date.now() / 1000);
+    if (now >= sessionDeadline(state)) return false;
+    update?.(state, !!ciphertext);
+    if (ciphertext && now >= state.accessExpiresAt) {
+      const aad = binding(id, state);
+      const token = unseal(this.key, aad, ciphertext);
+      try {
+        const result = await oidc.refreshTokenGrant(this.client(state), token, {
+          last_activity: String(state.lastActivity), user_active: activity === "user" ? "1" : "0",
+        });
+        if (!result.refresh_token || !result.expires_in || result.claims()?.sub !== state.sub) {
+          throw Error("Invalid partner renewal response");
+        }
+        row.refresh_ciphertext = seal(this.key, aad, result.refresh_token);
+        state.accessToken = result.access_token;
+        state.accessExpiresAt = now + result.expires_in;
+      } catch (error) {
+        if (error instanceof oidc.ResponseBodyError && error.error === "invalid_grant") return false;
+        throw error;
+      }
+    }
+    if (activity === "user") state.lastActivity = Math.max(state.lastActivity, now);
+    return Math.floor(Date.now() / 1000) < sessionDeadline(state);
+  }
+
+  async use(id: string, activity: Activity, update?: Update) {
+    const db = await this.pool.connect();
+    try {
+      await db.query("BEGIN");
+      const { rows: [row] } = await db.query<SessionRow>(
+        "SELECT state, refresh_ciphertext FROM partner_sessions WHERE id = $1 FOR UPDATE", [id]);
+      const live = row && await this.prepare(id, row, activity, update);
+      if (live) {
+        await db.query("UPDATE partner_sessions SET state = $1, refresh_ciphertext = $2 WHERE id = $3",
+          [row.state, row.refresh_ciphertext, id]);
+      } else if (row) {
+        await db.query("DELETE FROM partner_sessions WHERE id = $1", [id]);
+      }
+      await db.query("COMMIT");
+      return live ? row.state : undefined;
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+}

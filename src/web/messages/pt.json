@@ -3,6 +3,7 @@
   "rememberDevice": "Lembrar-me neste dispositivo",
   "signedOut": "Você saiu da conta",
   "staySignedIn": "Continuar conectado",
+  "partnerRenewal": "Este site pode manter a sua sessão iniciada até que a sessão da aplicação expire.",
   "partnerContinue": "Continuar para {site}",
   "partnerShareId": "Compartilhe seu identificador de conta com este site.",
   "partnerShareLocale": "Compartilhe seu identificador de conta e seu idioma de interface preferido com este site.",

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ const email = "contributor@example.test";
 const password = "synthetic password";
 const secret = () => randomBytes(32).toString("base64url");
 
-async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1", clock?: number) {
+async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1", clock?: number, allowRenewal = false) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config } = await testPostgres(t);
@@ -40,14 +40,24 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
   const clientSecret = secret();
   const file = join(root, "oidc.json");
   await writeFile(file, JSON.stringify({ jwks: { keys: [jwk] }, cookieKeys: [secret()],
-    clients: [{ id: "partner", secret: clientSecret, site: "partner.example.test",
+    clients: [{ id: "partner", allowRenewal, secret: clientSecret, site: "partner.example.test",
       redirectUri: partnerOrigin + "/callback", postLogoutUri: partnerOrigin + "/signed-out" }] }), { mode: 0o600 });
 
   let upstream: string;
-  const { origin, request } = await httpsOrigin(t, host, (req, res) => {
+  const issued: string[] = [];
+  let logs = "";
+  const { origin, request, certFile } = await httpsOrigin(t, host, (req, res) => {
     const proxy = proxyRequest(new URL(req.url!, upstream), {
       method: req.method, headers: { ...req.headers, "x-forwarded-proto": "https" },
     }, reply => {
+      if (req.url === "/token" && reply.statusCode === 200) {
+        const chunks: Buffer[] = [];
+        reply.on("data", chunk => chunks.push(chunk));
+        reply.on("end", () => {
+          const token = JSON.parse(Buffer.concat(chunks).toString()).refresh_token;
+          if (token) issued.push(token);
+        });
+      }
       res.writeHead(reply.statusCode!, reply.headers);
       reply.pipe(res);
     });
@@ -57,9 +67,12 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
 
   async function start() {
     const child = fork(new URL("./support/issuer-process.js", import.meta.url), [], {
+      silent: true,
       env: { ...process.env, ...(clock === undefined ? {} : { TEST_CLOCK: String(clock) }), LOGIN_ORIGIN: origin, LOGIN_OIDC_FILE: file,
         PGHOST: config.host, PGPORT: String(config.port), PGDATABASE: config.database, PGUSER: config.user },
     });
+    child.stdout!.on("data", chunk => { logs += chunk; });
+    child.stderr!.on("data", chunk => { logs += chunk; });
     const exited = once(child, "exit");
     const [port] = await Promise.race([once(child, "message"), exited.then(() => { throw Error("Issuer failed to start"); })]);
     upstream = "http://127.0.0.1:" + port;
@@ -74,7 +87,7 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
   }
 
   server = await start();
-  return { origin, jwk, clientSecret, request, setTime: (now: number) => server.setTime(now), async restart() { await server.stop(); server = await start(); } };
+  return { origin, jwk, clientSecret, request, certFile, issued, logs: () => logs, database: config, setTime: (now: number) => server.setTime(now), async restart() { await server.stop(); server = await start(); } };
 }
 
 async function enterCredentials(page: Page) {
@@ -178,7 +191,7 @@ test("two isolated issuers give the partner distinct accounts for the same Accou
   assert.equal(references[1].iss, second.origin);
   assert.deepEqual(references.map(ref => ref.profile.sub), [subject, subject]);
   assert.notEqual(references[0].account, references[1].account);
-  const [firstSession] = partner.sessions.values();
+  const [firstSession] = await partner.storedSessions();
   const bearer = { headers: { authorization: "Bearer " + firstSession.accessToken } };
   const wrongSecret = await first.request(firstConfig.serverMetadata().revocation_endpoint!, {
     method: "POST", body: new URLSearchParams({ token: firstSession.accessToken }),
@@ -236,39 +249,40 @@ test("the partner rejects invalid request bindings and ID tokens before opening 
     assert.equal(await page.locator("body").innerText(), "Bad Request", fault);
     const account = await page.goto(partner.origin + "/account");
     assert.equal(account?.status(), 401, fault);
-    assert.equal(partner.sessions.size, 0, fault);
+    assert.equal((await partner.storedSessions()).length, 0, fault);
   }
   // A valid token produced by the same test signer completes the exchange.
   invalid = "valid";
   await page.goto(partner.origin + "/start/login");
   assert.equal(page.url(), partner.origin + "/account");
-  assert.equal(partner.sessions.size, 1);
+  assert.equal((await partner.storedSessions()).length, 1);
 });
 
-async function timedPartner(t: TestContext) {
+async function timedPartner(t: TestContext, allowRenewal = false, accountWorker?: () => number | undefined, har?: string) {
   const start = Math.floor(Date.now() / 1000) * 1000;
   t.mock.timers.enable({ apis: ["Date"], now: start });
-  const partner = await testPartner(t);
-  const issuer = await issuerFixture(t, partner.origin, "127.0.0.1", start);
+  const partner = await testPartner(t, accountWorker);
+  const issuer = await issuerFixture(t, partner.origin, "127.0.0.1", start, allowRenewal);
   const config = await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ javaScriptEnabled: false, ignoreHTTPSErrors: true,
+    ...(har ? { recordHar: { path: har, content: "embed" as const } } : {}) });
+  const page = await context.newPage();
   async function advance(seconds: number) {
     const now = start + seconds * 1000;
     t.mock.timers.setTime(now);
     await issuer.setTime(now);
   }
-  return { partner, issuer, page, config, advance };
+  return { partner, issuer, page, config, advance, issued: issuer.issued, start };
 }
 
 test("issuer tokens last ten minutes and silent authorization leaves the issuer idle deadline unchanged", async t => {
   const { partner, issuer, page, config, advance } = await timedPartner(t);
   await page.goto(partner.origin + "/start/login");
   await signInAndConsent(page);
-  const [session] = partner.sessions.values();
-  const userInfo = () => issuer.request(config.serverMetadata().userinfo_endpoint!, {
-    headers: { Authorization: "Bearer " + session.accessToken },
+  const userInfo = async () => issuer.request(config.serverMetadata().userinfo_endpoint!, {
+    headers: { Authorization: "Bearer " + (await partner.storedSessions())[0].accessToken },
   });
   await advance(599);
   assert.equal((await userInfo()).status, 200);
@@ -390,7 +404,7 @@ test("a new application sign-in makes its own device choice and preserves the pr
   await page.getByRole("button", { name: "This device is not shared" }).click();
   await page.getByLabel("Remember me on this device").check();
   await approve.click();
-  const [previous] = partner.sessions.values();
+  const [previous] = await partner.storedSessions();
 
   await page.goto(start);
   assert.equal(await page.getByLabel("Remember me on this device").count(), 0);
@@ -417,4 +431,179 @@ test("interactive partner sign-in counts as issuer activity when the browser can
   await advance(7200);
   await page.goto(issuer.origin + "/en/account");
   assert.equal(new URL(page.url()).pathname, "/en/account");
+});
+
+test("only an approved confidential partner receives a rotating refresh token on request", async t => {
+  const partner = await testPartner(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const approved of [true, false]) {
+    const issuer = await issuerFixture(t, partner.origin, approved ? "127.0.0.1" : "127.0.0.2", undefined, approved);
+    const config = await partner.register("login", issuer);
+    const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+    await page.goto(partner.origin + "/start/login?renew=yes");
+    await signInAndConsent(page);
+    assert.equal(page.url(), partner.origin + "/account");
+    const [first] = issuer.issued;
+    assert.equal(typeof first === "string", approved);
+    if (first) {
+      const next = await oidc.refreshTokenGrant(config, first);
+      assert.ok(next.refresh_token && next.refresh_token !== first);
+    }
+  }
+});
+
+test("Login persists refresh token hashes and rolls back an interrupted rotation", async t => {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner.origin, "127.0.0.1", undefined, true);
+  const config = await partner.register("login", issuer);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.goto(partner.origin + "/start/login?renew=yes");
+  await signInAndConsent(page);
+  const [first] = issuer.issued;
+  const pool = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => pool.end());
+  const stored = await pool.query("SELECT * FROM oidc_objects");
+  assert.ok(!JSON.stringify(stored.rows).includes(first), "issuer stored a recoverable token");
+  assert.ok(stored.rows.some(row => row.id === createHash("sha256").update(first).digest("hex")));
+  await issuer.restart();
+  await pool.query(`CREATE FUNCTION interrupt_rotation() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic storage failure'; END $$;
+    CREATE TRIGGER interrupt_rotation BEFORE INSERT ON oidc_objects FOR EACH ROW
+    WHEN (NEW.model = 'RefreshToken') EXECUTE FUNCTION interrupt_rotation()`);
+  await assert.rejects(oidc.refreshTokenGrant(config, first), /unexpected HTTP response status code/);
+  await pool.query("DROP TRIGGER interrupt_rotation ON oidc_objects");
+  const successor = (await oidc.refreshTokenGrant(config, first)).refresh_token!;
+  await page.goto(partner.origin + "/start/login?renew=yes");
+  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  const independent = issuer.issued.at(-1)!;
+  const replay = await issuer.request(config.serverMetadata().token_endpoint!, {
+    method: "POST", headers: { accept: "text/html", authorization: "Basic " + Buffer.from("partner:" + issuer.clientSecret).toString("base64") },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: first }),
+  });
+  assert.equal(replay.status, 400);
+  await assert.rejects(oidc.refreshTokenGrant(config, successor), { error: "invalid_grant" });
+  assert.ok((await oidc.refreshTokenGrant(config, independent)).refresh_token);
+});
+
+for (const remembered of [false, true]) {
+  test(`a ${remembered ? "remembered" : "default"} renewal chain honors user activity and both deadlines`, async t => {
+    const { partner, page, config, advance, issued } = await timedPartner(t, true);
+    const start = partner.origin + "/start/login?renew=yes&device=choose";
+    const approve = page.getByRole("button", { name: "Continue to partner.example.test" });
+    async function consent() {
+      if (remembered) {
+        await page.getByRole("button", { name: "This device is not shared" }).click();
+        await page.getByLabel("Remember me on this device").check();
+      }
+      await approve.click();
+    }
+    await page.goto(start);
+    await enterCredentials(page);
+    await page.getByRole("button", { name: "Skip for now" }).click();
+    await consent();
+    const idleChain = issued.at(-1)!;
+    await page.goto(start);
+    await consent();
+    let active = issued.at(-1)!;
+    const idle = (remembered ? 24 : 2) * 3600;
+    const absolute = (remembered ? 168 : 8) * 3600;
+    await advance(idle - 1);
+    const background = (await oidc.refreshTokenGrant(config, idleChain)).refresh_token!;
+    const renew = async () => (await oidc.refreshTokenGrant(config, active, { user_active: "1" })).refresh_token!;
+    active = await renew();
+    await advance(idle);
+    await assert.rejects(oidc.refreshTokenGrant(config, background), { error: "invalid_grant" });
+    for (let age = 2 * (idle - 1); age < absolute; age += idle - 1) {
+      await advance(age);
+      active = await renew();
+    }
+    await advance(absolute);
+    await assert.rejects(renew(), { error: "invalid_grant" });
+  });
+}
+
+test("a partner account request at token expiry returns fresh UserInfo", async t => {
+  const { partner, page, config, advance, issued } = await timedPartner(t, true);
+  await page.goto(partner.origin + "/start/login?renew=yes");
+  await signInAndConsent(page);
+  await advance(600);
+  assert.equal((await page.reload())?.status(), 200);
+  assert.deepEqual(JSON.parse(await page.locator("body").innerText()).profile, { sub: subject, locale: "en" });
+  assert.equal(issued.length, 2);
+  await page.goto(partner.origin + "/logout");
+  await page.getByRole("button", { name: "Sign out of partner" }).click();
+  await assert.rejects(oidc.refreshTokenGrant(config, issued[1]), { error: "invalid_grant" });
+});
+
+test("two partner processes share one renewal and keep tokens out of browser traffic and logs", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "partner-renewal-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const har = join(dir, "browser.har");
+  const ports: number[] = [];
+  let worker = 0;
+  const { issuer, partner, page, config, advance, start } = await timedPartner(t, true,
+    () => ports.length ? ports[worker++ % ports.length] : undefined, har);
+  await page.goto(partner.origin + "/start/login?renew=yes");
+  await signInAndConsent(page);
+  const first = issuer.issued[0];
+  const storage = () => partner.pool.query("SELECT state, refresh_ciphertext FROM partner_sessions");
+  const { rows: [before] } = await storage();
+  assert.ok(Buffer.isBuffer(before.refresh_ciphertext));
+  assert.ok(!before.refresh_ciphertext.includes(first) && !JSON.stringify(before.state).includes(first));
+  await issuer.restart();
+  await advance(600);
+  const envFile = join(dir, "partner.env");
+  await writeFile(envFile, "PARTNER_TOKEN_KEY=" + partner.key + "\n", { mode: 0o600 });
+  let logs = "";
+  for (let n = 0; n < 2; n++) {
+    const child = fork(new URL("./support/partner-process.js", import.meta.url), [], {
+      execArgv: ["--env-file=" + envFile], silent: true, env: { ...process.env,
+        TEST_ISSUER: issuer.origin, TEST_CLIENT_SECRET: issuer.clientSecret, NODE_EXTRA_CA_CERTS: issuer.certFile,
+        TEST_CLOCK: String(start + 600_000), PGHOST: partner.database.host, PGUSER: partner.database.user,
+        PGDATABASE: partner.database.database, PGPORT: String(partner.database.port) },
+    });
+    child.stdout!.on("data", chunk => { logs += chunk; });
+    child.stderr!.on("data", chunk => { logs += chunk; });
+    const exit = once(child, "exit");
+    t.after(async () => { child.kill(); await exit; });
+    const [port] = await Promise.race([once(child, "message"), exit.then(() => { throw Error("Partner worker exited"); })]);
+    ports.push(port);
+  }
+  const tab = await page.context().newPage();
+  const lock = await partner.pool.connect();
+  await lock.query("BEGIN");
+  await lock.query("SELECT id FROM partner_sessions FOR UPDATE");
+  const requests = Promise.all([page, tab].map((p, i) => p.goto(partner.origin + "/account?tab=" + i)));
+  try {
+    // Hold both real workers at the row before releasing the simultaneous requests.
+    let waiting = 0;
+    for (let i = 0; i < 200 && waiting < 2; i++) {
+      const { rows } = await partner.pool.query(`SELECT count(*) FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND query LIKE '%partner_sessions%FOR UPDATE%'`);
+      waiting = Number(rows[0].count);
+      if (waiting < 2) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(waiting, 2);
+  } finally {
+    await lock.query("COMMIT");
+    lock.release();
+    await requests;
+  }
+  for (const p of [page, tab]) assert.deepEqual(JSON.parse(await p.locator("body").innerText()).profile, { sub: subject, locale: "en" });
+  assert.equal(issuer.issued.length, 2);
+  const successor = issuer.issued[1];
+  const { rows: [after] } = await storage();
+  assert.ok(!before.refresh_ciphertext.equals(after.refresh_ciphertext));
+  assert.ok(!after.refresh_ciphertext.includes(successor) && !JSON.stringify(after.state).includes(successor));
+  await page.context().close();
+  const traffic = await readFile(har, "utf8");
+  for (const token of [first, successor]) {
+    assert.ok(!traffic.includes(token) && !issuer.logs().includes(token) && !logs.includes(token));
+  }
+  assert.ok(!JSON.parse(traffic).log.entries.some((e: { request: { url: string } }) => e.request.url === config.serverMetadata().token_endpoint));
+  await assert.rejects(oidc.refreshTokenGrant(config, first), { error: "invalid_grant" });
+  await assert.rejects(oidc.refreshTokenGrant(config, successor), { error: "invalid_grant" });
 });

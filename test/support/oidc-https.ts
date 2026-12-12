@@ -30,5 +30,5 @@ export async function httpsOrigin(t: TestContext, host: string, handler: Request
     if (destination.origin !== origin) throw Error("Unexpected test destination");
     return fetch(destination, { ...init, redirect: "manual", dispatcher } as RequestInit);
   }
-  return { origin, request };
+  return { origin, request, certFile };
 }

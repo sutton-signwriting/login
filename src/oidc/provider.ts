@@ -1,12 +1,13 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
-import Provider, { interactionPolicy, type JWK } from "oidc-provider";
+import Provider, { errors, interactionPolicy, type JWK } from "oidc-provider";
 import type { Pool } from "pg";
 import type { Accounts } from "../accounts/accounts.js";
 import { browserToken, sessionCookie } from "../web/form-protection.js";
 import type { Profiles } from "../accounts/profiles.js";
 import locales from "../web/locales.json" with { type: "json" };
 import { pageContext, selectLocale, templates, uiLocaleCookie } from "../web/localization.js";
-import { defaultLimits, rememberScope } from "./session-policy.js";
+import { defaultLimits, rememberedLimits, rememberScope, sessionDeadline } from "./session-policy.js";
+import { installTokenTransactions, tokenDatabase } from "./token-transaction.js";
 import { postgresAdapter } from "./adapter.js";
 
 interface Registration {
@@ -15,6 +16,7 @@ interface Registration {
   site: string;
   redirectUri: string;
   postLogoutUri: string;
+  allowRenewal?: boolean;
 }
 
 interface IssuerFile {
@@ -77,16 +79,48 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     jwks, adapter: name => postgresAdapter(pool, name),
     clients: clients.map(client => ({
       client_id: client.id, client_secret: client.secret, require_auth_time: true, site: client.site,
+      grant_types: client.allowRenewal === true ? ["authorization_code", "refresh_token"] : ["authorization_code"],
       redirect_uris: [client.redirectUri], post_logout_redirect_uris: [client.postLogoutUri],
     })),
     extraClientMetadata: { properties: ["site"] },
     cookies: { keys: cookieKeys, long: { secure: true, signed: true }, short: { secure: true, signed: true } },
     clientAuthMethods: ["client_secret_basic"],
     responseTypes: ["code"],
-    scopes: ["openid", "profile", rememberScope],
+    async expiresWithSession(ctx, source) {
+      if (!source.scopes.has("offline_access")) return true;
+      // Native reuse revokes the entire grant. Give each renewable sign-in its own
+      // grant while leaving the session's shared consent grant and other sign-ins intact.
+      const grant = new ctx.oidc.provider.Grant({ accountId: source.accountId, clientId: source.clientId });
+      grant.addOIDCScope(ctx.oidc.grant!.getOIDCScopeFiltered(source.scopes));
+      source.grantId = await grant.save();
+      return false;
+    },
+    async rotateRefreshToken(ctx) {
+      const token = ctx.oidc.entities.RefreshToken!;
+      const db = tokenDatabase(pool);
+      const { rows: [grant] } = await db.query("SELECT last_activity FROM oidc_objects WHERE model = 'Grant' AND id = $1", [token.grantId]);
+      const now = Math.floor(Date.now() / 1000);
+      const session = { signedInAt: token.authTime!, remembered: token.scopes.has(rememberScope),
+        lastActivity: Number(grant.last_activity ?? token.iiat) };
+      // The authenticated partner reports activity since the preceding exchange.
+      // It can bridge an idle deadline only with activity inside the live interval.
+      const reported = ctx.oidc.body?.last_activity;
+      if (reported !== undefined) {
+        const at = Number(reported);
+        if (typeof reported !== "string" || !Number.isSafeInteger(at) || at < 0 || at > now ||
+            at >= sessionDeadline(session)) throw new errors.InvalidGrant("invalid application session activity");
+        session.lastActivity = Math.max(session.lastActivity, at);
+      }
+      if (now >= sessionDeadline(session)) throw new errors.InvalidGrant("application session expired");
+      if (ctx.oidc.body?.user_active === "1") session.lastActivity = now;
+      await db.query("UPDATE oidc_objects SET last_activity = $1 WHERE model = 'Grant' AND id = $2",
+        [session.lastActivity, token.grantId]);
+      return true;
+    },
+    scopes: ["openid", "profile", "offline_access", rememberScope],
     claims: { openid: ["sub"], profile: ["locale"] },
     async findAccount(_ctx, sub) {
-      const profile = await profiles.get(sub);
+      const profile = await profiles.get(sub, tokenDatabase(pool));
       if (!profile) return undefined;
       return { accountId: sub, async claims() {
         return { sub, locale: profile.preferred_locale || locales.defaultLocale };
@@ -120,12 +154,16 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       revocation: { enabled: true, allowedPolicy: (_ctx, client, token) => token.clientId === client.clientId },
       pushedAuthorizationRequests: { enabled: false }, resourceIndicators: { enabled: false }, dPoP: { enabled: false },
     },
-    ttl: { AuthorizationCode: 60, Interaction: 600, AccessToken: 600, IdToken: 600, Grant: defaultLimits.absolute,
+    ttl: { AuthorizationCode: 60, Interaction: 600, AccessToken: 600, IdToken: 600, Grant: (_ctx, grant) =>
+        grant.getOIDCScope().split(" ").includes(rememberScope) ? rememberedLimits.absolute : defaultLimits.absolute,
+      RefreshToken: (_ctx, token) => Math.max(1, token.authTime! +
+        (token.scopes.has(rememberScope) ? rememberedLimits : defaultLimits).absolute - Math.floor(Date.now() / 1000)),
       Session: (_ctx, session) => session.loginTs === undefined ? defaultLimits.absolute
         : Math.max(1, session.loginTs + defaultLimits.absolute - Math.floor(Date.now() / 1000)) },
   });
   // startLogin binds exclusively to the trusted IPv4 loopback proxy.
   provider.proxy = true;
+  installTokenTransactions(provider, pool);
   provider.use(async (ctx, next) => {
     await next();
     if (ctx.oidc?.route === "end_session_confirm" && ctx.status === 303 && ctx.oidc.params.logout) {

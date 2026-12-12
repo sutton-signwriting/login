@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { Database } from "../database.js";
 
 export const handlePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$/;
 export const reservedHandles = new Set([
@@ -34,8 +35,8 @@ export function sharedProfile(profile: ProfileFields) {
 export class Profiles {
   constructor(private readonly pool: Pool) {}
 
-  async get(accountId: string) {
-    const { rows: [profile] } = await this.pool.query<Profile>(`
+  async get(accountId: string, db: Database = this.pool) {
+    const { rows: [profile] } = await db.query<Profile>(`
       SELECT username, display_name, signwriting_name, preferred_locale, preferred_sign_languages,
         country, region, share_display_name, share_sign_languages, share_location, profile_completed
       FROM global_accounts WHERE account_id = $1

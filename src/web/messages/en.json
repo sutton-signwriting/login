@@ -32,6 +32,7 @@
   "retryLocation": "Open the location picker again.",
   "locationSources": "Geographic data and country names",
   "signup": "Create account",
+  "partnerRenewal": "This site can keep you signed in until your application session expires.",
   "partnerContinue": "Continue to {site}",
   "partnerShareId": "Share your account identifier with this site.",
   "partnerShareLocale": "Share your account identifier and preferred UI language with this site.",
