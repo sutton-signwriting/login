@@ -1,5 +1,4 @@
-import { directoryReviewPages } from "./directory-review-pages.js";
-import { legacyReviewPages } from "./legacy-review-pages.js";
+import { createAdminPages } from "./admin-destinations.js";
 import { fileURLToPath } from "node:url";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import metadata from "./locales.json" with { type: "json" };
@@ -13,7 +12,6 @@ import { Places } from "../places/reference.js";
 import { localizedPlaceOptions, placeSelectionError } from "./place-options.js";
 import { signWritingAssets } from "./signwriting-name.js";
 import { accountPages, type AccountPageServices } from "./account-pages.js";
-import { grantPages } from "./grant-pages.js";
 import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 
 const displayNameLimit = 80;
@@ -55,13 +53,11 @@ export function createPages(places: Places, directory: Directory, activityMap: A
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
     pages.get(base + "/map", mapPage(context, placeOptions, activityMap));
     pages.use(base, directoryPages(context, accounts, directory, placeOptions));
-    if (administration) {
-      const admin = { accounts, ...administration };
-      pages.use(base, grantPages(context, admin, placeOptions), legacyReviewPages(context, admin, administration.reviews),
-        directoryReviewPages(context, admin, directory));
-    }
+    const adminPages = administration
+      ? createAdminPages(context, { accounts, ...administration, directory, placeOptions }) : [];
+    for (const { router } of adminPages) pages.use(base, router);
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
-      templates.render("account.njk", { ...context, ...fields }), placeOptions, services, directory));
+      templates.render("account.njk", { ...context, ...fields }), placeOptions, services, adminPages.map(page => page.link)));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };

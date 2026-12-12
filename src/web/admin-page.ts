@@ -1,3 +1,7 @@
+import type { AdminDestination } from "./admin-destinations.js";
+import type { LegacyReviews } from "../accounts/legacy-reviews.js";
+import type { Directory } from "../directory.js";
+import type { localizedPlaceOptions } from "./place-options.js";
 import type Provider from "oidc-provider";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import type { Accounts } from "../accounts/accounts.js";
@@ -11,14 +15,17 @@ export interface AdminServices {
   accounts: Accounts;
   issuer: Provider;
   grants: DelegatedGrants;
+  reviews: LegacyReviews;
+  directory: Directory;
+  placeOptions: ReturnType<typeof localizedPlaceOptions>;
 }
 
 export function adminPage(context: ReturnType<typeof pageContext>, { accounts, issuer, grants }: AdminServices,
-  pagePath: string, template: string, title: string, allowed: (admins: SiteGrant[]) => boolean, parse = parseForm) {
+  destination: AdminDestination, template: string, title: string, allowed: (admins: SiteGrant[]) => boolean, parse = parseForm) {
   const router = Router();
-  const { base, locale, messages } = context;
-  const path = base + pagePath;
-  const authorize = grantManagementAuthorization(issuer, base, locale.bcp47, pagePath);
+  const { base, messages } = context;
+  const { pagePath, path } = destination;
+  const authorize = grantManagementAuthorization(issuer, destination);
 
   function render(request: Request, response: Response, status: number, fields: Record<string, unknown>) {
     response.status(status).send(templates.render(template, {
@@ -63,5 +70,5 @@ export function adminPage(context: ReturnType<typeof pageContext>, { accounts, i
     if (error.type === "entity.too.large") return render(request, response, 413, { problem: messages.accountFormTooLarge });
     render(request, response, 503, { problem: messages.accountUnavailable });
   };
-  return { router, render, reviewQueue, path, authorize, failure };
+  return { link: { path, title, allowed }, router, render, reviewQueue, path, authorize, failure };
 }

@@ -24,9 +24,9 @@
   {% elif pagePath == "/account" %}
     {% include "profile-summary.njk" %}
     <p>{{ messages.accountUuid }} <bdi>{{ accountId }}</bdi></p>
-    {% if reviewDirectory %}<p><a href="{{ base }}/admin/directory">{{ messages.directoryReviews }}</a></p>{% endif %}
-    {% if reviewClaims %}<p><a href="{{ base }}/admin/legacy-claims">{{ messages.legacyReviews }}</a></p>{% endif %}
-    {% if manageGrants %}<p><a href="{{ base }}/admin/grants">{{ messages.manageGrants }}</a></p>{% endif %}
+    {% for link in adminLinks %}
+      <p><a href="{{ link.path }}">{{ link.title }}</a></p>
+    {% endfor %}
     <p><a href="{{ base }}/directory/submissions">{{ messages.directoryMyEntries }}</a></p>
     <p><a href="{{ base }}/directory/submit">{{ messages.directorySubmit }}</a></p>
     <p><a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a></p>

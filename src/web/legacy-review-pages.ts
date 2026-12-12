@@ -1,16 +1,18 @@
-import type { LegacyReviews } from "../accounts/legacy-reviews.js";
-import { legacyReviewPath } from "../oidc/grant-management.js";
+import type { AdminDestination } from "./admin-destinations.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
 import { uuid } from "./form-protection.js";
 import type { pageContext } from "./localization.js";
 
-export function legacyReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices, reviews: LegacyReviews) {
+export function legacyReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices,
+  destination: AdminDestination) {
+  const { pagePath } = destination;
+  const { reviews } = services;
   const { messages } = context;
-  const { router, render, reviewQueue, path, authorize, failure } = adminPage(context, services, legacyReviewPath,
+  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(context, services, destination,
     "legacy-reviews.njk", messages.legacyReviews, reviews.authorized);
 
   reviewQueue("cases", session => reviews.pending(session));
-  router.post(legacyReviewPath, async (request, response) => {
+  router.post(pagePath, async (request, response) => {
     const { assessment, outcome } = request.body;
     const caseId = uuid(request.body.caseId);
     const revision = uuid(request.body.revision);
@@ -28,5 +30,5 @@ export function legacyReviewPages(context: ReturnType<typeof pageContext>, servi
   });
 
   router.use(failure);
-  return router;
+  return { router, link };
 }

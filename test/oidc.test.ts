@@ -284,6 +284,35 @@ test("UserInfo returns only universal grants and the token client's Site-Scoped 
   ]));
 });
 
+test("localized admin links lead to registered step-up returns without JavaScript", async t => {
+  const issuer = await issuerFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [subject]);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global','*','admin')", [subject]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+
+  for (const locale of ["en", "ar", "pt", "pt-BR"]) {
+    await page.goto(issuer.origin + "/" + locale + "/account");
+    const links = await page.locator('a[href*="/admin/"]').evaluateAll(anchors => anchors.map(a => a.getAttribute("href")));
+    assert.deepEqual(links, [`/${locale}/admin/directory`, `/${locale}/admin/legacy-claims`, `/${locale}/admin/grants`]);
+    for (const link of links) {
+      const destination = issuer.origin + link;
+      assert.equal((await page.goto(destination))!.status(), 200);
+      const href = await page.locator('a[href*="redirect_uri="]').getAttribute("href");
+      const authorize = new URL(href!, issuer.origin);
+      assert.equal(authorize.searchParams.get("redirect_uri"), destination);
+      assert.equal(authorize.searchParams.get("ui_locales"), locale);
+      const response = await page.request.get(authorize.href, { maxRedirects: 0 });
+      assert.match(response.headers().location ?? "", /\/partner\//, destination);
+    }
+  }
+});
+
 test("an administrator delegates country and region grants with JavaScript disabled", async t => {
   const partner = await testPartner(t);
   const second = await testPartner(t);

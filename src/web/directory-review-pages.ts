@@ -1,6 +1,6 @@
 import { urlencoded } from "express";
-import { directoryOutcomes, type Directory } from "../directory.js";
-import { directoryReviewPath } from "../oidc/grant-management.js";
+import { directoryOutcomes } from "../directory.js";
+import type { AdminDestination } from "./admin-destinations.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
 import { uuid } from "./form-protection.js";
 import { exceedsLimit, textField } from "../form-text.js";
@@ -8,13 +8,16 @@ import type { pageContext } from "./localization.js";
 
 const parseDecision = urlencoded({ extended: false, limit: "16kb" });
 
-export function directoryReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices, directory: Directory) {
+export function directoryReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices,
+  destination: AdminDestination) {
+  const { pagePath } = destination;
+  const { directory } = services;
   const { messages } = context;
-  const { router, render, reviewQueue, path, authorize, failure } = adminPage(context, services, directoryReviewPath,
+  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(context, services, destination,
     "directory-reviews.njk", messages.directoryReviews, directory.authorized, parseDecision);
 
   reviewQueue("entries", session => directory.pending(session));
-  router.post(directoryReviewPath, async (request, response) => {
+  router.post(pagePath, async (request, response) => {
     const id = uuid(request.body?.entryId);
     const revision = uuid(request.body?.revision);
     const outcome = directoryOutcomes.find(value => value === request.body?.outcome);
@@ -31,5 +34,5 @@ export function directoryReviewPages(context: ReturnType<typeof pageContext>, se
     response.redirect(303, path + "?recorded=1");
   });
   router.use(failure);
-  return router;
+  return { router, link };
 }
