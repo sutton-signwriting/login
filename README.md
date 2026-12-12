@@ -37,11 +37,11 @@ Point nginx at `127.0.0.1:3000` or set `PORT` to the configured upstream port. T
 
 `GET /healthz` returns HTTP 200 with `{"status":"ok"}` after a successful PostgreSQL ping, or HTTP 503 with `{"status":"unavailable"}` if the ping fails. Each request checks PostgreSQL again.
 
-## Enable registration, sign-in and profiles
+## Enable registration, sign-in, recovery and profiles
 
 Apply the account schema to the Login database before serving account traffic. Reapply the script to upgrade an existing account database and import the geographic references below to enable location selection. With the service's PostgreSQL connection variables set, run `psql -v ON_ERROR_STOP=1 -f db/accounts.sql` (pass `--dbname="$DATABASE_URL"` when using a connection URL).
 
-Set `LOGIN_ORIGIN` to this instance's public HTTPS origin, `LOGIN_MAIL_FROM` to its verified sender address, and `RESEND_API_KEY` to its mail credential in the mode-600 service environment file. Verification links use that origin and expire after 20 minutes.
+Set `LOGIN_ORIGIN` to this instance's public HTTPS origin, `LOGIN_MAIL_FROM` to its verified sender address, and `RESEND_API_KEY` to its mail credential in the mode-600 service environment file. Registration, password reset and email change links use that origin and expire after 20 minutes.
 
 In the HTTPS nginx location that proxies to Login, overwrite the forwarding headers so Express sees the client address and the original scheme.
 
@@ -50,9 +50,11 @@ proxy_set_header X-Forwarded-For $remote_addr;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
-If another trusted proxy fronts nginx, configure nginx's real-IP module for that proxy so `$remote_addr` contains the client address. Configure the reverse proxy to omit query strings from access logs on verification pages.
+If another trusted proxy fronts nginx, configure nginx's real-IP module for that proxy so `$remote_addr` contains the client address. Configure the reverse proxy to omit query strings from access logs on all pages that receive email tokens.
 
-Open `/en/signup` to register or `/en/login` to sign in. Signup, verification, and sign-in each allow five attempts per canonical email and twenty per IP in a ten-minute window.
+Open `/en/signup` to register or `/en/login` to sign in. Account and recovery forms throttle each action to five attempts per canonical email and twenty per IP in a ten-minute window.
+
+Use **Request a password reset** on the sign-in page for a reset link or to open a manual recovery case. On the account page, **Change sign-in email** requires the current password and verification of the proposed address. After a switch, Login sends a notice to the previous address and retries pending notices after a mail outage.
 
 The first sign-in after verification opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Sign language preferences accept comma-separated names. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
 

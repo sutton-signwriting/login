@@ -17,7 +17,7 @@ export function canonicalEmail(value: unknown) {
   return email.length <= 254 && address.test(email) ? email : "";
 }
 
-export type AccountAction = "signup" | "login" | "verify";
+export type AccountAction = "signup" | "login" | "verify" | "forgot-password" | "reset-password" | "change-email" | "verify-email-change" | "reauthenticate" | "recovery-review";
 
 async function matchingCredential<T extends { password_hash: string }>(credential: T | undefined, password: string) {
   const matches = await verify(credential?.password_hash ?? dummyHash, password);
@@ -32,7 +32,7 @@ export class Accounts {
   private async clearExpired(now: Date) {
     if (now.getTime() < this.nextCleanup) return;
     this.nextCleanup = now.getTime() + 60_000;
-    for (const table of ["account_attempts", "pending_registrations", "account_sessions"]) {
+    for (const table of ["account_attempts", "pending_registrations", "account_recovery_tokens", "account_sessions"]) {
       await this.pool.query(`DELETE FROM ${table} WHERE expires_at <= $1`, [now]);
     }
   }
@@ -63,6 +63,15 @@ export class Accounts {
           "SELECT email FROM pending_registrations WHERE token_hash = $1 AND purpose = 'registration'",
           [digest(token)]);
         email = pending.rows[0]?.email ?? "";
+      }
+    }
+    if (action === "reset-password" || action === "verify-email-change") {
+      email = "";
+      if (typeof token === "string") {
+        const proof = await this.pool.query<{ recipient: string }>(
+          "SELECT recipient FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = $2",
+          [digest(token), action]);
+        email = proof.rows[0]?.recipient ?? "";
       }
     }
     return !email || this.countAttempt(action, "email", email, now);
@@ -101,6 +110,117 @@ export class Accounts {
       INSERT INTO account_passwords (account_id, password_hash)
       SELECT account_id, password_hash FROM account CROSS JOIN proof
     `, [tokenHash, this.now()]);
+  }
+
+  async requestPasswordReset(email: string) {
+    const token = newToken();
+    const expires = new Date(this.now().getTime() + verificationLifetime);
+    const result = await this.pool.query(`
+      INSERT INTO account_recovery_tokens (token_hash, account_id, credential_version, purpose, recipient, expires_at)
+      SELECT $1, account_id, credential_version, 'reset-password', verified_email, $3
+      FROM global_accounts WHERE verified_email = $2
+    `, [digest(token), email, expires]);
+    return result.rowCount ? token : undefined;
+  }
+
+  async resetPassword(token: string, password: string) {
+    const tokenHash = digest(token);
+    const pending = await this.pool.query(`
+      SELECT 1 FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2
+    `, [tokenHash, this.now()]);
+    if (!pending.rowCount) return;
+    const passwordHash = await hash(password, { type: argon2id });
+    await this.pool.query(`
+      WITH proof AS (
+        DELETE FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2
+        RETURNING account_id, credential_version
+      ), changed AS (
+        UPDATE global_accounts a SET credential_version = a.credential_version + 1 FROM proof
+        WHERE a.account_id = proof.account_id AND a.credential_version = proof.credential_version
+        RETURNING a.account_id
+      )
+      UPDATE account_passwords p SET password_hash = $3 FROM changed WHERE p.account_id = changed.account_id
+    `, [tokenHash, this.now(), passwordHash]);
+  }
+
+  async requestEmailChange(accountId: string, recipient: string, password: string) {
+    const { rows: [account] } = await this.pool.query<{
+      verified_email: string; password_hash: string; credential_version: string;
+    }>(`
+      SELECT verified_email, password_hash, credential_version
+      FROM global_accounts JOIN account_passwords USING (account_id) WHERE account_id = $1
+    `, [accountId]);
+    if (!account) return { status: "denied" } as const;
+    if (!await this.countAttempt("reauthenticate", "email", account.verified_email, this.now())) {
+      return { status: "limited" } as const;
+    }
+    if (!await matchingCredential(account, password)) return { status: "denied" } as const;
+    const token = newToken();
+    const expires = new Date(this.now().getTime() + verificationLifetime);
+    const proof = await this.pool.query(`
+      INSERT INTO account_recovery_tokens (token_hash, account_id, credential_version, purpose, recipient, expires_at)
+      SELECT $1, account_id, credential_version, 'verify-email-change', $2, $3 FROM global_accounts
+      WHERE account_id = $4 AND credential_version = $5 AND NOT EXISTS (
+        SELECT 1 FROM global_accounts WHERE verified_email = $2
+      )
+    `, [digest(token), recipient, expires, accountId, account.credential_version]);
+    return { status: "accepted", token: proof.rowCount ? token : undefined } as const;
+  }
+
+  async verifyEmailChange(token: string, subject: string, notice: string) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: [proof] } = await client.query<{
+        account_id: string; credential_version: string; recipient: string;
+      }>(`
+        DELETE FROM account_recovery_tokens
+        WHERE token_hash = $1 AND purpose = 'verify-email-change' AND expires_at > $2
+        RETURNING account_id, credential_version, recipient
+      `, [digest(token), this.now()]);
+      let noticeId: string | undefined;
+      if (proof) {
+        const { rows: [owner] } = await client.query<{ verified_email: string }>(`
+          SELECT verified_email FROM global_accounts WHERE account_id = $1 AND credential_version = $2 FOR UPDATE
+        `, [proof.account_id, proof.credential_version]);
+        if (owner) {
+          await client.query("SAVEPOINT switch_address");
+          try {
+            await client.query(`
+              UPDATE global_accounts SET verified_email = $2, credential_version = credential_version + 1
+              WHERE account_id = $1
+            `, [proof.account_id, proof.recipient]);
+            const result = await client.query<{ notice_id: string }>(`
+              INSERT INTO email_change_notices (recipient, subject, body) VALUES ($1, $2, $3) RETURNING notice_id
+            `, [owner.verified_email, subject, notice]);
+            noticeId = result.rows[0].notice_id;
+          } catch (error) {
+            if (!(error instanceof Error && "constraint" in error && error.constraint === "global_accounts_verified_email_key")) throw error;
+            // Keep the proof spent even if another account acquired the address first.
+            await client.query("ROLLBACK TO SAVEPOINT switch_address");
+          }
+        }
+      }
+      await client.query("COMMIT");
+      return noticeId;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async openRecoveryCase(email: string, contact: string) {
+    await this.pool.query(`
+      WITH opened AS (
+        INSERT INTO account_recovery_cases (account_id, claimed_email, contact_email)
+        VALUES ((SELECT account_id FROM global_accounts WHERE verified_email = $1), $1, $2)
+        RETURNING case_id
+      )
+      INSERT INTO account_recovery_audit (case_id, event_type, recorded_at)
+      SELECT case_id, 'opened', $3 FROM opened
+    `, [email, contact, this.now()]);
   }
 
   async signIn(email: string, password: string) {

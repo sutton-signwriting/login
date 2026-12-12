@@ -1,5 +1,5 @@
 {% extends "layout.njk" %}
-{% set titles = { "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify, "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile } %}
+{% set titles = { "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify, "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile, "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword, "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange, "/recovery-review": messages.recoveryReview } %}
 {% set title = titles[pagePath] %}
 {% if token %}{% set localeQuery = "?token=" + token %}{% endif %}
 {% block head %}
@@ -23,10 +23,13 @@
     {% include "profile-form.njk" %}
   {% elif pagePath == "/account" %}
     {% include "profile-summary.njk" %}
+    <p><a href="{{ base }}/change-email">{{ messages.changeEmail }}</a></p>
     <form method="post" action="{{ base }}/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button>{{ messages.logout }}</button>
     </form>
+  {% elif pagePath in ["/forgot-password", "/reset-password", "/change-email", "/verify-email-change", "/recovery-review"] %}
+    {% include "recovery-form.njk" %}
   {% else %}
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="{{ base }}{{ pagePath }}">
@@ -42,5 +45,6 @@
       {% endif %}
       <button>{{ title }}</button>
     </form>
+    {% if pagePath == "/login" %}<p><a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a></p>{% endif %}
   {% endif %}
 {% endblock %}

@@ -1,3 +1,4 @@
+import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { Router, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
 import { Accounts, canonicalEmail, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
@@ -11,12 +12,17 @@ import { browserToken, formToken, hasValidFormToken, parseForm, tokenPattern } f
 type Render = (fields: Record<string, unknown>) => string;
 const sessionCookie = "__Host-login-session";
 
+function validToken(token: unknown) {
+  return typeof token === "string" && tokenPattern.test(token) ? token : "";
+}
+
 export function accountPages(locale: string, messages: typeof english, render: Render,
   accounts: Accounts, profiles: Profiles, placeOptions: ReturnType<typeof localizedPlaceOptions>,
-  origin: string | undefined, sendMail: SendMail) {
+  origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices) {
   const base = "/" + locale;
   const router = Router();
-  const routes = ["/signup", "/login", "/verify", "/account", "/logout"];
+  const routes = ["/signup", "/login", "/verify", "/account", "/logout", "/forgot-password", "/reset-password",
+    "/change-email", "/verify-email-change", "/recovery-review"];
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     response.send(render({ pagePath: request.path.toLowerCase().replace(/\/$/, ""), csrf: formToken(request, response), ...fields }));
   }
@@ -42,7 +48,46 @@ export function accountPages(locale: string, messages: typeof english, render: R
       next();
     };
   }
-  router.get(["/signup", "/login"], (request, response) => page(request, response));
+  async function sendLink(to: string, path: string, token: string, subject: string, intro: string) {
+    if (!origin) throw new Error("Account email origin is missing.");
+    const link = new URL(base + path, origin);
+    link.searchParams.set("token", token);
+    return sendMail({ to, subject, text: intro + "\n\n" + link.href });
+  }
+
+  router.post("/forgot-password", throttle("forgot-password"), async (request, response) => {
+    const email = canonicalEmail(request.body.email);
+    if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
+    const token = await accounts.requestPasswordReset(email);
+    if (token) {
+      // Mail service latency and failures must not disclose whether this address has an account.
+      void sendLink(email, "/reset-password", token, messages.resetPassword, messages.resetMailIntro)
+        .catch(() => console.error("Password reset email delivery failed."));
+    }
+    page(request, response, { notice: messages.resetRequested });
+  });
+
+  router.post("/recovery-review", throttle("recovery-review"), async (request, response) => {
+    const email = canonicalEmail(request.body.email);
+    const contact = canonicalEmail(request.body.contactEmail);
+    if (!email || !contact) {
+      return page(request, response.status(422), { email, contact, error: messages.reviewAddressError });
+    }
+    await accounts.openRecoveryCase(email, contact);
+    page(request, response, { notice: messages.reviewRequested });
+  });
+
+  router.post("/reset-password", throttle("reset-password"), async (request, response) => {
+    const { token, password, confirmation } = request.body;
+    if (typeof password !== "string" || !password || password !== confirmation) {
+      return page(request, response.status(422), { token: validToken(token),
+        error: password ? messages.passwordMismatch : messages.passwordRequired });
+    }
+    if (validToken(token)) await accounts.resetPassword(token, password);
+    page(request, response, { notice: messages.resetResult });
+  });
+
+  router.get(["/signup", "/login", "/forgot-password", "/recovery-review"], (request, response) => page(request, response));
   router.post("/signup", throttle("signup"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     const { password, confirmation } = request.body;
@@ -54,17 +99,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (password !== confirmation) {
       return page(request, response.status(422), { ...fields, error: messages.passwordMismatch });
     }
-    if (!origin) throw new Error("Account email origin is missing.");
-    const link = new URL(base + "/verify", origin);
     const token = await accounts.register(email, password, locale);
-    link.searchParams.set("token", token);
-    await sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + link.href });
+    await sendLink(email, "/verify", token, messages.verify, messages.mailIntro);
     page(request, response, { notice: messages.checkMailbox });
   });
 
-  router.get("/verify", (request, response) => {
+  router.get(["/verify", "/reset-password", "/verify-email-change"], (request, response) => {
     const token = request.query.token;
-    page(request, response, { token: typeof token === "string" && tokenPattern.test(token) ? token : "" });
+    page(request, response, { token: validToken(token) });
   });
   router.post("/verify", throttle("verify"), async (request, response) => {
     const { token, password } = request.body;
@@ -91,6 +133,37 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (id && profile) return { id, profile };
     response.redirect(303, base + "/login");
   }
+
+  router.get("/change-email", async (request, response) => {
+    if (await currentProfile(request, response)) page(request, response);
+  });
+  router.post("/change-email", throttle("change-email"), async (request, response) => {
+    const current = await currentProfile(request, response);
+    if (!current) return;
+    const email = canonicalEmail(request.body.email);
+    const password = request.body.password;
+    if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
+    if (typeof password !== "string" || !password) {
+      return page(request, response.status(422), { email, error: messages.passwordRequired });
+    }
+    const result = await accounts.requestEmailChange(current.id, email, password);
+    if (result.status === "limited") return page(request, response.status(429), { problem: messages.tooManyAttempts });
+    if (result.status === "denied") return page(request, response.status(401), { email, error: messages.signInFailed });
+    if (result.token) {
+      void sendLink(email, "/verify-email-change", result.token, messages.verifyEmailChange, messages.changeMailIntro)
+        .catch(() => console.error("Email change verification delivery failed."));
+    }
+    page(request, response, { notice: messages.changeRequested });
+  });
+
+  router.post("/verify-email-change", throttle("verify-email-change"), async (request, response) => {
+    const token = validToken(request.body.token);
+    if (token) {
+      const id = await accounts.verifyEmailChange(token, messages.emailChanged, messages.emailChangedNotice);
+      if (id) await notices.deliver(id);
+    }
+    page(request, response, { notice: messages.changeResult });
+  });
 
   async function profilePlaces(country: string, region: string) {
     try {

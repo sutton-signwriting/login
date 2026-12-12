@@ -1,3 +1,4 @@
+import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { fileURLToPath } from "node:url";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import nunjucks from "nunjucks";
@@ -41,7 +42,7 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   };
 }
 
-export function createPages(places: Places, accounts: Accounts, profiles: Profiles, origin: string | undefined, sendMail: SendMail) {
+export function createPages(places: Places, accounts: Accounts, profiles: Profiles, origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices) {
   const pages = Router();
   pages.use("/assets/signwriting", signWritingAssets());
 
@@ -60,7 +61,7 @@ export function createPages(places: Places, accounts: Accounts, profiles: Profil
 
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
-      templates.render("account.njk", { ...context, ...fields }), accounts, profiles, placeOptions, origin, sendMail));
+      templates.render("account.njk", { ...context, ...fields }), accounts, profiles, placeOptions, origin, sendMail, notices));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };

@@ -1,0 +1,24 @@
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="{{ base }}{{ pagePath }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if pagePath == "/forgot-password" %}
+    <p><label>{{ messages.email }} <input type="email" name="email" autocomplete="username" required></label></p>
+  {% elif pagePath == "/reset-password" %}
+    <input type="hidden" name="token" value="{{ token }}">
+    <p><label>{{ messages.newPassword }} <input type="password" name="password" autocomplete="new-password" required></label></p>
+    <p><label>{{ messages.confirmation }} <input type="password" name="confirmation" autocomplete="new-password" required></label></p>
+  {% elif pagePath == "/change-email" %}
+    <p><label>{{ messages.newEmail }} <input type="email" name="email" value="{{ email }}" autocomplete="email" required></label></p>
+    <p><label>{{ messages.currentPassword }} <input type="password" name="password" autocomplete="current-password" required></label></p>
+  {% elif pagePath == "/recovery-review" %}
+    <p>{{ messages.reviewIntro }}</p>
+    <p><label>{{ messages.previousEmail }} <input type="email" name="email" value="{{ email }}" required></label></p>
+    <p><label>{{ messages.contactEmail }} <input type="email" name="contactEmail" value="{{ contact }}" required></label></p>
+  {% elif pagePath == "/verify-email-change" %}
+    <input type="hidden" name="token" value="{{ token }}">
+  {% endif %}
+  <button>{{ title }}</button>
+</form>
+{% if pagePath == "/forgot-password" %}
+  <p><a href="{{ base }}/recovery-review">{{ messages.lostBoth }}</a></p>
+{% endif %}

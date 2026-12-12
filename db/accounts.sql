@@ -56,4 +56,41 @@ CREATE TABLE IF NOT EXISTS account_attempts (
 );
 CREATE INDEX IF NOT EXISTS account_attempt_expiry ON account_attempts (expires_at);
 
+-- A successful credential change invalidates every outstanding proof for the previous credentials.
+ALTER TABLE global_accounts ADD COLUMN IF NOT EXISTS credential_version bigint NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS account_recovery_tokens (
+  token_hash bytea PRIMARY KEY,
+  account_id uuid NOT NULL REFERENCES global_accounts ON DELETE CASCADE,
+  credential_version bigint NOT NULL,
+  purpose text NOT NULL CHECK (purpose IN ('reset-password', 'verify-email-change')),
+  recipient text NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recovery_token_expiry ON account_recovery_tokens (expires_at);
+
+CREATE TABLE IF NOT EXISTS email_change_notices (
+  notice_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  recipient text NOT NULL,
+  subject text NOT NULL,
+  body text NOT NULL,
+  next_attempt timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS email_notice_due ON email_change_notices (next_attempt);
+
+CREATE TABLE IF NOT EXISTS account_recovery_cases (
+  case_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid REFERENCES global_accounts,
+  claimed_email text NOT NULL,
+  contact_email text NOT NULL,
+  status text NOT NULL DEFAULT 'open'
+);
+
+CREATE TABLE IF NOT EXISTS account_recovery_audit (
+  event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  case_id uuid NOT NULL REFERENCES account_recovery_cases,
+  event_type text NOT NULL,
+  recorded_at timestamptz NOT NULL
+);
+
 COMMIT;

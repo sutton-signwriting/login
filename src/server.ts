@@ -1,3 +1,4 @@
+import { EmailChangeNotices } from "./accounts/email-change-notices.js";
 import express from "express";
 import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
@@ -37,11 +38,17 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
     response.json({ status: "ok" });
   });
 
+  const sendMail = options.sendMail ?? sendTransactionalMail;
+  const notices = new EmailChangeNotices(pool, sendMail);
   app.use(createPages(new Places(pool), new Accounts(pool, options.now ?? (() => new Date())),
-    new Profiles(pool), origin, options.sendMail ?? sendTransactionalMail));
+    new Profiles(pool), origin, sendMail, notices));
 
   const server = app.listen(port, "127.0.0.1");
+  const retryNotices = setInterval(() => {
+    void notices.deliver().catch(() => console.error("Email change notification queue unavailable."));
+  }, 10_000).unref();
   server.once("close", () => {
+    clearInterval(retryNotices);
     void pool.end();
   });
   return server;
