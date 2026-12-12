@@ -1,17 +1,11 @@
-import { parseCookie } from "cookie";
-import { Router, type Request, type Response, type ErrorRequestHandler } from "express";
-import { Accounts, canonicalEmail, sessionLifetime } from "../accounts/accounts.js";
+import { Router, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
+import { Accounts, canonicalEmail, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
-import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
+import { browserToken, formToken, hasValidFormToken, parseForm, tokenPattern } from "./form-protection.js";
 
 type Render = (fields: Record<string, unknown>) => string;
-const tokenPattern = /^[a-f0-9]{64}$/;
-const sessionCookie = (request: Request) => request.secure ? "__Host-login-session" : "login-session";
-function readSession(request: Request) {
-  const token = parseCookie(request.headers.cookie ?? "")[sessionCookie(request)];
-  return token && tokenPattern.test(token) ? token : undefined;
-}
+const sessionCookie = "__Host-login-session";
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
   accounts: Accounts, origin: string | undefined, sendMail: SendMail) {
@@ -32,15 +26,16 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   });
-  router.post(["/signup", "/login", "/verify"], async (request, response, next) => {
-    const action = request.path.toLowerCase().replace(/\/$/, "");
-    if (!await accounts.allowAttempt(action, request.ip ?? "", request.body.email, request.body.token)) {
-      return page(request, response.status(429), { problem: messages.tooManyAttempts });
-    }
-    next();
-  });
+  function throttle(action: AccountAction): RequestHandler {
+    return async (request, response, next) => {
+      if (!await accounts.allowAttempt(action, request.ip ?? "", request.body.email, request.body.token)) {
+        return page(request, response.status(429), { problem: messages.tooManyAttempts });
+      }
+      next();
+    };
+  }
   router.get(["/signup", "/login"], (request, response) => page(request, response));
-  router.post("/signup", async (request, response) => {
+  router.post("/signup", throttle("signup"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     const { password, confirmation } = request.body;
     const fields = { email };
@@ -63,7 +58,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const token = request.query.token;
     page(request, response, { token: typeof token === "string" && tokenPattern.test(token) ? token : "" });
   });
-  router.post("/verify", async (request, response) => {
+  router.post("/verify", throttle("verify"), async (request, response) => {
     const { token, password } = request.body;
     if (typeof token === "string" && tokenPattern.test(token) && typeof password === "string" && password) {
       await accounts.verifyRegistration(token, password);
@@ -71,25 +66,25 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.verifyResult });
   });
 
-  router.post("/login", async (request, response) => {
+  router.post("/login", throttle("login"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     const password = request.body.password;
     const token = email && typeof password === "string" && password && await accounts.signIn(email, password);
     if (!token) return page(request, response.status(401), { email, error: messages.signInFailed });
-    response.cookie(sessionCookie(request), token, {
-      httpOnly: true, secure: request.secure, sameSite: "lax", path: "/", maxAge: sessionLifetime,
+    response.cookie(sessionCookie, token, {
+      httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: sessionLifetime,
     });
     response.redirect(303, base + "/account");
   });
   router.get("/account", async (request, response) => {
-    const token = readSession(request);
+    const token = browserToken(request, sessionCookie);
     if (!token || !await accounts.session(token)) return response.redirect(303, base + "/login");
     page(request, response);
   });
   router.post("/logout", async (request, response) => {
-    const token = readSession(request);
+    const token = browserToken(request, sessionCookie);
     if (token) await accounts.signOut(token);
-    response.clearCookie(sessionCookie(request), { path: "/", secure: request.secure });
+    response.clearCookie(sessionCookie, { path: "/", secure: true });
     response.redirect(303, base + "/login");
   });
   const failure: ErrorRequestHandler = (error, request, response, _next) => {

@@ -17,6 +17,13 @@ export function canonicalEmail(value: unknown) {
   return email.length <= 254 && address.test(email) ? email : "";
 }
 
+export type AccountAction = "signup" | "login" | "verify";
+
+async function matchingCredential<T extends { password_hash: string }>(credential: T | undefined, password: string) {
+  const matches = await verify(credential?.password_hash ?? dummyHash, password);
+  return matches ? credential : undefined;
+}
+
 export class Accounts {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -30,7 +37,7 @@ export class Accounts {
     }
   }
 
-  private async countAttempt(action: string, dimension: "ip" | "email", key: string, now: Date) {
+  private async countAttempt(action: AccountAction, dimension: "ip" | "email", key: string, now: Date) {
     const limit = dimension === "ip" ? 20 : 5;
     const windowEnd = new Date(now.getTime() + 10 * 60_000);
     const counted = await this.pool.query(`
@@ -44,12 +51,12 @@ export class Accounts {
     return counted.rowCount === 1;
   }
 
-  async allowAttempt(action: string, ip: string, submittedEmail: unknown, token: unknown) {
+  async allowAttempt(action: AccountAction, ip: string, submittedEmail: unknown, token: unknown) {
     const now = this.now();
     await this.clearExpired(now);
     if (!await this.countAttempt(action, "ip", ip, now)) return false;
     let email = canonicalEmail(submittedEmail);
-    if (action === "/verify") {
+    if (action === "verify") {
       email = "";
       if (typeof token === "string") {
         const pending = await this.pool.query<{ email: string }>(
@@ -78,8 +85,8 @@ export class Accounts {
       SELECT password_hash FROM pending_registrations
       WHERE token_hash = $1 AND purpose = 'registration' AND expires_at > $2
     `, [tokenHash, this.now()]);
-    const credential = pending.rows[0];
-    if (!await verify(credential?.password_hash ?? dummyHash, password) || !credential) return;
+    const credential = await matchingCredential(pending.rows[0], password);
+    if (!credential) return;
     // Only the request that removes the proof can activate its particular credential.
     await this.pool.query(`
       WITH proof AS (
@@ -101,8 +108,8 @@ export class Accounts {
       SELECT account_id, password_hash FROM global_accounts JOIN account_passwords USING (account_id)
       WHERE verified_email = $1
     `, [email]);
-    const credential = result.rows[0];
-    if (!await verify(credential?.password_hash ?? dummyHash, password) || !credential) return;
+    const credential = await matchingCredential(result.rows[0], password);
+    if (!credential) return;
     const token = newToken();
     const now = this.now();
     await this.pool.query(`

@@ -2,7 +2,7 @@ BEGIN;
 
 CREATE TABLE IF NOT EXISTS global_accounts (
   account_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  verified_email text NOT NULL UNIQUE CHECK (verified_email = lower(btrim(verified_email))),
+  verified_email text NOT NULL UNIQUE CHECK (verified_email = lower(verified_email COLLATE "C") AND verified_email COLLATE "C" ~ '^[!-~]+$'),
   preferred_locale text NOT NULL
 );
 
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS account_passwords (
 CREATE TABLE IF NOT EXISTS pending_registrations (
   token_hash bytea PRIMARY KEY,
   purpose text NOT NULL,
-  email text NOT NULL CHECK (email = lower(btrim(email))),
+  email text NOT NULL CHECK (email = lower(email COLLATE "C") AND email COLLATE "C" ~ '^[!-~]+$'),
   password_hash text NOT NULL,
   locale text NOT NULL,
   expires_at timestamptz NOT NULL

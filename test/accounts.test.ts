@@ -22,12 +22,12 @@ async function accountFixture(t: TestContext) {
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
-  const form = await fetch(origin + "/en/signup");
+  const form = await fetch(origin + "/en/signup", { headers: { "X-Forwarded-Proto": "https" } });
   const cookie = form.headers.getSetCookie()[0].split(";")[0];
   const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
   function post(path: string, fields: Record<string, string>, ip = "192.0.2.1") {
     return fetch(origin + "/en/" + path, {
-      method: "POST", headers: { cookie, "X-Forwarded-For": ip }, redirect: "manual",
+      method: "POST", headers: { cookie, "X-Forwarded-For": ip, "X-Forwarded-Proto": "https" }, redirect: "manual",
       body: new URLSearchParams({ csrf, ...fields }),
     });
   }
@@ -145,7 +145,18 @@ test("only one competing registration activates a credential, and responses pres
 
   const logins = await Promise.all(proofs.map(({ password }) => post("login", { email: " SHARED@example.test ", password })));
   assert.deepEqual(logins.map(r => r.status).sort(), [303, 401]);
+  const sessionCookie = logins.find(r => r.status === 303)!.headers.getSetCookie()[0];
+  assert.match(sessionCookie, /^__Host-login-session=/);
+  assert.match(sessionCookie, /; Secure(?:;|$)/);
+  assert.match(sessionCookie, /; HttpOnly(?:;|$)/);
+  assert.match(sessionCookie, /; Path=\/(?:;|$)/);
+  assert.doesNotMatch(sessionCookie, /; Domain=/i);
   assert.equal((await pool.query("SELECT account_id FROM global_accounts")).rowCount, 1);
+  for (const noncanonical of ["\tshared@example.test", "shared@example.test\u00a0"]) {
+    await assert.rejects(pool.query(
+      "INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ($1, 'en')", [noncanonical]),
+      { code: "23514" });
+  }
   const duplicate = await signup(email, "replacement");
   assert.equal(await duplicate.text(), signupNotice);
   const repeated = await post("verify", { token: verificationLink(mailbox[2]).searchParams.get("token")!, password: "replacement" });

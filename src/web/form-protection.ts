@@ -4,20 +4,20 @@ import { urlencoded, type Request, type Response } from "express";
 
 export const parseForm = urlencoded({ extended: false, limit: "4kb" });
 
-const tokenPattern = /^[a-f0-9]{64}$/;
+export const tokenPattern = /^[a-f0-9]{64}$/;
 
 function cookieName(request: Request) {
   // On HTTPS the browser enforces a host-only cookie with a root path.
   return request.secure ? "__Host-login-csrf" : "login-csrf";
 }
 
-function browserToken(request: Request) {
-  const token = parseCookie(request.headers.cookie ?? "")[cookieName(request)];
+export function browserToken(request: Request, name: string) {
+  const token = parseCookie(request.headers.cookie ?? "")[name];
   return token && tokenPattern.test(token) ? token : undefined;
 }
 
 export function formToken(request: Request, response: Response) {
-  const existing = browserToken(request);
+  const existing = browserToken(request, cookieName(request));
   if (existing) return existing;
 
   const token = randomBytes(32).toString("hex");
@@ -31,7 +31,7 @@ export function formToken(request: Request, response: Response) {
 }
 
 export function hasValidFormToken(request: Request) {
-  const expected = browserToken(request);
+  const expected = browserToken(request, cookieName(request));
   const submitted: unknown = request.body?.csrf;
   return expected !== undefined &&
     typeof submitted === "string" &&
