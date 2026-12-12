@@ -1,22 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 import { Pool } from "pg";
 import { startLogin } from "../../src/server.js";
-import { testPostgres } from "./postgres.js";
+import { importTestPlaces, testPostgres } from "./postgres.js";
 
 export async function accountFixture(t: TestContext, withPlaces = false) {
   const { config } = await testPostgres(t);
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
-  if (withPlaces) {
-    execFileSync(process.execPath, ["dist/src/import-places.js"], {
-      env: { ...process.env, DATABASE_URL: "", PGHOST: config.host, PGUSER: config.user,
-        PGPORT: String(config.port), PGDATABASE: config.database },
-    });
-  }
+  if (withPlaces) importTestPlaces(config);
   const mailbox: { to: string; text: string }[] = [];
   const delivery = new EventEmitter();
   let mailAvailable = true;

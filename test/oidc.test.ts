@@ -14,7 +14,7 @@ import * as oidc from "openid-client";
 import { decodeJwt, importJWK, SignJWT, type JWTPayload } from "jose";
 import argon2 from "argon2";
 import { testPartner } from "./support/oidc-partner.js";
-import { testPostgres } from "./support/postgres.js";
+import { importTestPlaces, testPostgres } from "./support/postgres.js";
 
 
 const subject = "d3c54cd4-ef7c-4b00-9985-bfe66475b0b8";
@@ -31,13 +31,15 @@ async function startWorker(name: "issuer" | "partner", options: ForkOptions, log
   return { child, port: Number(port), async stop() { child.kill(); await exited; } };
 }
 
-async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1", clock?: number, allowRenewal = false) {
+async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1", clock?: number, allowRenewal = false, secondOrigin?: string) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config } = await testPostgres(t);
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
   await pool.query(await readFile("db/oidc.sql", "utf8"));
+  importTestPlaces(config);
+  await pool.query(await readFile("db/site-grants.sql", "utf8"));
   await pool.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1, $2, '')",
     [subject, email]);
   await pool.query("INSERT INTO account_passwords VALUES ($1, $2)", [subject, await argon2.hash(password)]);
@@ -47,10 +49,12 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...privateKey.export({ format: "jwk" }), kid: secret(), alg: "RS256" };
   const clientSecret = secret();
+  const secondSecret = secret();
   const file = join(root, "oidc.json");
   await writeFile(file, JSON.stringify({ jwks: { keys: [jwk] }, cookieKeys: [secret()],
     clients: [{ id: "partner", allowRenewal, secret: clientSecret, site: "partner.example.test",
-      redirectUri: partnerOrigin + "/callback", postLogoutUri: partnerOrigin + "/signed-out" }] }), { mode: 0o600 });
+      redirectUri: partnerOrigin + "/callback", postLogoutUri: partnerOrigin + "/signed-out" }, ...(secondOrigin ? [{ id: "second", secret: secondSecret,
+      site: "second.example.test", redirectUri: secondOrigin + "/callback", postLogoutUri: secondOrigin + "/signed-out" }] : [])] }), { mode: 0o600 });
 
   let upstream: string;
   const issued: string[] = [];
@@ -91,7 +95,7 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
   }
 
   server = await start();
-  return { origin, jwk, clientSecret, request, certFile, issued, logs: () => logs, database: config, setTime: (now: number) => server.setTime(now), async restart() { await server.stop(); server = await start(); } };
+  return { origin, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config, setTime: (now: number) => server.setTime(now), async restart() { await server.stop(); server = await start(); } };
 }
 
 async function enterCredentials(page: Page) {
@@ -151,7 +155,7 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   assert.equal(page.url(), partner.origin + "/account");
   const account = JSON.parse(await page.locator("body").innerText());
   assert.equal(account.iss, issuer.origin);
-  assert.deepEqual(account.profile, { sub: subject, locale: "en" });
+  assert.deepEqual(account.profile, { sub: subject, locale: "en", site_grants: [] });
   await issuer.restart();
   await page.reload();
   assert.deepEqual(JSON.parse(await page.locator("body").innerText()), account);
@@ -160,7 +164,7 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.goto(partner.origin + "/account");
   assert.deepEqual(JSON.parse(await page.locator("body").innerText()), {
-    ...account, profile: { sub: subject, locale: "pt-BR" },
+    ...account, profile: { sub: subject, locale: "pt-BR", site_grants: [] },
   });
   await page.goto(partner.origin + "/logout");
   await page.getByRole("button", { name: "Sign out of partner" }).click();
@@ -174,6 +178,43 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   await page.goto(issuer.origin + "/en/profile");
   assert.equal(new URL(page.url()).pathname, "/en/login");
 
+});
+
+test("UserInfo returns only universal grants and the token client's Site-Scoped Grants", async t => {
+  const first = await testPartner(t);
+  const second = await testPartner(t);
+  const issuer = await issuerFixture(t, first.origin, "127.0.0.1", undefined, false, second.origin);
+  await first.register("login", issuer);
+  const config = await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES
+    ($1, 'global', '*', 'view', NULL, NULL),
+    ($1, 'country', 'partner.example.test', 'edit', 'CA', NULL),
+    ($1, 'region', 'partner.example.test', 'admin', 'US', 'US-CA'),
+    ($1, 'region', 'second.example.test', 'manage', 'US', 'US-TX'),
+    ($1, 'region', 'second.example.test', 'add', 'US', 'US-TX')`, [subject]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.goto(first.origin + "/start/login");
+  await signInAndConsent(page);
+  const universal = { scope: "global", site: "*", role: "view" };
+  assert.deepEqual(new Set(JSON.parse(await page.locator("body").innerText()).profile.site_grants), new Set([
+    universal, { scope: "country", site: "partner.example.test", role: "edit", country: "CA" },
+    { scope: "region", site: "partner.example.test", role: "admin", country: "US", region: "US-CA" },
+  ]));
+  await page.goto(second.origin + "/start/login");
+  await page.getByRole("button", { name: "Continue to second.example.test" }).click();
+  const [session] = await second.storedSessions();
+  const url = new URL(config.serverMetadata().userinfo_endpoint!);
+  url.search = "site=partner.example.test&country=CA&client_id=partner";
+  const info = await issuer.request(url.href, { headers: { authorization: "Bearer " + session.accessToken } });
+  assert.equal(info.status, 200);
+  assert.deepEqual(new Set((await info.json()).site_grants), new Set([
+    universal, { scope: "region", site: "second.example.test", role: "manage", country: "US", region: "US-TX" },
+    { scope: "region", site: "second.example.test", role: "add", country: "US", region: "US-TX" },
+  ]));
 });
 
 test("two isolated issuers give the partner distinct accounts for the same Account UUID", async t => {
@@ -366,9 +407,66 @@ for (const remembered of [false, true]) {
   }
 }
 
-test("sensitive partner writes require native recent authentication while ordinary writing continues", async t => {
-  const { partner, page, advance } = await timedPartner(t);
+test("a partner uses cached grants for reads and current authority over the resource for each review", async t => {
+  const { partner, page, issuer, config, advance } = await timedPartner(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const grant = (scope: string, role: string, country: string | null, region: string | null) => db.query(
+    "INSERT INTO site_grants (account_id, site, scope, role, country, region) VALUES ($1, '*', $2, $3, $4, $5)",
+    [subject, scope, role, country, region]);
+  await grant("region", "admin", "US", "US-CA");
+  await grant("global", "view", null, null);
   await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  const post = (path: string) => page.request.post(partner.origin + path, {
+    headers: { origin: partner.origin }, maxRedirects: 0,
+  });
+  const readGrants = async () => (await page.request.get(partner.origin + "/grants")).json();
+  const visible = await readGrants();
+  assert.equal(visible.length, 2);
+  const challenge = await post("/review-decision/california");
+  assert.equal(challenge.status(), 303);
+  await page.goto(challenge.headers().location);
+  assert.equal((await post("/review-decision/california")).status(), 204);
+  assert.equal((await post("/review-decision/texas?region=US-CA&role=admin")).status(), 403);
+  assert.equal((await page.request.get(partner.origin + "/collections/private")).status(), 403);
+  const [owner] = await partner.storedSessions();
+  partner.collectionReaders.set("private", new Set([owner.account]));
+  assert.equal((await page.request.get(partner.origin + "/collections/private")).status(), 200);
+  assert.equal((await page.request.get(partner.origin + "/collections/another")).status(), 403);
+  const revisions = async () => (await (await page.request.get(partner.origin + "/entries/california")).json()).revisions;
+  assert.equal(await revisions(), 1);
+
+  await db.query("DELETE FROM site_grants WHERE account_id = $1 AND role = 'admin'", [subject]);
+  assert.deepEqual(await readGrants(), visible);
+  assert.equal((await post("/review-decision/california")).status(), 403);
+  assert.equal(await revisions(), 1);
+  await advance(44);
+  assert.deepEqual(await readGrants(), visible);
+  await advance(45);
+  assert.deepEqual(await readGrants(), [{ scope: "global", site: "*", role: "view" }]);
+
+  await grant("country", "admin", "US", null);
+  assert.equal((await post("/review-decision/texas")).status(), 204);
+  assert.equal((await post("/review-decision/ontario?country=US&site=*")).status(), 403);
+  await grant("global", "admin", null, null);
+  assert.equal((await post("/review-decision/ontario")).status(), 204);
+  await advance(120);
+  assert.equal((await readGrants()).length, 3);
+  const fetch = config[oidc.customFetch]!;
+  config[oidc.customFetch] = (url, init) => url === config.serverMetadata().userinfo_endpoint
+    ? Promise.resolve(new Response(null, { status: 503 })) : fetch(url, init);
+  assert.equal((await readGrants()).length, 3);
+  assert.equal((await post("/review-decision/california")).status(), 503);
+  assert.equal(await revisions(), 1);
+});
+
+test("sensitive partner writes require native recent authentication while ordinary writing continues", async t => {
+  const { partner, issuer, page, advance } = await timedPartner(t, true);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query("INSERT INTO site_grants (account_id, site, scope, role) VALUES ($1, '*', 'global', 'admin')", [subject]);
+  await page.goto(partner.origin + "/start/login?renew=yes");
   await signInAndConsent(page);
   const post = (path: string) => page.request.post(partner.origin + path, {
     headers: { origin: partner.origin }, maxRedirects: 0,
@@ -535,7 +633,7 @@ test("a partner account request at token expiry returns fresh UserInfo", async t
   await signInAndConsent(page);
   await advance(600);
   assert.equal((await page.reload())?.status(), 200);
-  assert.deepEqual(JSON.parse(await page.locator("body").innerText()).profile, { sub: subject, locale: "en" });
+  assert.deepEqual(JSON.parse(await page.locator("body").innerText()).profile, { sub: subject, locale: "en", site_grants: [] });
   assert.equal(issued.length, 2);
   const fetch = config[oidc.customFetch]!;
   config[oidc.customFetch] = (url, init) => url === config.serverMetadata().revocation_endpoint
@@ -598,7 +696,7 @@ test("two partner processes share one renewal and keep tokens out of browser tra
     lock.release();
     await requests;
   }
-  for (const p of [page, tab]) assert.deepEqual(JSON.parse(await p.locator("body").innerText()).profile, { sub: subject, locale: "en" });
+  for (const p of [page, tab]) assert.deepEqual(JSON.parse(await p.locator("body").innerText()).profile, { sub: subject, locale: "en", site_grants: [] });
   assert.equal(issuer.issued.length, 2);
   const successor = issuer.issued[1];
   const { rows: [after] } = await storage();

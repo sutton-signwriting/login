@@ -61,7 +61,7 @@ The first sign-in after verification opens the optional profile. Use **Save** or
 
 ## Enable OpenID Connect
 
-Apply `db/accounts.sql`, then `db/oidc.sql`, to the same Login database. Reapply the idempotent OIDC schema when upgrading. Existing OIDC browser sessions created before session binding require a new sign-in. Set `LOGIN_ORIGIN` to the public HTTPS origin and `LOGIN_OIDC_FILE` to the absolute path of a mode-600 JSON file outside the checkout, readable by the service user. Preserve this file and the database across restarts. For example, the following shape registers one confidential partner. Replace all placeholders locally.
+Apply `db/accounts.sql` and `db/oidc.sql` to the Login database. Import the geographic references as described below, then apply `db/site-grants.sql` to that database. Use the same sequence when upgrading an existing installation. Existing OIDC browser sessions created before session binding require a new sign-in. Set `LOGIN_ORIGIN` to the public HTTPS origin and `LOGIN_OIDC_FILE` to the absolute path of a mode-600 JSON file outside the checkout, readable by the service user. Preserve this file and the database across restarts. For example, the following shape registers one confidential partner. Replace all placeholders locally.
 
 ```json
 {
@@ -94,6 +94,24 @@ Run staging at `https://login-test.signwriting.org` as `svc-login-test` with its
 3. On callback, consume that browser's transaction, check the state and authorization response issuer, then exchange the code at the configured issuer using the original redirect URI, verifier and `client_secret_basic`. Verify the ID token's RS256 signature against the issuer's public JWKS, issuer, client audience, expiry, nonce and applicable OIDC claims before opening an application session. With `openid-client`, explicitly enable `enableNonRepudiationChecks` for signature verification.
 4. Use the exact pair `(iss, sub)` as the partner account key. `sub` is the permanent Global Account UUID. Fetch UserInfo with the server-held access token and match its subject to the validated ID token. The `profile` scope supplies the current preferred UI `locale`, defaulting to English. Store tokens on the server and give the browser an opaque partner session cookie.
 5. To sign out, end the partner's local session and use the discovered end-session endpoint with the registered post-logout URI and client identifier or ID token hint. A confidential client may revoke its access token at the discovered revocation endpoint.
+
+### Site-Scoped Grants
+
+UserInfo includes a `site_grants` array for the authenticated subject. Login resolves the access token's client ID to its registered site. It returns assignments for that site and universal assignments (`*`). An empty array conveys no authority. Each assignment has one role (`view`, `add`, `edit`, `manage` or `admin`) and one geographic scope. Example UserInfo assignments follow.
+
+```json
+[
+  { "scope": "global", "site": "*", "role": "view" },
+  { "scope": "country", "site": "www.signpuddle.org", "role": "add", "country": "US" },
+  { "scope": "region", "site": "www.signpuddle.org", "role": "edit", "country": "US", "region": "US-CA" }
+]
+```
+
+On the partner server, set the trusted `site` in the client metadata passed to `openid-client` discovery. For ordinary UI and reads, use `PartnerSessions.readSiteGrants(handle)`. It caches grants for up to 45 seconds on the server-side session, bounded by the token and session deadlines. Closing the session also disables its cache.
+
+Before a privileged write, call `PartnerSessions.authorizeSiteWrite(handle, requiredRole, resourceGeography, recentAuthRequired)`. The handler supplies the role for its action and loads the target's geography from partner-owned data. The check matches the exact required role. A country grant covers its subdivisions and a region grant covers only that subdivision. Require recent authentication for administrative actions. Complete step-up when requested and repeat the check before committing. Apply the mutation only on an explicit `allow`. An issuer or validation error defers the write.
+
+SignPuddle checks private collection access against its own Collection Grants for the signed-in account and target collection. A Site-Scoped Grant conveys geographic authority only.
 
 ### Session limits and recent authentication
 

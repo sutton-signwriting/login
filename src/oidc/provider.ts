@@ -37,7 +37,8 @@ function readIssuerFile(path: string): IssuerFile {
     if (!Array.isArray(file.cookieKeys) || !file.cookieKeys.length ||
       !file.cookieKeys.every(key => typeof key === "string" && key.length >= 32)) throw Error("Configure issuer cookie keys.");
     for (const client of file.clients) {
-      if (!client.id || !client.site || typeof client.secret !== "string" || client.secret.length < 32 ||
+      if (!client.id || typeof client.site !== "string" || !client.site || client.site.trim() !== client.site ||
+        client.site === "*" || typeof client.secret !== "string" || client.secret.length < 32 ||
         ![client.redirectUri, client.postLogoutUri].every(uri => new URL(uri).protocol === "https:")) {
         throw Error("Invalid OIDC partner registration.");
       }
@@ -118,12 +119,20 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       return true;
     },
     scopes: ["openid", "profile", "offline_access", rememberScope],
-    claims: { openid: ["sub"], profile: ["locale"] },
-    async findAccount(_ctx, sub) {
+    claims: { openid: ["sub", "site_grants"], profile: ["locale"] },
+    async findAccount(ctx, sub) {
       const profile = await profiles.get(sub, tokenDatabase(pool));
       if (!profile) return undefined;
-      return { accountId: sub, async claims() {
-        return { sub, locale: profile.preferred_locale || locales.defaultLocale };
+      return { accountId: sub, async claims(use) {
+        const claims = { sub, locale: profile.preferred_locale || locales.defaultLocale };
+        if (use !== "userinfo") return claims;
+        // The provider loads this registered client from the validated access token.
+        const site = ctx.oidc.client!.site;
+        const { rows } = await pool.query(`SELECT scope, site, role, country, region FROM site_grants
+          WHERE account_id = $1 AND site IN ('*', $2)`, [sub, site]);
+        return { ...claims, site_grants: rows.map(({ scope, site, role, country, region }) => ({
+          scope, site, role, ...(country && { country }), ...(region && { region }),
+        })) };
       } };
     },
     interactions: { policy, url(ctx, interaction) {

@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import * as oidc from "openid-client";
-import { sessionDeadline, type ApplicationSession } from "../oidc/session-policy.js";
+import { covers, currentSiteGrants, registeredSite, type Geography, type SiteGrant, type SiteRole } from "./grants.js";
+import { hasRecentAuthentication, sessionDeadline, type ApplicationSession } from "../oidc/session-policy.js";
 
 export interface PartnerSession extends ApplicationSession {
   issuer: string;
@@ -11,6 +12,7 @@ export interface PartnerSession extends ApplicationSession {
   accessToken: string;
   accessExpiresAt: number;
   recentAuthTime?: number;
+  grantCache?: { site: string; expiresAt: number; grants: SiteGrant[] };
   firstUnreportedActivity?: number;
 }
 
@@ -65,6 +67,34 @@ export class PartnerSessions {
       throw Error("Partner registration mismatch");
     }
     return config;
+  }
+
+  async readSiteGrants(id: string) {
+    const session = await this.use(id, "user");
+    if (!session) return undefined;
+    const config = this.client(session);
+    const site = registeredSite(config);
+    const now = Math.floor(Date.now() / 1000);
+    const cache = session.grantCache;
+    if (cache?.site === site && now < cache.expiresAt) return cache.grants;
+    const grants = await currentSiteGrants(config, session.accessToken, session.sub);
+    const expiresAt = Math.min(now + 45, session.accessExpiresAt, sessionDeadline(session));
+    const updated = await this.pool.query(`UPDATE partner_sessions
+      SET state = jsonb_set(state, '{grantCache}', $2::jsonb) WHERE id = $1 AND NOT closing`,
+      [id, { site, expiresAt, grants }]);
+    return updated.rowCount ? grants : undefined;
+  }
+
+  // The handler supplies the operation's role and the location of the stored resource.
+  async authorizeSiteWrite(id: string, role: Exclude<SiteRole, "view">, resource: Geography, recentAuthRequired: boolean) {
+    const session = await this.use(id, "user");
+    if (!session) return { decision: "sign-in" } as const;
+    const needsStepUp = () => recentAuthRequired && !hasRecentAuthentication(session.recentAuthTime, Math.floor(Date.now() / 1000));
+    if (needsStepUp()) return { decision: "step-up", session } as const;
+    const grants = await currentSiteGrants(this.client(session), session.accessToken, session.sub);
+    if (Math.floor(Date.now() / 1000) >= sessionDeadline(session)) return { decision: "sign-in" } as const;
+    if (needsStepUp()) return { decision: "step-up", session } as const;
+    return { decision: grants.some(grant => covers(grant, role, resource)) ? "allow" : "deny" } as const;
   }
 
   async close(id: string) {

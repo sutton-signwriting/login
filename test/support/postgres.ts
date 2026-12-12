@@ -40,3 +40,10 @@ export async function testPostgres(t: TestContext) {
   const config = { host: root, port: databasePort, user: "login_test", database: "postgres" };
   return { config, start, stop };
 }
+
+export function importTestPlaces(config: Awaited<ReturnType<typeof testPostgres>>["config"]) {
+  execFileSync(process.execPath, ["dist/src/import-places.js"], {
+    env: { ...process.env, DATABASE_URL: "", PGHOST: config.host, PGUSER: config.user,
+      PGPORT: String(config.port), PGDATABASE: config.database },
+  });
+}

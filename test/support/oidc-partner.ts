@@ -140,13 +140,38 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     return authorize(req, res, configs.get(session.issuer)!, { sessionId: sessionId(req), purpose: "silent" });
   });
 
-  app.post(["/grant-change", "/review-decision", "/admin-delete"], async (req, res) => {
-    if (req.get("origin") !== origin) return res.sendStatus(403);
+  // Partner-owned example resources. Only the resource identifier comes from the browser.
+  const entries = new Map([
+    ["california", { country: "US", region: "US-CA", revisions: 0 }],
+    ["texas", { country: "US", region: "US-TX", revisions: 0 }],
+    ["ontario", { country: "CA", region: "CA-ON", revisions: 0 }],
+  ]);
+  app.get("/entries/:id", (req, res) => {
+    const entry = entries.get(req.params.id);
+    return entry ? res.json(entry) : res.sendStatus(404);
+  });
+  app.get("/grants", async (req, res) => {
+    const grants = await sessions.readSiteGrants(sessionId(req));
+    return grants ? res.set("Cache-Control", "no-store").json(grants) : res.sendStatus(401);
+  });
+  const collectionReaders = new Map<string, Set<string>>();
+  app.get("/collections/:id", async (req, res) => {
     const session = await sessions.use(sessionId(req), "user");
     if (!session) return res.sendStatus(401);
-    if (!hasRecentAuthentication(session.recentAuthTime, Math.floor(Date.now() / 1000))) {
-      return authorize(req, res, configs.get(session.issuer)!, { sessionId: sessionId(req), purpose: "step-up" });
+    return res.sendStatus(collectionReaders.get(req.params.id)?.has(session.account) ? 200 : 403);
+  });
+  app.post<{ id?: string }>(["/grant-change", "/review-decision", "/review-decision/:id", "/admin-delete"], async (req, res) => {
+    if (req.get("origin") !== origin) return res.sendStatus(403);
+    const entry = entries.get(req.params.id ?? "california");
+    if (!entry) return res.sendStatus(404);
+    const id = sessionId(req);
+    const result = await sessions.authorizeSiteWrite(id, "admin", { scope: "region", ...entry }, true);
+    if (result.decision === "sign-in") return res.sendStatus(401);
+    if (result.decision === "step-up") {
+      return authorize(req, res, configs.get(result.session.issuer)!, { sessionId: id, purpose: "step-up" });
     }
+    if (result.decision === "deny") return res.sendStatus(403);
+    entry.revisions++;
     res.sendStatus(204);
   });
 
@@ -159,17 +184,17 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     const session = await sessions.close(id);
     if (!session) return res.sendStatus(401);
     res.clearCookie("__Host-partner", cookie).redirect(303, oidc.buildEndSessionUrl(configs.get(session.issuer)!, {
-      client_id: "partner", post_logout_redirect_uri: origin + "/signed-out",
+      client_id: session.clientId, post_logout_redirect_uri: origin + "/signed-out",
     }).href);
   });
   app.get("/signed-out", (_req, res) => res.send("Signed out of partner"));
 
   app.use(partnerFailure);
 
-  return { origin, database, key, pool,
+  return { origin, database, key, pool, collectionReaders,
     async storedSessions() { return (await pool.query<{ state: PartnerSession }>("SELECT state FROM partner_sessions")).rows.map(row => row.state); },
-    async register(name: string, issuer: { origin: string; clientSecret: string; request: (url: string, options?: RequestInit) => Promise<Response> }) {
-      const config = await oidc.discovery(new URL(issuer.origin), "partner", { client_secret: issuer.clientSecret, [oidc.clockTolerance]: 0 },
+    async register(name: string, issuer: { origin: string; clientSecret: string; request: (url: string, options?: RequestInit) => Promise<Response> }, clientId = "partner", site = "partner.example.test") {
+      const config = await oidc.discovery(new URL(issuer.origin), clientId, { site, client_secret: issuer.clientSecret, [oidc.clockTolerance]: 0 },
         oidc.ClientSecretBasic(issuer.clientSecret), {
           [oidc.customFetch]: (url, init) => issuer.request(url, init as RequestInit), execute: [oidc.enableNonRepudiationChecks],
         });
