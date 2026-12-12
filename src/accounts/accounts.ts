@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool } from "pg";
+import { defaultLimits } from "../oidc/session-policy.js";
 
 const digest = (token: string) => createHash("sha256").update(token).digest();
 const newToken = () => randomBytes(32).toString("hex");
-export const sessionLifetime = 8 * 60 * 60 * 1000;
+export const sessionLifetime = defaultLimits.absolute * 1000;
 const verificationLifetime = 20 * 60 * 1000;
 // Run the same password check for a missing credential. This digest cannot grant access.
 const dummyHash = "$argon2id$v=19$m=65536,t=3,p=4$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -253,13 +254,23 @@ export class Accounts {
     return session.rowCount ? token : undefined;
   }
 
-  async session(token: string) {
-    const result = await this.pool.query<{ account_id: string }>(`
-      UPDATE account_sessions SET last_activity = GREATEST(last_activity, $2::timestamptz)
-      WHERE token_hash = $1 AND expires_at > $2 AND last_activity > $2::timestamptz - interval '2 hours'
-      RETURNING account_id
-    `, [digest(token), this.now()]);
+  async session(token: string, activity: "user" | "background" = "user") {
+    const live = "token_hash = $1 AND expires_at > $2 AND last_activity > $2::timestamptz - $3 * interval '1 second'";
+    const query = activity === "background"
+      ? `SELECT account_id FROM account_sessions WHERE ${live}`
+      : `UPDATE account_sessions SET last_activity = GREATEST(last_activity, $2::timestamptz)
+         WHERE ${live} RETURNING account_id`;
+    const result = await this.pool.query<{ account_id: string }>(query, [digest(token), this.now(), defaultLimits.idle]);
     return result.rows[0]?.account_id;
+  }
+
+  async bindIssuerSession(uid: string, token: string, accountId: string) {
+    const result = await this.pool.query(`
+      INSERT INTO oidc_session_bindings (uid, token_hash)
+      SELECT $1, token_hash FROM account_sessions WHERE token_hash = $2 AND account_id = $3
+      ON CONFLICT (uid) DO UPDATE SET token_hash = EXCLUDED.token_hash
+    `, [uid, digest(token), accountId]);
+    return result.rowCount === 1;
   }
 
   async signOut(token: string) {

@@ -61,7 +61,7 @@ The first sign-in after verification opens the optional profile. Use **Save** or
 
 ## Enable OpenID Connect
 
-Apply `db/oidc.sql` to the same Login database as `db/accounts.sql`. Set `LOGIN_ORIGIN` to the public HTTPS origin and `LOGIN_OIDC_FILE` to the absolute path of a mode-600 JSON file outside the checkout, readable by the service user. Preserve this file and the database across restarts. For example, the following shape registers one confidential partner. Replace all placeholders locally.
+Apply `db/accounts.sql`, then `db/oidc.sql`, to the same Login database. Reapply the idempotent OIDC schema when upgrading. Existing OIDC browser sessions created before session binding require a new sign-in. Set `LOGIN_ORIGIN` to the public HTTPS origin and `LOGIN_OIDC_FILE` to the absolute path of a mode-600 JSON file outside the checkout, readable by the service user. Preserve this file and the database across restarts. For example, the following shape registers one confidential partner. Replace all placeholders locally.
 
 ```json
 {
@@ -94,6 +94,21 @@ Run staging at `https://login-test.signwriting.org` as `svc-login-test` with its
 3. On callback, consume that browser's transaction, check the state and authorization response issuer, then exchange the code at the configured issuer using the original redirect URI, verifier and `client_secret_basic`. Verify the ID token's RS256 signature against the issuer's public JWKS, issuer, client audience, expiry, nonce and applicable OIDC claims before opening an application session. With `openid-client`, explicitly enable `enableNonRepudiationChecks` for signature verification.
 4. Use the exact pair `(iss, sub)` as the partner account key. `sub` is the permanent Global Account UUID. Fetch UserInfo with the server-held access token and match its subject to the validated ID token. The `profile` scope supplies the current preferred UI `locale`, defaulting to English. Store tokens on the server and give the browser an opaque partner session cookie.
 5. To sign out, end the partner's local session and use the discovered end-session endpoint with the registered post-logout URI and client identifier or ID token hint. A confidential client may revoke its access token at the discovered revocation endpoint.
+
+### Session limits and recent authentication
+
+ID and access tokens last 10 minutes. Login ends its issuer session after 8 hours from password authentication or 2 hours from the last user activity, whichever comes first. Token exchanges, UserInfo and silent authorization leave these deadlines unchanged.
+
+Eligible applications can request the optional `remember_session` scope at sign-in. Login asks for fresh consent for each such request. After the user confirms a non-shared device, they can check **Remember me on this device**. The partner reads the granted scope from the authenticated token response. An absent scope selects the default session.
+
+| Application session | Absolute limit from verified ID token `auth_time` | Idle limit from last user activity |
+| --- | --- | --- |
+| Default | 8 hours | 2 hours |
+| Granted `remember_session` | 7 days | 24 hours |
+
+Keep the original sign-in time, session mode and last user activity on the application server. Check the earlier deadline before each use, including background renewal when enabled. Update last activity only for user activity on a live session. Use a browser-session cookie by default. For an opted-in session, cap cookie persistence at the remaining absolute lifetime.
+
+Before grant changes, review decisions and administrative deletes, request `max_age=900` through the authorization endpoint. Bind the transaction to the existing application session. Validate the ID token with the same issuer, subject and request bindings, including `maxAge: 900` with `openid-client`. At mutation time require the verified `auth_time` to be at most 900 seconds old and no later than the current time. Step-up preserves the application's original absolute deadline. Ordinary writes need a live session. The synthetic partner exercises these flows using the shared checks in `src/oidc/session-policy.ts`.
 
 An independent SignPuddle installation chooses its own issuer and registration or a local authentication adapter. It owns its accounts, sessions and collection permissions. Neither integration requires account synchronization with SignWriting Login.
 

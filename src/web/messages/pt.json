@@ -1,4 +1,6 @@
 {
+  "privateDevice": "Este dispositivo é de uso pessoal",
+  "rememberDevice": "Lembrar-me neste dispositivo",
   "signedOut": "Você saiu da conta",
   "staySignedIn": "Continuar conectado",
   "partnerContinue": "Continuar para {site}",

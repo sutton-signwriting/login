@@ -6,6 +6,7 @@ import { browserToken, sessionCookie } from "../web/form-protection.js";
 import type { Profiles } from "../accounts/profiles.js";
 import locales from "../web/locales.json" with { type: "json" };
 import { pageContext, selectLocale, templates, uiLocaleCookie } from "../web/localization.js";
+import { defaultLimits, rememberScope } from "./session-policy.js";
 import { postgresAdapter } from "./adapter.js";
 
 interface Registration {
@@ -57,22 +58,33 @@ export function createIssuer(origin: string, file: string, pool: Pool, accounts:
 function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFile,
   pool: Pool, accounts: Accounts, profiles: Profiles) {
   const policy = interactionPolicy.base();
-  policy.get("login")!.checks.add(new interactionPolicy.Check("account_session", "Sign in again", async ctx => {
+  policy.get("login")!.checks.add(new interactionPolicy.Check("account_session", "Sign in again", "login_required", async ctx => {
     if (!ctx.oidc.session?.accountId) return false; // The native no_session check handles this case.
     const token = browserToken(ctx.req, sessionCookie);
-    return !token || await accounts.session(token) !== ctx.oidc.session.accountId;
+    if (!token || await accounts.session(token, "background") !== ctx.oidc.session.accountId) return true;
+    if (ctx.oidc.result?.login) {
+      return !await accounts.bindIssuerSession(ctx.oidc.session.uid, token, ctx.oidc.session.accountId);
+    }
+    return false;
   }));
   const provider = new Provider(origin, {
+    clockTolerance: 0,
     jwks, adapter: name => postgresAdapter(pool, name),
     clients: clients.map(client => ({
-      client_id: client.id, client_secret: client.secret, site: client.site,
+      client_id: client.id, client_secret: client.secret, require_auth_time: true, site: client.site,
       redirect_uris: [client.redirectUri], post_logout_redirect_uris: [client.postLogoutUri],
     })),
     extraClientMetadata: { properties: ["site"] },
     cookies: { keys: cookieKeys, long: { secure: true, signed: true }, short: { secure: true, signed: true } },
     clientAuthMethods: ["client_secret_basic"],
     responseTypes: ["code"],
-    scopes: ["openid", "profile"],
+    scopes: ["openid", "profile", rememberScope],
+    async loadExistingGrant(ctx) {
+      // A remembered session needs its own affirmative consent on this device.
+      const id = ctx.oidc.result?.consent?.grantId ?? (ctx.oidc.requestParamOIDCScopes.has(rememberScope)
+        ? undefined : ctx.oidc.session?.grantIdFor(String(ctx.oidc.params?.client_id)));
+      return id ? ctx.oidc.provider.Grant.find(id) : undefined;
+    },
     claims: { openid: ["sub"], profile: ["locale"] },
     async findAccount(_ctx, sub) {
       const profile = await profiles.get(sub);
@@ -109,7 +121,9 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       revocation: { enabled: true, allowedPolicy: (_ctx, client, token) => token.clientId === client.clientId },
       pushedAuthorizationRequests: { enabled: false }, resourceIndicators: { enabled: false }, dPoP: { enabled: false },
     },
-    ttl: { AuthorizationCode: 60, Interaction: 600, AccessToken: 600, IdToken: 600, Session: 8 * 60 * 60, Grant: 8 * 60 * 60 },
+    ttl: { AuthorizationCode: 60, Interaction: 600, AccessToken: 600, IdToken: 600, Grant: defaultLimits.absolute,
+      Session: (_ctx, session) => session.loginTs === undefined ? defaultLimits.absolute
+        : Math.max(1, session.loginTs + defaultLimits.absolute - Math.floor(Date.now() / 1000)) },
   });
   // startLogin binds exclusively to the trusted IPv4 loopback proxy.
   provider.proxy = true;

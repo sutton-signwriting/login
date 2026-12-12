@@ -9,4 +9,10 @@ CREATE TABLE IF NOT EXISTS oidc_objects (
 CREATE INDEX IF NOT EXISTS oidc_expiry ON oidc_objects (expires_at);
 CREATE INDEX IF NOT EXISTS oidc_session_uid ON oidc_objects ((payload->>'uid')) WHERE model = 'Session';
 CREATE INDEX IF NOT EXISTS oidc_grant_members ON oidc_objects ((payload->>'grantId')) WHERE payload ? 'grantId';
+-- oidc-provider rotates the session cookie, but retains its uid through authorization.
+CREATE TABLE IF NOT EXISTS oidc_session_bindings (
+  uid text PRIMARY KEY,
+  token_hash bytea NOT NULL REFERENCES account_sessions(token_hash) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS oidc_binding_token ON oidc_session_bindings (token_hash);
 COMMIT;

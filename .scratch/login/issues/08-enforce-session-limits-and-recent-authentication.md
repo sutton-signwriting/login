@@ -4,7 +4,7 @@
 
 **Blocked by:** [07: Sign a partner into an isolated OIDC issuer](07-sign-a-partner-into-an-isolated-oidc-issuer.md)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Recommended model tier:** astra — security-sensitive
 
@@ -12,13 +12,20 @@
 
 ## Acceptance criteria
 
-- [ ] Issue ID and access tokens valid for 10 minutes. Enforce 8-hour absolute and 2-hour idle limits for issuer sessions and default application sessions. Expire the session at the earlier deadline.
-- [ ] Offer an unchecked remember-me option only after the user confirms they are on a non-shared device. For opted-in application sessions enforce 7 days absolute and 24 hours idle. Keep the issuer's 8-hour absolute cap. Apply the corresponding application-session deadlines to renewal chains when enabled.
-- [ ] Measure absolute age from sign-in and idle time from last user activity. Background refresh leaves both deadlines unchanged.
-- [ ] Use native provider `max_age=900` and verify `auth_time` before grant changes, review decisions and administrative deletes. Ordinary writing does not require step-up.
+- [x] Issue ID and access tokens valid for 10 minutes. Enforce 8-hour absolute and 2-hour idle limits for issuer sessions and default application sessions. Expire the session at the earlier deadline.
+- [x] Offer an unchecked remember-me option only after the user confirms they are on a non-shared device. For opted-in application sessions enforce 7 days absolute and 24 hours idle. Keep the issuer's 8-hour absolute cap. Apply the corresponding application-session deadlines to renewal chains when enabled.
+- [x] Measure absolute age from sign-in and idle time from last user activity. Background refresh leaves both deadlines unchanged.
+- [x] Use native provider `max_age=900` and verify `auth_time` before grant changes, review decisions and administrative deletes. Ordinary writing does not require step-up.
 
 ## Test requirements
 
 Use synthetic fixtures only. Never read, copy, or derive fixtures from real `security.db` data.
 
 - Use a controllable clock and synthetic client to exercise token expiry, both session deadlines for default and remembered sessions, the issuer cap, a shared device, and background activity. Verify that an aged authentication blocks a sensitive action until reauthentication and that ordinary writing can continue within a valid session.
+
+## Verification
+
+- A JavaScript-disabled browser exercised shared-device consent and an explicit remembered-session opt-in with a synthetic confidential partner.
+- A controlled clock exercised token expiry, absolute and idle cutoffs, background requests, and the issuer cap during remembered application use. A session-bound access token expired with its idle issuer session.
+- The partner continued ordinary writing after 15 minutes. Grant changes, review decisions and administrative deletes required a bound `max_age=900` flow. A delayed callback with stale `auth_time` failed.
+- Typechecking and all 37 tests passed with isolated PostgreSQL databases. Ticket 09 implements refresh-token issuance and rotation using these session deadlines.

@@ -1,10 +1,11 @@
 import { Router, type Request, type Response } from "express";
 import Provider, { errors } from "oidc-provider";
+import { rememberScope } from "../oidc/session-policy.js";
 import { uiLocaleCookie } from "./localization.js";
 import metadata from "./locales.json" with { type: "json" };
 import type { Profiles } from "../accounts/profiles.js";
 import type { Accounts } from "../accounts/accounts.js";
-import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
+import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 import type english from "./messages/en.json";
 
 export function partnerInteraction(provider: Provider, accounts: Accounts, profiles: Profiles, locale: string,
@@ -42,9 +43,12 @@ export function partnerInteraction(provider: Provider, accounts: Accounts, profi
     const client = await provider.Client.find(clientId);
     if (!client || !["login", "consent"].includes(prompt.name)) return res.sendStatus(400);
     const consent = prompt.name === "consent";
+    const missing = prompt.details.missingOIDCScope;
+    const offerRemember = consent && Array.isArray(missing) && missing.includes(rememberScope);
     const title = consent ? messages.partnerContinue.replace("{site}", String(client.site)) : messages.login;
     function page(status = 200, error?: string) {
-      res.status(status).send(render({ title, consent, partner: client!.site, formAction: req.baseUrl,
+      res.status(status).send(render({ title, consent, offerRemember, partner: client!.site, formAction: req.baseUrl,
+        privateDevice: prompt.details.privateDeviceConfirmed === true,
         sharesLocale: String(params.scope).split(" ").includes("profile"), pagePath: "/login",
         csrf: formToken(req, res), error }));
     }
@@ -52,19 +56,29 @@ export function partnerInteraction(provider: Provider, accounts: Accounts, profi
     if (req.method !== "POST") return res.sendStatus(405);
     if (!hasValidFormToken(req)) return page(403, messages.invalidRequest);
     if (consent) {
-      if (!session || req.body.approve !== "yes") return res.sendStatus(400);
+      const token = browserToken(req, sessionCookie);
+      if (!session || !token || await accounts.session(token) !== session.accountId) return res.sendStatus(403);
+      if (offerRemember && req.body.confirmDevice === "yes") {
+        prompt.details.privateDeviceConfirmed = true;
+        await interaction.persist();
+        return page();
+      }
+      if (req.body.approve !== "yes") return res.sendStatus(400);
       const grant = grantId ? await provider.Grant.find(grantId) :
         new provider.Grant({ accountId: session.accountId, clientId });
       if (!grant) return res.sendStatus(400);
-      const missing = prompt.details.missingOIDCScope;
       if (Array.isArray(missing)) grant.addOIDCScope(missing.join(" "));
+      if (offerRemember && !(prompt.details.privateDeviceConfirmed === true && req.body.remember === "yes")) {
+        grant.rejectOIDCScope(rememberScope);
+      }
       return provider.interactionFinished(req, res, { consent: { grantId: await grant.save() } });
     }
     if (!await accounts.allowAttempt("login", req.ip ?? "", req.body.email, undefined)) return page(429, messages.tooManyAttempts);
     const token = await signIn(req, res);
     const accountId = token && await accounts.session(token);
     if (!accountId) return page(401, messages.signInFailed);
-    const resume = await provider.interactionResult(req, res, { login: { accountId } }, { mergeWithLastSubmission: false });
+    const login = { accountId, ts: Math.floor(Date.now() / 1000) };
+    const resume = await provider.interactionResult(req, res, { login }, { mergeWithLastSubmission: false });
     if (!(await profiles.get(accountId))?.profile_completed) {
       return res.redirect(303, `/${locale}/profile?resume=${interaction.uid}`);
     }

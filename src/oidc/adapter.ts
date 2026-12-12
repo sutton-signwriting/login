@@ -1,11 +1,19 @@
 import { errors, type Adapter, type AdapterPayload } from "oidc-provider";
 import type { Pool } from "pg";
+import { defaultLimits } from "./session-policy.js";
 
 export function postgresAdapter(pool: Pool, model: string): Adapter {
   const live = "(expires_at IS NULL OR expires_at > now())";
   async function find(field: "id" | "payload->>'uid'" | "payload->>'userCode'", value: string) {
+    // Token exchange and UserInfo also load sessions, without an interactive browser request.
+    const binding = model === "Session" ? `AND (NOT (payload ? 'accountId') OR EXISTS (
+      SELECT 1 FROM oidc_session_bindings b JOIN account_sessions a USING (token_hash)
+      WHERE b.uid = payload->>'uid' AND a.account_id::text = payload->>'accountId'
+        AND a.expires_at > $3 AND a.last_activity > $3::timestamptz - $4 * interval '1 second'
+    ))` : "";
+    const parameters = model === "Session" ? [model, value, new Date(), defaultLimits.idle] : [model, value];
     const { rows } = await pool.query<{ payload: AdapterPayload }>(
-      `SELECT payload FROM oidc_objects WHERE model = $1 AND ${field} = $2 AND ${live}`, [model, value]);
+      `SELECT payload FROM oidc_objects WHERE model = $1 AND ${field} = $2 AND ${live} ${binding}`, parameters);
     return rows[0]?.payload;
   }
   return {

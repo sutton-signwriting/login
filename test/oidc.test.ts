@@ -22,7 +22,7 @@ const email = "contributor@example.test";
 const password = "synthetic password";
 const secret = () => randomBytes(32).toString("base64url");
 
-async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1") {
+async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1", clock?: number) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config } = await testPostgres(t);
@@ -57,23 +57,34 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
 
   async function start() {
     const child = fork(new URL("./support/issuer-process.js", import.meta.url), [], {
-      env: { ...process.env, LOGIN_ORIGIN: origin, LOGIN_OIDC_FILE: file,
+      env: { ...process.env, ...(clock === undefined ? {} : { TEST_CLOCK: String(clock) }), LOGIN_ORIGIN: origin, LOGIN_OIDC_FILE: file,
         PGHOST: config.host, PGPORT: String(config.port), PGDATABASE: config.database, PGUSER: config.user },
     });
     const exited = once(child, "exit");
     const [port] = await Promise.race([once(child, "message"), exited.then(() => { throw Error("Issuer failed to start"); })]);
     upstream = "http://127.0.0.1:" + port;
-    return { async stop() { child.kill(); await exited; } };
+    return {
+      async setTime(now: number) {
+        const acknowledged = once(child, "message");
+        child.send(now);
+        await acknowledged;
+      },
+      async stop() { child.kill(); await exited; },
+    };
   }
 
   server = await start();
-  return { origin, jwk, clientSecret, request, async restart() { await server.stop(); server = await start(); } };
+  return { origin, jwk, clientSecret, request, setTime: (now: number) => server.setTime(now), async restart() { await server.stop(); server = await start(); } };
 }
 
-async function signInAndConsent(page: Page) {
+async function enterCredentials(page: Page) {
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+async function signInAndConsent(page: Page) {
+  await enterCredentials(page);
   await page.getByRole("button", { name: "Skip for now" }).click();
   await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
 }
@@ -191,6 +202,8 @@ test("the partner rejects invalid request bindings and ID tokens before opening 
       if (!invalid || url !== config.serverMetadata().token_endpoint || !response.ok) return response;
       const result = await response.json();
       const claims = decodeJwt(result.id_token);
+      assert.equal(result.expires_in, 600);
+      assert.equal(claims.exp! - claims.iat!, 600);
       const mismatches: Record<string, JWTPayload> = {
         issuer: { iss: "https://another.example.test" }, audience: { aud: "another-partner" },
         expiry: { exp: Math.floor(Date.now() / 1000) - 600 }, nonce: { nonce: "different-transaction" },
@@ -230,4 +243,127 @@ test("the partner rejects invalid request bindings and ID tokens before opening 
   await page.goto(partner.origin + "/start/login");
   assert.equal(page.url(), partner.origin + "/account");
   assert.equal(partner.sessions.size, 1);
+});
+
+async function timedPartner(t: TestContext) {
+  const start = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner.origin, "127.0.0.1", start);
+  const config = await partner.register("login", issuer);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  async function advance(seconds: number) {
+    const now = start + seconds * 1000;
+    t.mock.timers.setTime(now);
+    await issuer.setTime(now);
+  }
+  return { partner, issuer, page, config, advance };
+}
+
+test("issuer tokens last ten minutes and silent authorization leaves the issuer idle deadline unchanged", async t => {
+  const { partner, issuer, page, config, advance } = await timedPartner(t);
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  const [session] = partner.sessions.values();
+  const userInfo = () => issuer.request(config.serverMetadata().userinfo_endpoint!, {
+    headers: { Authorization: "Bearer " + session.accessToken },
+  });
+  await advance(599);
+  assert.equal((await userInfo()).status, 200);
+  await advance(600);
+  assert.equal((await userInfo()).status, 401);
+  async function silentAuthorization() {
+    const response = await page.request.get(partner.origin + "/start/login", { maxRedirects: 0 });
+    const url = new URL(response.headers().location);
+    url.searchParams.set("prompt", "none");
+    const result = await page.request.get(url.href, { maxRedirects: 0 });
+    return new URL(result.headers().location);
+  }
+  await advance(7199);
+  const callback = await silentAuthorization();
+  assert.ok(callback.searchParams.has("code"));
+  await page.goto(callback.href);
+  assert.equal(page.url(), partner.origin + "/account");
+  const latest = [...partner.sessions.values()].at(-1)!;
+  const boundToken = { headers: { Authorization: "Bearer " + latest.accessToken } };
+  await advance(7200);
+  assert.equal((await issuer.request(config.serverMetadata().userinfo_endpoint!, boundToken)).status, 401);
+  assert.ok(["login_required", "interaction_required"].includes((await silentAuthorization()).searchParams.get("error")!));
+});
+
+for (const remembered of [false, true]) {
+  for (const deadline of ["idle", "absolute"]) {
+    test(`${remembered ? "remembered" : "shared-device"} application session expires at its ${deadline} deadline`, async t => {
+      const { partner, issuer, page, advance } = await timedPartner(t);
+      await page.goto(partner.origin + "/start/login?device=choose");
+      await enterCredentials(page);
+      await page.getByRole("button", { name: "Skip for now" }).click();
+      const remember = page.getByLabel("Remember me on this device");
+      assert.equal(await remember.count(), 0);
+      if (remembered) {
+        await page.getByRole("button", { name: "This device is not shared" }).click();
+        assert.equal(await remember.isChecked(), false);
+        await remember.check();
+      }
+      await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+      assert.equal(page.url(), partner.origin + "/account");
+      const [cookie] = (await page.context().cookies(partner.origin)).filter(c => c.name === "__Host-partner");
+      assert.equal(cookie.expires > 0, remembered);
+      const write = (path: string) => page.request.post(partner.origin + path, { headers: { origin: partner.origin } });
+      const hour = 3600;
+      const absolute = (remembered ? 168 : 8) * hour;
+      const idle = (remembered ? 24 : 2) * hour;
+      if (deadline === "absolute") {
+        for (let age = hour; age < absolute; age += hour) {
+          await advance(age);
+          assert.equal((await write("/write")).status(), 204);
+          if (age < 8 * hour) await page.goto(issuer.origin + "/en/account");
+          if (age === 8 * hour) {
+            await page.goto(issuer.origin + "/en/account");
+            assert.equal(new URL(page.url()).pathname, "/en/login");
+          }
+        }
+        await advance(absolute);
+      } else {
+        await advance(idle - 1);
+        assert.equal((await write("/background")).status(), 204);
+        await advance(idle);
+      }
+      assert.equal((await write("/write")).status(), 401);
+    });
+  }
+}
+
+test("sensitive partner writes require native recent authentication while ordinary writing continues", async t => {
+  const { partner, page, advance } = await timedPartner(t);
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  const post = (path: string) => page.request.post(partner.origin + path, {
+    headers: { origin: partner.origin }, maxRedirects: 0,
+  });
+  await advance(890);
+  const started = await post("/grant-change");
+  const authorized = await page.request.get(started.headers().location, { maxRedirects: 0 });
+  const callback = new URL(authorized.headers().location);
+  assert.ok(callback.searchParams.has("code"));
+  // The code is still valid when the original password authentication becomes stale.
+  await advance(901);
+  assert.equal((await page.goto(callback.href))?.status(), 400);
+  assert.equal((await post("/write")).status(), 204);
+  for (const action of ["/grant-change", "/review-decision", "/admin-delete"]) {
+    const response = await post(action);
+    assert.equal(response.status(), 303);
+    assert.equal(new URL(response.headers().location).searchParams.get("max_age"), "900");
+  }
+  const challenge = await post("/grant-change");
+  await page.goto(challenge.headers().location);
+  await enterCredentials(page);
+  assert.equal(page.url(), partner.origin + "/account");
+  await advance(1801);
+  assert.equal((await post("/review-decision")).status(), 204);
+  await advance(1802);
+  assert.equal((await post("/admin-delete")).status(), 303);
+  assert.equal((await post("/write")).status(), 204);
 });

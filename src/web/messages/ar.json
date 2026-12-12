@@ -1,4 +1,6 @@
 {
+  "privateDevice": "هذا الجهاز غير مشترك",
+  "rememberDevice": "تذكرني على هذا الجهاز",
   "signedOut": "تم تسجيل الخروج",
   "staySignedIn": "البقاء مسجّل الدخول",
   "partnerContinue": "المتابعة إلى {site}",

@@ -1,4 +1,6 @@
 {
+  "privateDevice": "This device is not shared",
+  "rememberDevice": "Remember me on this device",
   "signedOut": "You have signed out",
   "staySignedIn": "Stay signed in",
   "siteName": "SignWriting Login",
