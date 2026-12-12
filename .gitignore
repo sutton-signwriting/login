@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+.env.*
+work/
+.DS_Store
+*.swp
