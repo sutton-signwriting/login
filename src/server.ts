@@ -1,9 +1,17 @@
 import express from "express";
+import { Accounts } from "./accounts/accounts.js";
+import { sendTransactionalMail, type SendMail } from "./accounts/mail.js";
 import { Places } from "./places/reference.js";
 import { createPages } from "./web/pages.js";
 import { Pool, type PoolConfig } from "pg";
 
-export function startLogin(port: number, database: PoolConfig = {}) {
+type AccountOptions = { origin?: string; sendMail?: SendMail; now?: () => Date };
+
+export function startLogin(port: number, database: PoolConfig = {}, options: AccountOptions = {}) {
+  const origin = options.origin ?? process.env.LOGIN_ORIGIN;
+  if (origin && (new URL(origin).origin !== origin || new URL(origin).protocol !== "https:")) {
+    throw new Error("LOGIN_ORIGIN must be an HTTPS origin.");
+  }
   const pool = new Pool({
     ...database,
     connectionTimeoutMillis: 2_000,
@@ -28,7 +36,8 @@ export function startLogin(port: number, database: PoolConfig = {}) {
     response.json({ status: "ok" });
   });
 
-  app.use(createPages(new Places(pool)));
+  app.use(createPages(new Places(pool), new Accounts(pool, options.now ?? (() => new Date())),
+    origin, options.sendMail ?? sendTransactionalMail));
 
   const server = app.listen(port, "127.0.0.1");
   server.once("close", () => {

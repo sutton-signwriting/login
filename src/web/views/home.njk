@@ -2,6 +2,8 @@
 {% set title = messages.welcome %}
 {% block content %}
   <h1>{{ messages.welcome }}</h1>
+  <p><a href="{{ base }}/signup">{{ messages.signup }}</a></p>
+  <p><a href="{{ base }}/login">{{ messages.login }}</a></p>
   <p><a href="{{ base }}/form">{{ messages.tryForm }}</a></p>
   <p><a href="{{ base }}/location">{{ messages.location }}</a></p>
 {% endblock %}

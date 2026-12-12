@@ -1,6 +1,8 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { parseCookie } from "cookie";
-import type { Request, Response } from "express";
+import { urlencoded, type Request, type Response } from "express";
+
+export const parseForm = urlencoded({ extended: false, limit: "4kb" });
 
 const tokenPattern = /^[a-f0-9]{64}$/;
 

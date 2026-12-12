@@ -1,0 +1,34 @@
+{% extends "layout.njk" %}
+{% set titles = { "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify, "/account": messages.account, "/logout": messages.logout } %}
+{% set title = titles[pagePath] %}
+{% if token %}{% set localeQuery = "?token=" + token %}{% endif %}
+{% block content %}
+  <h1>{{ title }}</h1>
+  {% if problem %}
+    <p role="alert">{{ problem }}</p>
+  {% elif notice %}
+    <p role="status">{{ notice }}</p>
+    <p><a href="{{ base }}/login">{{ messages.login }}</a></p>
+    <p><a href="{{ base }}/signup">{{ messages.signup }}</a></p>
+  {% elif pagePath == "/account" %}
+    <form method="post" action="{{ base }}/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button>{{ messages.logout }}</button>
+    </form>
+  {% else %}
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="{{ base }}{{ pagePath }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if pagePath == "/verify" %}
+        <input type="hidden" name="token" value="{{ token }}">
+      {% else %}
+        <p><label>{{ messages.email }} <input type="email" name="email" value="{{ email }}" autocomplete="username" required></label></p>
+      {% endif %}
+      <p><label>{{ messages.password }} <input type="password" name="password" autocomplete="{% if pagePath == '/signup' %}new-password{% else %}current-password{% endif %}" required></label></p>
+      {% if pagePath == "/signup" %}
+        <p><label>{{ messages.confirmation }} <input type="password" name="confirmation" autocomplete="new-password" required></label></p>
+      {% endif %}
+      <button>{{ title }}</button>
+    </form>
+  {% endif %}
+{% endblock %}

@@ -12,7 +12,7 @@
       <summary>{{ messages.language }} · {{ locale.native }}</summary>
       <ul>
         {% for option in locales %}
-        <li><a href="/{{ option.bcp47 }}{{ pagePath }}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
+        <li><a href="/{{ option.bcp47 }}{{ pagePath }}{{ localeQuery }}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
         {% endfor %}
       </ul>
     </details>

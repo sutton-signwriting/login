@@ -37,6 +37,14 @@ Point nginx at `127.0.0.1:3000` or set `PORT` to the configured upstream port. T
 
 `GET /healthz` returns HTTP 200 with `{"status":"ok"}` after a successful PostgreSQL ping, or HTTP 503 with `{"status":"unavailable"}` if the ping fails. Each request checks PostgreSQL again.
 
+## Enable registration and sign-in
+
+Apply the account schema to the Login database before serving account traffic. With the service's PostgreSQL connection variables set, run `psql -v ON_ERROR_STOP=1 -f db/accounts.sql` (pass `--dbname="$DATABASE_URL"` when using a connection URL).
+
+Set `LOGIN_ORIGIN` to this instance's public HTTPS origin, `LOGIN_MAIL_FROM` to its verified sender address, and `RESEND_API_KEY` to its mail credential in the mode-600 service environment file. Verification links use that origin and expire after 20 minutes. Configure the reverse proxy to omit query strings from access logs on verification pages.
+
+Open `/en/signup` to register or `/en/login` to sign in. Signup, verification, and sign-in each allow five attempts per canonical email and twenty per IP in a ten-minute window.
+
 ## Import geographic references
 
 After building, run `npm run import:places` with the Login database connection variables set. Use a database role that can create and update the reference tables in the Login database. The command verifies both SHA-256 digests against the bundled manifest before connecting to the database, then replaces the reference data in one transaction. You can rerun it with the same source files.

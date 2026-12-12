@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { Router, urlencoded, type ErrorRequestHandler, type Request, type Response } from "express";
+import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import nunjucks from "nunjucks";
 import metadata from "./locales.json" with { type: "json" };
 import arabic from "./messages/ar.json" with { type: "json" };
@@ -8,7 +8,10 @@ import portuguese from "./messages/pt.json" with { type: "json" };
 import brazilianPortuguese from "./messages/pt-BR.json" with { type: "json" };
 
 import { Places } from "../places/reference.js";
-import { formToken, hasValidFormToken } from "./form-protection.js";
+import type { Accounts } from "../accounts/accounts.js";
+import type { SendMail } from "../accounts/mail.js";
+import { accountPages } from "./account-pages.js";
+import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 
 const catalogs: Record<string, Partial<typeof english>> = {
   en: english,
@@ -23,7 +26,6 @@ const templates = new nunjucks.Environment(
 );
 
 const displayNameLimit = 80;
-const parseForm = urlencoded({ extended: false, limit: "4kb" });
 
 function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   return (error, _request, response, next) => {
@@ -36,7 +38,7 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   };
 }
 
-export function createPages(places: Places) {
+export function createPages(places: Places, accounts: Accounts, origin: string | undefined, sendMail: SendMail) {
   const pages = Router();
 
   const pickerScript = fileURLToPath(new URL("./location-picker.js", import.meta.url));
@@ -51,6 +53,9 @@ export function createPages(places: Places) {
     pages.get(`${base}/`, (_request, response) => {
       response.send(templates.render("home.njk", { ...context, pagePath: "/" }));
     });
+
+    pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
+      templates.render("account.njk", { ...context, ...fields }), accounts, origin, sendMail));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };
