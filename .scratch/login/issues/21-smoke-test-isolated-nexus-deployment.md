@@ -1,0 +1,25 @@
+# 21: Smoke-test isolated Nexus deployment
+
+**What to build:** Let a Nexus operator verify that staging supports partner sign-in and failure detection without relying on production identities or credentials.
+
+**Blocked by:** [07: Sign a partner into an isolated OIDC issuer](07-sign-a-partner-into-an-isolated-oidc-issuer.md)
+
+**Status:** ready-for-agent
+
+**Recommended model tier:** default sol
+
+**User stories:** [Spec story 26](../../../docs/spec.md#user-stories)
+
+## Acceptance criteria
+
+- [ ] Run `svc-login` and `svc-login-test` under separate non-login service users behind nginx on loopback or a Unix socket. Set `ProtectSystem=strict`, `PrivateTmp=true`, `NoNewPrivileges=true` and a memory cap. Restrict proxy trust to `127.0.0.1`.
+- [ ] Give `login-test.signwriting.org` its own issuer, `login_test` database, cookies, signing keys and OAuth secrets. Gate staging with Cloudflare Access or Basic Auth, mark it noindex, and use synthetic accounts.
+- [ ] Keep environment files, cookie secrets and signing material outside git with mode 600. Provide signing-key rotation that retains verification for tokens still valid under the outgoing key.
+- [ ] Make the smoke check observable through staging discovery, synthetic partner sign-in, service restart, key rotation, and healthy and unavailable responses from `/healthz`.
+
+## Test requirements
+
+Use synthetic fixtures only. Never read, copy, or derive fixtures from real `security.db` data.
+
+- Smoke-test using staging and a synthetic partner only. Verify service user, hardening, binding, access gate, noindex, distinct issuer and secret configuration, and synthetic sign-in before and after restart.
+- Verify newly issued tokens use the rotated key and a still-valid token signed with the outgoing key continues to verify. Exercise healthy, unavailable and restored PostgreSQL against staging health.

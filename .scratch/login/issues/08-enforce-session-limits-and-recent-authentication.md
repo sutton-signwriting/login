@@ -1,0 +1,24 @@
+# 08: Enforce session limits and recent authentication
+
+**What to build:** Let eligible users opt into a remembered application session and require recent authentication for sensitive administration.
+
+**Blocked by:** [07: Sign a partner into an isolated OIDC issuer](07-sign-a-partner-into-an-isolated-oidc-issuer.md)
+
+**Status:** ready-for-agent
+
+**Recommended model tier:** astra — security-sensitive
+
+**User stories:** [Spec stories 14, 15, 16](../../../docs/spec.md#user-stories)
+
+## Acceptance criteria
+
+- [ ] Issue ID and access tokens valid for 10 minutes. Enforce 8-hour absolute and 2-hour idle limits for issuer sessions and default application sessions. Expire the session at the earlier deadline.
+- [ ] Offer an unchecked remember-me option only after the user confirms they are on a non-shared device. For opted-in application sessions enforce 7 days absolute and 24 hours idle. Keep the issuer's 8-hour absolute cap. Apply the corresponding application-session deadlines to renewal chains when enabled.
+- [ ] Measure absolute age from sign-in and idle time from last user activity. Background refresh leaves both deadlines unchanged.
+- [ ] Use native provider `max_age=900` and verify `auth_time` before grant changes, review decisions and administrative deletes. Ordinary writing does not require step-up.
+
+## Test requirements
+
+Use synthetic fixtures only. Never read, copy, or derive fixtures from real `security.db` data.
+
+- Use a controllable clock and synthetic client to exercise token expiry, both session deadlines for default and remembered sessions, the issuer cap, a shared device, and background activity. Verify that an aged authentication blocks a sensitive action until reauthentication and that ordinary writing can continue within a valid session.
