@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: rate-limited legacy `sp20` MD5 proof, atomic hash clearing, anti-enumeration)
+
 **Implementation:** `76c24c3`, `813fde1`
 
 **Recommended model tier:** astra — security-sensitive
