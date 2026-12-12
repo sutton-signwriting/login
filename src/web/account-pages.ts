@@ -1,3 +1,4 @@
+import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import type Provider from "oidc-provider";
 import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
@@ -19,7 +20,7 @@ function validToken(token: unknown) {
 }
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
-  accounts: Accounts, profiles: Profiles, placeOptions: ReturnType<typeof localizedPlaceOptions>,
+  accounts: Accounts, profiles: Profiles, legacyClaims: LegacyClaims, placeOptions: ReturnType<typeof localizedPlaceOptions>,
   origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices,
   administration?: { issuer: Provider; grants: DelegatedGrants }) {
   const base = "/" + locale;
@@ -32,6 +33,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   };
   const titles: Record<string, string> = {
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
+    "/connect-signpuddle": messages.connectSignPuddle,
     "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile, ...recoveryTitles,
   };
   const routes = Object.keys(titles);
@@ -154,6 +156,27 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (id && profile) return { id, profile };
     response.redirect(303, base + "/login");
   }
+
+  router.get("/connect-signpuddle", async (request, response) => {
+    const current = await currentProfile(request, response);
+    if (current) page(request, response, {
+      identities: await legacyClaims.usernames(current.id), submitted: request.query.submitted === "1",
+    });
+  });
+  router.post("/connect-signpuddle", async (request, response) => {
+    const current = await currentProfile(request, response);
+    if (!current) return;
+    const { legacyUsername, password } = request.body;
+    const username = typeof legacyUsername === "string" ? legacyUsername : "";
+    if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, username)) {
+      return page(request, response.status(429), { problem: messages.tooManyAttempts });
+    }
+    if (username && !username.includes("\0") &&
+        typeof password === "string" && password) {
+      await legacyClaims.prove(current.id, username, password);
+    }
+    response.redirect(303, base + "/connect-signpuddle?submitted=1");
+  });
 
   router.get("/change-email", async (request, response) => {
     if (await currentProfile(request, response)) page(request, response);

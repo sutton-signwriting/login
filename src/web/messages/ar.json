@@ -1,4 +1,9 @@
 {
+  "connectSignPuddle": "ربط حسابك الحالي في SignPuddle",
+  "legacyUsername": "اسم المستخدم في SignPuddle 2.0",
+  "legacyPassword": "كلمة المرور في SignPuddle 2.0",
+  "legacyClaimResult": "تظهر أدناه أسماء المستخدمين التي ربطتها. إذا لم يظهر اسمك، فتحقق من اسم المستخدم وكلمة المرور في SignPuddle وحاول مرة أخرى.",
+  "connectedUsernames": "أسماء مستخدمي SignPuddle المرتبطة",
   "verifyRecoveryMailbox": "تأكيد البريد الإلكتروني للاسترداد",
   "recoveryMailboxIntro": "أكّد عنوان البريد الإلكتروني هذا لطلب استرداد حسابك في SignWriting. سيراجع المشغّل الطلب قبل إعادة الوصول إلى الحساب.",
   "recoveryMailboxResult": "إذا كان الرابط صالحًا، فقد سُجّل تأكيد بريدك الإلكتروني ليراجعه المشغّل.",

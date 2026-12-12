@@ -1,4 +1,9 @@
 {
+  "connectSignPuddle": "Conectar sua conta existente do SignPuddle",
+  "legacyUsername": "Nome de usuário do SignPuddle 2.0",
+  "legacyPassword": "Senha do SignPuddle 2.0",
+  "legacyClaimResult": "Os nomes de usuário conectados aparecem abaixo. Se o seu não aparecer, confira o nome de usuário e a senha do SignPuddle e tente novamente.",
+  "connectedUsernames": "Nomes de usuário do SignPuddle conectados",
   "verifyRecoveryMailbox": "Verificar e-mail de recuperação",
   "recoveryMailboxIntro": "Confirme este endereço de e-mail para o seu pedido de recuperação da conta SignWriting. Um operador analisará o pedido antes de restaurar o acesso.",
   "recoveryMailboxResult": "Se o link era válido, a confirmação do seu e-mail foi registrada para análise pelo operador.",

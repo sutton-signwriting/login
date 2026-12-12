@@ -24,11 +24,25 @@
     {% include "profile-summary.njk" %}
     <p>{{ messages.accountUuid }} <bdi>{{ accountId }}</bdi></p>
     {% if manageGrants %}<p><a href="{{ base }}/admin/grants">{{ messages.manageGrants }}</a></p>{% endif %}
+    <p><a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a></p>
     <p><a href="{{ base }}/change-email">{{ messages.changeEmail }}</a></p>
     <form method="post" action="{{ base }}/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button>{{ messages.logout }}</button>
     </form>
+  {% elif pagePath == "/connect-signpuddle" %}
+    {% if submitted %}<p role="status">{{ messages.legacyClaimResult }}</p>{% endif %}
+    <form method="post" action="{{ base }}{{ pagePath }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <p><label>{{ messages.legacyUsername }} <input name="legacyUsername" autocomplete="off" required></label></p>
+      <p><label>{{ messages.legacyPassword }} <input type="password" name="password" autocomplete="off" required></label></p>
+      <button>{{ messages.connectSignPuddle }}</button>
+    </form>
+    {% if identities.length %}
+      <h2>{{ messages.connectedUsernames }}</h2>
+      <ul>{% for username in identities %}<li><bdi>{{ username }}</bdi></li>{% endfor %}</ul>
+    {% endif %}
+    <p><a href="{{ base }}/account">{{ messages.account }}</a></p>
   {% elif consent %}
     <p>{% if sharesLocale %}{{ messages.partnerShareLocale }}{% else %}{{ messages.partnerShareId }}{% endif %}</p>
     {% if renewsSession %}<p>{{ messages.partnerRenewal }}</p>{% endif %}

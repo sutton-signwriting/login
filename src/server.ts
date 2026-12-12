@@ -2,6 +2,7 @@ import { EmailChangeNotices } from "./accounts/email-change-notices.js";
 import { createIssuer } from "./oidc/provider.js";
 import { DelegatedGrants } from "./delegated-grants.js";
 import express from "express";
+import { LegacyClaims } from "./accounts/legacy-claims.js";
 import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
 import { sendTransactionalMail, type SendMail } from "./accounts/mail.js";
@@ -79,7 +80,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   }
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
-  app.use(createPages(new Places(pool), accounts, profiles, origin, sendMail, notices,
+  app.use(createPages(new Places(pool), accounts, profiles, new LegacyClaims(pool), origin, sendMail, notices,
     issuer && { issuer, grants: new DelegatedGrants(pool, now) }));
 
   if (issuer) app.use(issuer.callback());

@@ -108,4 +108,32 @@ CREATE TABLE IF NOT EXISTS account_recovery_audit (
   recorded_at timestamptz NOT NULL
 );
 
+-- Imported SignPuddle proof is isolated from Global Account credentials.
+CREATE TABLE IF NOT EXISTS legacy_claim_accounts (
+  source text NOT NULL,
+  legacy_username text COLLATE "C" NOT NULL,
+  password_md5 text CHECK (password_md5 COLLATE "C" ~ '^[0-9a-f]{32}$'),
+  recovery_email text,
+  PRIMARY KEY (source, legacy_username)
+);
+
+CREATE TABLE IF NOT EXISTS legacy_identities (
+  source text NOT NULL,
+  legacy_username text COLLATE "C" NOT NULL,
+  account_id uuid NOT NULL REFERENCES global_accounts,
+  PRIMARY KEY (source, legacy_username),
+  FOREIGN KEY (source, legacy_username) REFERENCES legacy_claim_accounts
+);
+CREATE INDEX IF NOT EXISTS legacy_identity_owner ON legacy_identities (account_id);
+
+-- Outstanding requests for evidence-based review, one per claimant and named Legacy Account.
+CREATE TABLE IF NOT EXISTS legacy_claim_requests (
+  source text NOT NULL,
+  legacy_username text COLLATE "C" NOT NULL,
+  account_id uuid NOT NULL REFERENCES global_accounts,
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source, legacy_username, account_id),
+  FOREIGN KEY (source, legacy_username) REFERENCES legacy_claim_accounts
+);
+
 COMMIT;

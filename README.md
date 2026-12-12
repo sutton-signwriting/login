@@ -59,6 +59,10 @@ Use **Request a password reset** on the sign-in page for a reset link or to open
 
 The first sign-in after verification opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Sign language preferences accept comma-separated names. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
 
+From the account page, choose **Connect your existing SignPuddle account** to prove an exact SignPuddle 2.0 username with its original password. Each ten-minute window allows five submissions per claimant’s Verified Email, five per historical username and twenty per IP. The private list on the form shows the holder’s connected usernames.
+
+The account schema keeps imported `sp20` records in `legacy_claim_accounts`. A successful proof writes to `legacy_identities` and clears the corresponding `password_md5` in one transaction. An unsuccessful proof for a known username leaves a pending `legacy_claim_requests` row for the review flow in ticket 16. Repeated attempts by the same claimant reuse that request.
+
 ## Operator CLI
 
 On Nexus, connect over SSH as an individually identified Unix operator. Build Login, apply `db/accounts.sql`, `db/oidc.sql`, import places, then apply `db/site-grants.sql` and `db/operator.sql` to the intended Login database. Use the same sequence for an upgrade. The CLI reads the normal PostgreSQL connection settings. Mail uses the same HTTPS origin, sender and transactional mail settings as Login. The audit identity comes from the effective Unix account, so run the CLI under the operator's own identity.

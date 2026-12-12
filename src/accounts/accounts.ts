@@ -60,7 +60,7 @@ export class Accounts {
     }
   }
 
-  private async countAttempt(action: AccountAction, dimension: "ip" | "email", key: string, now: Date) {
+  private async countAttempt(action: AccountAction | "legacy-password", dimension: "ip" | "email" | "legacy-username", key: string, now: Date) {
     const limit = dimension === "ip" ? 20 : 5;
     const windowEnd = new Date(now.getTime() + 10 * 60_000);
     const counted = await this.pool.query(`
@@ -72,6 +72,16 @@ export class Accounts {
       WHERE a.expires_at <= $5 OR a.attempts < $6
     `, [action, dimension, digest(key), windowEnd, now, limit]);
     return counted.rowCount === 1;
+  }
+
+  async allowLegacyAttempt(ip: string, accountId: string, username: string) {
+    const now = this.now();
+    await this.clearExpired(now);
+    if (!await this.countAttempt("legacy-password", "ip", ip, now)) return false;
+    const { rows: [holder] } = await this.pool.query<{ verified_email: string }>(
+      "SELECT verified_email FROM global_accounts WHERE account_id = $1", [accountId]);
+    if (!holder || !await this.countAttempt("legacy-password", "email", holder.verified_email, now)) return false;
+    return this.countAttempt("legacy-password", "legacy-username", username, now);
   }
 
   async allowAttempt(action: AccountAction, ip: string, submittedEmail: unknown, token: unknown) {
