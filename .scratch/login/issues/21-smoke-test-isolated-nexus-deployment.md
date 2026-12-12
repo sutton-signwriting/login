@@ -6,6 +6,8 @@
 
 **Status:** ready-for-human
 
+**Model used:** `gpt-6.2-sol` (reasoning effort: medium, default)
+
 **Recommended model tier:** default sol
 
 **User stories:** [Spec story 26](../../../docs/spec.md#user-stories)
