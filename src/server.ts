@@ -90,7 +90,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const directory = new Directory(pool, grants, origin ? new URL(origin).hostname : "login.signwriting.org", now);
   app.use(createPages(new Places(pool), directory, new ActivityMap(pool, now), {
     accounts, profiles, legacyClaims: new LegacyClaims(pool, now), origin, sendMail, notices,
-    administration: issuer ? { issuer, grants, reviews: new LegacyReviews(pool, grants, new URL(issuer.issuer).hostname, now) } : undefined,
+    administration: issuer ? { issuer, grants, reviews: new LegacyReviews(grants, new URL(issuer.issuer).hostname, now) } : undefined,
   }));
 
   if (issuer) app.use(issuer.callback());

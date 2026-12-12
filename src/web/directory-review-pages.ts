@@ -11,13 +11,13 @@ const parseDecision = urlencoded({ extended: false, limit: "16kb" });
 export function directoryReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices, directory: Directory) {
   const { messages } = context;
   const { router, render, path, authorize, failure } = adminPage(context, services, directoryReviewPath,
-    "directory-reviews.njk", messages.directoryReviews, admins => directory.authorized(admins), parseDecision);
+    "directory-reviews.njk", messages.directoryReviews, directory.authorized, parseDecision);
 
   router.get(directoryReviewPath, async (request, response) => {
-    const result = await directory.pending(response.locals.admin.session);
-    if (result.problem === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
-    if (result.problem === "reauthenticate") return render(request, response, 200, { authorize });
-    render(request, response, 200, { entries: result.entries, recorded: request.query.recorded === "1" });
+    const entries = await directory.pending(response.locals.admin.session);
+    if (entries === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
+    if (entries === "reauthenticate") return render(request, response, 200, { authorize });
+    render(request, response, 200, { entries, recorded: request.query.recorded === "1" });
   });
   router.post(directoryReviewPath, async (request, response) => {
     const id = uuid(request.body?.entryId);

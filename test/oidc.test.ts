@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fork, spawnSync, type ForkOptions } from "node:child_process";
 import { test, type TestContext } from "node:test";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { request as proxyRequest } from "node:http";
 import { httpsOrigin } from "./support/oidc-https.js";
 import { chromium, type Page } from "playwright";
@@ -1474,6 +1474,33 @@ test("a remembered partner session accepts fresh authentication after the issuer
   await until(async () => (await partner.storedSessions()).length === 0);
 });
 
+async function waitForQueueRead(db: Pool, blocker: PoolClient) {
+  const { rows: [{ pid }] } = await blocker.query("SELECT pg_backend_pid() AS pid");
+  await until(async () => {
+    const { rows: [{ waiting }] } = await db.query(`SELECT EXISTS (
+      SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+    ) AS waiting`, [pid]);
+    return waiting;
+  }, "The private queue read did not wait for the concurrent transaction");
+}
+
+async function readDuringRevocation(db: Pool, reviewer: string, page: Page, reviewUrl: string) {
+  const revocation = await db.connect();
+  try {
+    await revocation.query("BEGIN");
+    await revocation.query("DELETE FROM site_grants WHERE account_id = $1", [reviewer]);
+    const queued = page.request.get(reviewUrl);
+    await waitForQueueRead(db, revocation);
+    await revocation.query("COMMIT");
+    return queued;
+  } catch (error) {
+    await revocation.query("ROLLBACK");
+    throw error;
+  } finally {
+    revocation.release();
+  }
+}
+
 test("legacy reviews require recent authentication and current global Login authority", async t => {
   const clock = Date.now();
   const issuer = await issuerFixture(t, discoveryPartner, { clock, restrictedWebRole: true });
@@ -1513,7 +1540,10 @@ test("legacy reviews require recent authentication and current global Login auth
     outcome: "approved", assessment: "Verified the synthetic contribution", country: "US",
   };
   const post = () => page.request.post(url, { form: fields, maxRedirects: 0 });
-  await db.query("UPDATE site_grants SET scope = 'country', country = 'US' WHERE account_id = $1", [reviewer]);
+  const denied = await readDuringRevocation(db, reviewer, page, url);
+  assert.equal(denied.status(), 403);
+  assert.doesNotMatch(await denied.text(), /Synthetic contribution details|Approve me/);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1,'country','*','admin','US')", [reviewer]);
   assert.equal((await post()).status(), 403);
   const blocked = await page.request.get(url);
   assert.equal(blocked.status(), 403);
@@ -1521,7 +1551,24 @@ test("legacy reviews require recent authentication and current global Login auth
   await db.query("UPDATE site_grants SET scope = 'global', country = NULL, site = 'partner.example.test' WHERE account_id = $1", [reviewer]);
   assert.equal((await post()).status(), 403);
   await db.query("UPDATE site_grants SET site = '*' WHERE account_id = $1", [reviewer]);
-  await issuer.setTime(clock + 901_000);
+  // Expire recent authentication after the page check, while the evidence query waits.
+  const lock = await db.connect();
+  try {
+    await lock.query("BEGIN");
+    await lock.query("LOCK TABLE legacy_claim_requests IN ACCESS EXCLUSIVE MODE");
+    const queued = page.request.get(url);
+    await waitForQueueRead(db, lock);
+    await issuer.setTime(clock + 901_000);
+    await lock.query("COMMIT");
+    const expired = await queued;
+    assert.equal(expired.status(), 200);
+    const html = await expired.text();
+    assert.match(html, /Confirm sign-in/);
+    assert.doesNotMatch(html, /Synthetic contribution details|Approve me/);
+  } finally {
+    await lock.query("ROLLBACK");
+    lock.release();
+  }
   assert.equal((await post()).status(), 403);
   assert.equal((await db.query("SELECT * FROM legacy_review_audit")).rowCount, 0);
   await page.goto(url);
@@ -1645,26 +1692,9 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   assert.doesNotMatch(await otherSite.text(), /Private school evidence/);
   assert.equal((await decide(fields)).status(), 403);
   await db.query("UPDATE site_grants SET site = '*' WHERE account_id = $1", [reviewer]);
-  const revocation = await db.connect();
-  try {
-    await revocation.query("BEGIN");
-    await revocation.query("DELETE FROM site_grants WHERE account_id = $1", [reviewer]);
-    // Wait until the request has passed the first authorization check and reached the private queue read.
-    const queued = page.request.get(reviewUrl);
-    await until(async () => {
-      const { rows: [lock] } = await db.query(`SELECT EXISTS (
-        SELECT 1 FROM pg_locks WHERE relation = 'site_grants'::regclass AND mode = 'ShareLock' AND NOT granted
-      ) AS waiting`);
-      return lock.waiting;
-    }, "The private queue read did not wait for the revocation transaction");
-    await revocation.query("COMMIT");
-    const denied = await queued;
-    assert.equal(denied.status(), 403);
-    assert.doesNotMatch(await denied.text(), /Private school evidence/);
-  } finally {
-    await revocation.query("ROLLBACK");
-    revocation.release();
-  }
+  const denied = await readDuringRevocation(db, reviewer, page, reviewUrl);
+  assert.equal(denied.status(), 403);
+  assert.doesNotMatch(await denied.text(), /Private school evidence/);
   assert.equal((await decide(fields)).status(), 403);
   await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1,'country','*','admin','AQ')", [reviewer]);
 

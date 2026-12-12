@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { inTransaction } from "./database.js";
 import { coversSite, type ActingSession, type DelegatedGrants } from "./delegated-grants.js";
 import { countryCodePattern, subdivisionCodePattern } from "./places/reference.js";
 import { covers, type Geography, type SiteGrant } from "./site-grants.js";
@@ -49,9 +48,9 @@ export class Directory {
   constructor(private readonly database: Pool, private readonly grants: DelegatedGrants,
     private readonly site: string, private readonly now: () => Date) {}
 
-  authorized(admins: SiteGrant[]) {
+  authorized = (admins: SiteGrant[]) => {
     return admins.some(grant => grant.role === "admin" && coversSite(grant, this.site));
-  }
+  };
 
   private canReview(admins: SiteGrant[], { country, region }: PublicDirectoryEntry) {
     const place: Geography = region ? { scope: "region", country, region } : { scope: "country", country };
@@ -108,47 +107,41 @@ export class Directory {
   }
 
   async pending(session: ActingSession) {
-    return inTransaction(this.database, async db => {
-      // Prevent revocation between reading the grant and selecting private proposals.
-      await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
-      const admins = await this.grants.adminGrants(session.accountId, db);
-      if (!this.authorized(admins)) return { problem: "forbidden" } as const;
+    return this.grants.review(session, this.authorized, async (db, admins) => {
       const { rows } = await db.query<DirectoryRevision>(`SELECT entry_id, revision, ${publicFields}, evidence
         FROM directory_entries WHERE status = 'pending' ORDER BY name, entry_id`);
-      if (!await this.grants.recent(session, db)) return { problem: "reauthenticate" } as const;
-      return { entries: rows.filter(entry => this.canReview(admins, entry)) };
+      return rows.filter(entry => this.canReview(admins, entry));
     });
   }
 
   async decide(session: ActingSession, decision: Decision) {
-    return inTransaction(this.database, async db => {
-      // Serialize with the same grant writers as the other administration pages.
-      await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
+    return this.grants.review(session, this.authorized, async (db, admins) => {
       const { rows: [entry] } = await db.query<DirectoryRevision>(`SELECT entry_id, revision, ${publicFields}, evidence
         FROM directory_entries WHERE entry_id = $1 AND revision = $2 AND status = 'pending' FOR UPDATE`,
       [decision.id, decision.revision]);
       if (!entry) return "changed";
-      if (!this.canReview(await this.grants.adminGrants(session.accountId, db), entry)) return "forbidden";
+      if (!this.canReview(admins, entry)) return "forbidden";
 
       // Hold the current geographic release through the decision.
       await db.query("SELECT pg_advisory_xact_lock_shared(hashtext('login.import-places'))");
       const { rows: [location] } = await db.query<{ valid: boolean }>(`SELECT ${validLocationPredicate("$1", "$2")} AS valid`,
         [entry.country, entry.region]);
       if (!location.valid) return "invalid-location";
-      if (!await this.grants.recent(session, db)) return "reauthenticate";
 
-      await db.query(`INSERT INTO directory_reviews (entry_id, revision, reviewer_id, outcome, reason, recorded_at)
-        VALUES ($1, $2, $3, $4, $5, $6)`,
-      [entry.entry_id, entry.revision, session.accountId, decision.outcome, decision.reason, this.now()]);
-      if (decision.outcome === "approved") {
-        await db.query(`INSERT INTO directory_publications (entry_id, ${publicFields})
-          SELECT entry_id, ${publicFields} FROM directory_entries WHERE entry_id = $1
-          ON CONFLICT (entry_id) DO UPDATE SET (${publicFields}) =
-            (EXCLUDED.name, EXCLUDED.category, EXCLUDED.country, EXCLUDED.region, EXCLUDED.description, EXCLUDED.website)`,
-        [entry.entry_id]);
-      }
-      await db.query("UPDATE directory_entries SET status = $2 WHERE entry_id = $1", [entry.entry_id, decision.outcome]);
-      return "recorded";
+      return async () => {
+        await db.query(`INSERT INTO directory_reviews (entry_id, revision, reviewer_id, outcome, reason, recorded_at)
+          VALUES ($1, $2, $3, $4, $5, $6)`,
+        [entry.entry_id, entry.revision, session.accountId, decision.outcome, decision.reason, this.now()]);
+        if (decision.outcome === "approved") {
+          await db.query(`INSERT INTO directory_publications (entry_id, ${publicFields})
+            SELECT entry_id, ${publicFields} FROM directory_entries WHERE entry_id = $1
+            ON CONFLICT (entry_id) DO UPDATE SET (${publicFields}) =
+              (EXCLUDED.name, EXCLUDED.category, EXCLUDED.country, EXCLUDED.region, EXCLUDED.description, EXCLUDED.website)`,
+          [entry.entry_id]);
+        }
+        await db.query("UPDATE directory_entries SET status = $2 WHERE entry_id = $1", [entry.entry_id, decision.outcome]);
+        return "recorded";
+      };
     });
   }
 

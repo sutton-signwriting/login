@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { liveAccountSession } from "./accounts/accounts.js";
 import { digest } from "./accounts/proofs.js";
+import { inTransaction } from "./database.js";
 import { hasRecentAuthentication } from "./oidc/session-policy.js";
 import { Places } from "./places/reference.js";
 import { covers, type SiteGrant } from "./site-grants.js";
@@ -51,6 +52,22 @@ export class DelegatedGrants {
       ${db ? "FOR SHARE OF account_sessions, oidc_session_bindings" : ""}`,
     [digest(session.token), now, session.accountId, session.uid]);
     return rowCount === 1 && hasRecentAuthentication(session.authTime, Math.floor(this.now().getTime() / 1000));
+  }
+
+  async review<T extends unknown[] | string>(session: ActingSession, eligible: (admins: SiteGrant[]) => boolean,
+    prepare: (db: PoolClient, admins: SiteGrant[]) => Promise<T | (() => Promise<T>)>) {
+    return inTransaction(this.pool, async db => {
+      // The view lock also covers site_grants, including Operator CLI revocations.
+      await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
+      const admins = await this.adminGrants(session.accountId, db);
+      if (!eligible(admins)) return "forbidden" as const;
+
+      // Load the evidence or lock the case first. Only release rows or run the
+      // decision write after checking the session again following any waits.
+      const result = await prepare(db, admins);
+      if (!await this.recent(session, db)) return "reauthenticate" as const;
+      return typeof result === "function" ? result() : result;
+    });
   }
 
   async mutate(session: ActingSession, target: string, mutation: Mutation) {
