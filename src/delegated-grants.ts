@@ -12,6 +12,7 @@ type Mutation =
   | { action: "create"; proposed: LocalGrant }
   | { action: "update"; grantId: string; proposed: LocalGrant }
   | { action: "remove"; grantId: string };
+type ReviewWrite<T> = { writeAfterAuthentication: () => Promise<T> };
 export type ActingSession = { token: string; uid: string; accountId: string; authTime: number | undefined };
 
 export function coversSite(grant: SiteGrant, site: string) {
@@ -55,7 +56,7 @@ export class DelegatedGrants {
   }
 
   async review<T extends unknown[] | string>(session: ActingSession, eligible: (admins: SiteGrant[]) => boolean,
-    prepare: (db: PoolClient, admins: SiteGrant[]) => Promise<T | (() => Promise<T>)>) {
+    prepare: (db: PoolClient, admins: SiteGrant[]) => Promise<T | ReviewWrite<T>>) {
     return inTransaction(this.pool, async db => {
       // The view lock also covers site_grants, including Operator CLI revocations.
       await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
@@ -65,8 +66,9 @@ export class DelegatedGrants {
       // Load the evidence or lock the case first. Only release rows or run the
       // decision write after checking the session again following any waits.
       const result = await prepare(db, admins);
+      if (typeof result === "string") return result;
       if (!await this.recent(session, db)) return "reauthenticate" as const;
-      return typeof result === "function" ? result() : result;
+      return Array.isArray(result) ? result : result.writeAfterAuthentication();
     });
   }
 

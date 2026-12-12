@@ -8,7 +8,7 @@ export class LegacyReviews {
   constructor(private readonly grants: DelegatedGrants,
     private readonly loginSite: string, private readonly now: () => Date) {}
 
-  authorized = (admins: SiteGrant[]) => {
+  readonly authorized = (admins: SiteGrant[]) => {
     return admins.some(grant => grant.scope === "global" && grant.role === "admin" && coversSite(grant, this.loginSite));
   };
 
@@ -33,7 +33,7 @@ export class LegacyReviews {
       if (!pending) return "changed";
       if (session.accountId === pending.account_id) return "forbidden";
 
-      return async () => {
+      const writeAfterAuthentication = async () => {
         const outcome = decision.outcome === "approved" && !await linkLegacyIdentity(db, request.legacy_username, pending.account_id, this.now())
           ? "conflict" : decision.outcome;
         await db.query(`INSERT INTO legacy_review_audit
@@ -50,6 +50,7 @@ export class LegacyReviews {
         }
         return outcome;
       };
+      return { writeAfterAuthentication };
     });
   }
 }

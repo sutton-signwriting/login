@@ -48,7 +48,7 @@ export class Directory {
   constructor(private readonly database: Pool, private readonly grants: DelegatedGrants,
     private readonly site: string, private readonly now: () => Date) {}
 
-  authorized = (admins: SiteGrant[]) => {
+  readonly authorized = (admins: SiteGrant[]) => {
     return admins.some(grant => grant.role === "admin" && coversSite(grant, this.site));
   };
 
@@ -128,7 +128,7 @@ export class Directory {
         [entry.country, entry.region]);
       if (!location.valid) return "invalid-location";
 
-      return async () => {
+      const writeAfterAuthentication = async () => {
         await db.query(`INSERT INTO directory_reviews (entry_id, revision, reviewer_id, outcome, reason, recorded_at)
           VALUES ($1, $2, $3, $4, $5, $6)`,
         [entry.entry_id, entry.revision, session.accountId, decision.outcome, decision.reason, this.now()]);
@@ -140,8 +140,9 @@ export class Directory {
           [entry.entry_id]);
         }
         await db.query("UPDATE directory_entries SET status = $2 WHERE entry_id = $1", [entry.entry_id, decision.outcome]);
-        return "recorded";
+        return "recorded" as const;
       };
+      return { writeAfterAuthentication };
     });
   }
 

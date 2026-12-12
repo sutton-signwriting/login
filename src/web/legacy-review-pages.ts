@@ -6,15 +6,10 @@ import type { pageContext } from "./localization.js";
 
 export function legacyReviewPages(context: ReturnType<typeof pageContext>, services: AdminServices, reviews: LegacyReviews) {
   const { messages } = context;
-  const { router, render, path, authorize, failure } = adminPage(context, services, legacyReviewPath,
+  const { router, render, reviewQueue, path, authorize, failure } = adminPage(context, services, legacyReviewPath,
     "legacy-reviews.njk", messages.legacyReviews, reviews.authorized);
 
-  router.get(legacyReviewPath, async (request, response) => {
-    const cases = await reviews.pending(response.locals.admin.session);
-    if (cases === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
-    if (cases === "reauthenticate") return render(request, response, 200, { authorize });
-    render(request, response, 200, { cases, recorded: request.query.recorded === "1" });
-  });
+  reviewQueue("cases", session => reviews.pending(session));
   router.post(legacyReviewPath, async (request, response) => {
     const { assessment, outcome } = request.body;
     const caseId = uuid(request.body.caseId);
