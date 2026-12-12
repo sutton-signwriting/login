@@ -28,3 +28,13 @@ Surveyed `~/Projects/office` (`office-designer-web-1` on `http://192.168.0.87:70
 ## Implementation specification
 
 The [service specification](docs/spec.md) combines the platform decisions above with [ADRs 0008–0015](docs/adr/) on the web UI, grant delivery, sessions, account identity, legacy recovery, directory review, map privacy and operator access. Its testing decisions and open policy questions are the starting point for ticket splitting.
+
+## Run the service and health check
+
+With Node.js LTS and native PostgreSQL available, run `npm ci`, `npm run build` and `npm start`. Set `DATABASE_URL` in the service environment or supply the standard PostgreSQL connection variables such as `PGHOST`, `PGDATABASE` and `PGUSER`.
+
+Point nginx at `127.0.0.1:3000` or set `PORT` to the configured upstream port. The service always binds to IPv4 loopback and trusts forwarded headers only from `127.0.0.1`.
+
+`GET /healthz` returns HTTP 200 with `{"status":"ok"}` after a successful PostgreSQL ping, or HTTP 503 with `{"status":"unavailable"}` if the ping fails. Each request checks PostgreSQL again.
+
+Run `npm test` as a non-root user with PostgreSQL server binaries installed. The test creates a disposable database cluster in a temporary directory, starts and stops it over a private Unix socket, and removes the cluster afterward. Set `POSTGRES_BIN` to the directory containing `initdb` and `pg_ctl` if `pg_config --bindir` does not locate them.
