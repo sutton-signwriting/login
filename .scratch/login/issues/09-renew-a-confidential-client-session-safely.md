@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: rotating refresh tokens, reuse detection, Postgres `SELECT ... FOR UPDATE` serialized renewal, at-rest encryption)
+
 **Recommended model tier:** astra — security-sensitive
 
 **User stories:** [Spec stories 16, 17](../../../docs/spec.md#user-stories)
