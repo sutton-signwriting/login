@@ -1,24 +1,13 @@
 import { Router, urlencoded, type ErrorRequestHandler, type Request, type Response } from "express";
 import type { Accounts } from "../accounts/accounts.js";
-import { directoryCategories, type Directory, type DirectorySubmission } from "../directory.js";
+import {
+  canRevise, directoryCategories, directoryFields, directoryLimits, type Directory, type DirectoryError, type DirectorySubmission,
+} from "../directory.js";
 import { browserToken, formToken, hasValidFormToken, sessionCookie, uuid } from "./form-protection.js";
-import { exceedsLimit, textField } from "./form-text.js";
 import { templates, type pageContext } from "./localization.js";
 import type { localizedPlaceOptions } from "./place-options.js";
 
 const parseSubmission = urlencoded({ extended: false, limit: "32kb" });
-const limits = { name: 120, description: 500, website: 512, evidence: 1000 };
-
-function validPublicWebsite(value: string) {
-  if (!value) return true;
-  try {
-    const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password
-      && /^https?:\/\//i.test(value);
-  } catch {
-    return false;
-  }
-}
 
 export function directoryPages(context: ReturnType<typeof pageContext>, accounts: Accounts, directory: Directory,
   placeOptions: ReturnType<typeof localizedPlaceOptions>) {
@@ -33,6 +22,19 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
 
   function withLimit(message: string, limit: number) {
     return message.replace("{limit}", numberFormat.format(limit));
+  }
+
+  function errorMessage(error: DirectoryError) {
+    switch (error) {
+      case "name": return withLimit(messages.directoryNameInvalid, directoryLimits.name);
+      case "category": return messages.directoryCategoryInvalid;
+      case "description": return withLimit(messages.directoryDescriptionInvalid, directoryLimits.description);
+      case "website": return withLimit(messages.directoryWebsiteInvalid, directoryLimits.website);
+      case "evidence": return withLimit(messages.directoryEvidenceInvalid, directoryLimits.evidence);
+      case "country": return messages.invalidCountry;
+      case "region": return messages.invalidRegion;
+      case "region-absent": return messages.directoryRegionAbsent;
+    }
   }
 
   function renderSubmission(response: Response, fields: Record<string, unknown>, path = submitPath) {
@@ -106,70 +108,30 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
     if (!hasValidFormToken(request)) {
       return renderSubmission(response.status(403), { problem: messages.invalidRequest }, path);
     }
-    if (current && (!current.editable || uuid(request.body.revision) !== current.revision || request.body.status !== current.status)) {
+    const edit = current && { current, revision: uuid(request.body.revision), status: request.body.status };
+    const { country, region, action } = request.body;
+    function changed() {
       return renderSubmissions(response.status(409), { problem: messages.directoryEntryChanged }, detailPath);
     }
-
-    const { country, region, category, action } = request.body;
-    const name = textField(request.body.name);
-    const description = textField(request.body.description);
-    const website = textField(request.body.website);
-    const evidence = textField(request.body.evidence);
-    const selectedCategory = directoryCategories.find(option => option === category);
-    const fields = { name, category: selectedCategory, description, website, evidence };
     const csrf = formToken(request, response);
     const editFields = current && { revision: current.revision, status: current.status, reason: current.reason };
 
     if (action === "country") {
+      if (edit && !canRevise(edit)) return changed();
       const options = await placeOptions(country, undefined);
       const invalid = !options.selectedCountry;
       return renderSubmission(response.status(invalid ? 422 : 200), {
-        ...options, fields, csrf, ...editFields, error: invalid ? messages.invalidCountry : undefined,
+        ...options, fields: directoryFields(request.body), csrf, ...editFields, error: invalid ? messages.invalidCountry : undefined,
       }, path);
     }
 
-    let error: string | undefined;
-    if (!name || exceedsLimit(name, limits.name)) {
-      error = withLimit(messages.directoryNameInvalid, limits.name);
-    } else if (!selectedCategory) {
-      error = messages.directoryCategoryInvalid;
-    } else if (!description || exceedsLimit(description, limits.description)) {
-      error = withLimit(messages.directoryDescriptionInvalid, limits.description);
-    } else if (website === undefined || exceedsLimit(website, limits.website) || !validPublicWebsite(website)) {
-      error = withLimit(messages.directoryWebsiteInvalid, limits.website);
-    } else if (evidence === undefined || exceedsLimit(evidence, limits.evidence)) {
-      error = withLimit(messages.directoryEvidenceInvalid, limits.evidence);
-    } else {
-      const regionCode = region === undefined || region === "" ? null : region;
-      if (typeof country === "string" && (regionCode === null || typeof regionCode === "string")) {
-        const proposal = {
-          name, category: selectedCategory, country, region: regionCode, description, website: website || null,
-          evidence: evidence || null,
-        };
-        const accountId = response.locals.accountId;
-        if (current) {
-          const result = await directory.revise(accountId, current, proposal);
-          if (result === "saved") return response.redirect(303, base + detailPath);
-          if (result === "changed") {
-            return renderSubmissions(response.status(409), { problem: messages.directoryEntryChanged }, detailPath);
-          }
-        } else {
-          const id = await directory.submit(accountId, proposal);
-          if (id) return response.redirect(303, base + submissionsPath + "/" + id);
-        }
-      }
-    }
+    const result = await directory.save(response.locals.accountId, request.body, edit);
+    if (result.saved) return response.redirect(303, base + submissionsPath + "/" + result.id);
+    if (result.error === "changed") return changed();
 
     const options = await placeOptions(country, region);
-    if (!error) {
-      if (!options.selectedCountry) {
-        error = messages.invalidCountry;
-      } else {
-        error = options.subdivisions.length ? messages.invalidRegion : messages.directoryRegionAbsent;
-      }
-    }
     renderSubmission(response.status(422), {
-      ...options, fields, csrf, error, ...editFields,
+      ...options, fields: directoryFields(request.body), csrf, error: errorMessage(result.error), ...editFields,
       region: options.selection.valid ? options.selection.region : undefined,
     }, path);
   }

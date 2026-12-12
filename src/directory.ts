@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { coversSite, type ActingSession, type DelegatedGrants } from "./delegated-grants.js";
+import { exceedsLimit, textField } from "./form-text.js";
 import { countryCodePattern, subdivisionCodePattern } from "./places/reference.js";
 import { covers, type Geography, type SiteGrant } from "./site-grants.js";
 
@@ -31,17 +32,67 @@ const editable = `(status <> 'rejected' OR EXISTS (
   SELECT 1 FROM directory_publications AS p WHERE p.entry_id = directory_entries.entry_id
 ))`;
 
-function validLocationPredicate(countryParameter: string, regionParameter: string) {
-  return `EXISTS (
-  SELECT 1 FROM place_countries AS c WHERE c.code = ${countryParameter} AND (
-    EXISTS (SELECT 1 FROM place_subdivisions AS s WHERE s.country = c.code AND s.code = ${regionParameter})
-    OR (${regionParameter}::text IS NULL AND NOT EXISTS (SELECT 1 FROM place_subdivisions AS s WHERE s.country = c.code))
-  )
-)`;
+export const directoryLimits = { name: 120, description: 500, website: 512, evidence: 1000 };
+
+function validPublicWebsite(value: string) {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password
+      && /^https?:\/\//i.test(value);
+  } catch {
+    return false;
+  }
 }
 
-function validPlaceCodes({ country, region }: Proposal) {
-  return countryCodePattern.test(country) && (region === null || subdivisionCodePattern.test(region));
+type DirectoryFields = Partial<Record<keyof Proposal, unknown>>;
+
+export function directoryFields(input: DirectoryFields) {
+  return {
+    name: textField(input.name),
+    category: directoryCategories.find(option => option === input.category),
+    description: textField(input.description),
+    website: textField(input.website),
+    evidence: textField(input.evidence),
+    country: input.country,
+    region: input.region,
+  };
+}
+
+type LocationError = "country" | "region" | "region-absent";
+export type DirectoryError = keyof typeof directoryLimits | "category" | LocationError;
+type SaveResult = { saved: true; id: string } | { saved: false; error: DirectoryError | "changed" };
+
+type Edit = { current: DirectorySubmission; revision: string | undefined; status: unknown };
+
+export function canRevise({ current, revision, status }: Edit) {
+  return current.editable && current.revision === revision && current.status === status;
+}
+
+function validateProposal(fields: DirectoryFields): Proposal | DirectoryError {
+  const { name, category, description, website, evidence, country } = directoryFields(fields);
+  if (!name || exceedsLimit(name, directoryLimits.name)) return "name";
+  if (!category) return "category";
+  if (!description || exceedsLimit(description, directoryLimits.description)) return "description";
+  if (website === undefined || exceedsLimit(website, directoryLimits.website) || !validPublicWebsite(website)) {
+    return "website";
+  }
+  if (evidence === undefined || exceedsLimit(evidence, directoryLimits.evidence)) return "evidence";
+  if (typeof country !== "string" || !countryCodePattern.test(country)) return "country";
+
+  // Keep malformed input distinct from an omitted subdivision without binding unsafe text.
+  const region = fields.region === undefined || fields.region === "" ? null
+    : typeof fields.region === "string" && subdivisionCodePattern.test(fields.region) ? fields.region : "";
+  return { name, category, country, region, description, website: website || null, evidence: evidence || null };
+}
+
+function locationError(country: string, region: string) {
+  return `CASE
+    WHEN NOT EXISTS (SELECT 1 FROM place_countries WHERE code = ${country}) THEN 'country'
+    WHEN EXISTS (SELECT 1 FROM place_subdivisions WHERE country = ${country} AND code = ${region}) THEN NULL
+    WHEN EXISTS (SELECT 1 FROM place_subdivisions WHERE country = ${country}) THEN 'region'
+    WHEN ${region}::text IS NOT NULL THEN 'region-absent'
+  END`;
 }
 
 export class Directory {
@@ -57,16 +108,43 @@ export class Directory {
     return admins.some(grant => coversSite(grant, this.site) && covers(grant, "admin", place));
   }
 
-  async submit(submitterId: string, entry: Proposal) {
-    if (!validPlaceCodes(entry)) return;
-    const id = randomUUID();
-    // Check against one snapshot of the imported release and write in the same statement.
-    // Keep historical place codes even if a later import retires them.
-    const { rowCount } = await this.database.query(`
+  async save(submitterId: string, fields: DirectoryFields, edit?: Edit): Promise<SaveResult> {
+    if (edit && !canRevise(edit)) return { saved: false, error: "changed" };
+    const proposal = validateProposal(fields);
+    if (typeof proposal === "string") return { saved: false, error: proposal };
+    const { name, category, country, region, description, website, evidence } = proposal;
+    const current = edit?.current;
+    if (current?.status === "approved" && current.name === name && current.category === category
+      && current.country === country && current.region === region && current.description === description
+      && current.website === website && current.evidence === evidence) {
+      return { saved: true, id: current.entry_id };
+    }
+
+    const id = current?.entry_id ?? randomUUID();
+    const values = [id, submitterId, name, category, country, region, description, website, evidence];
+    if (current) values.push(current.revision, current.status);
+    const write = current ? `
+      UPDATE directory_entries SET name = $3, category = $4, country = $5, region = $6, description = $7,
+        website = $8, evidence = $9, status = 'pending', revision = gen_random_uuid()
+      WHERE entry_id = $1 AND submitter_id = $2 AND revision = $10 AND status = $11 AND ${editable}
+        AND (SELECT error FROM location) IS NULL` : `
       INSERT INTO directory_entries (entry_id, submitter_id, name, category, country, region, description, website, evidence)
-      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 WHERE ${validLocationPredicate("$5", "$6")}
-    `, [id, submitterId, entry.name, entry.category, entry.country, entry.region, entry.description, entry.website, entry.evidence]);
-    if (rowCount === 1) return id;
+      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 FROM location WHERE error IS NULL`;
+
+    // Classify the location against the same imported release that gates the write.
+    const { rows: [result] } = await this.database.query<{ error: LocationError | null; saved: boolean }>(`
+      WITH location AS (SELECT ${locationError("$5", "$6")} AS error),
+        written AS (${write} RETURNING entry_id)
+      SELECT error, EXISTS (SELECT 1 FROM written) AS saved FROM location
+    `, values);
+    if (result.saved) return { saved: true, id };
+    if (current && result.error) {
+      const latest = await this.submission(id, submitterId);
+      if (!latest || !canRevise({ current: latest, revision: current.revision, status: current.status })) {
+        return { saved: false, error: "changed" };
+      }
+    }
+    return { saved: false, error: result.error ?? "changed" };
   }
 
   async submissions(submitterId: string) {
@@ -87,25 +165,6 @@ export class Directory {
     return entry;
   }
 
-  async revise(submitterId: string, current: DirectorySubmission, entry: Proposal) {
-    const { entry_id: id, revision, status } = current;
-    if (status === "approved" && current.name === entry.name && current.category === entry.category
-      && current.country === entry.country && current.region === entry.region && current.description === entry.description
-      && current.website === entry.website && current.evidence === entry.evidence) return "saved";
-
-    if (!validPlaceCodes(entry)) return "invalid-location";
-    const { rowCount } = await this.database.query(`
-      UPDATE directory_entries SET name = $3, category = $4, country = $5, region = $6, description = $7,
-        website = $8, evidence = $9, status = 'pending', revision = gen_random_uuid()
-      WHERE entry_id = $1 AND submitter_id = $2 AND revision = $10 AND status = $11
-        AND ${editable} AND ${validLocationPredicate("$5", "$6")}
-    `, [id, submitterId, entry.name, entry.category, entry.country, entry.region, entry.description,
-      entry.website, entry.evidence, revision, status]);
-    if (rowCount === 1) return "saved";
-    const latest = await this.submission(id, submitterId);
-    return latest?.editable && latest.revision === revision && latest.status === status ? "invalid-location" : "changed";
-  }
-
   async pending(session: ActingSession) {
     return this.grants.review(session, this.authorized, async (db, admins) => {
       const { rows } = await db.query<DirectoryRevision>(`SELECT entry_id, revision, ${publicFields}, evidence
@@ -124,7 +183,7 @@ export class Directory {
 
       // Hold the current geographic release through the decision.
       await db.query("SELECT pg_advisory_xact_lock_shared(hashtext('login.import-places'))");
-      const { rows: [location] } = await db.query<{ valid: boolean }>(`SELECT ${validLocationPredicate("$1", "$2")} AS valid`,
+      const { rows: [location] } = await db.query<{ valid: boolean }>(`SELECT ${locationError("$1", "$2")} IS NULL AS valid`,
         [entry.country, entry.region]);
       if (!location.valid) return "invalid-location";
 

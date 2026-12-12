@@ -3,7 +3,7 @@ import { directoryOutcomes, type Directory } from "../directory.js";
 import { directoryReviewPath } from "../oidc/grant-management.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
 import { uuid } from "./form-protection.js";
-import { exceedsLimit, textField } from "./form-text.js";
+import { exceedsLimit, textField } from "../form-text.js";
 import type { pageContext } from "./localization.js";
 
 const parseDecision = urlencoded({ extended: false, limit: "16kb" });
