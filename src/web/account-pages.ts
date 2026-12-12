@@ -25,7 +25,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   const recoveryTitles = {
     "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange,
-    "/recovery-review": messages.recoveryReview,
+    "/recovery-review": messages.recoveryReview, "/verify-recovery-mailbox": messages.verifyRecoveryMailbox,
   };
   const titles: Record<string, string> = {
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
@@ -115,7 +115,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.checkMailbox });
   });
 
-  router.get(["/verify", "/reset-password", "/verify-email-change"], (request, response) => {
+  router.get(["/verify", "/reset-password", "/verify-email-change", "/verify-recovery-mailbox"], (request, response) => {
     const token = request.query.token;
     page(request, response, { token: validToken(token) });
   });
@@ -172,6 +172,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
         .catch(() => console.error("Email change verification delivery failed."));
     }
     page(request, response, { notice: messages.changeRequested });
+  });
+
+  router.post("/verify-recovery-mailbox", throttle("verify-recovery-mailbox"), async (request, response) => {
+    const token = validToken(request.body.token);
+    if (token) await accounts.verifyRecoveryMailbox(token);
+    page(request, response, { notice: messages.recoveryMailboxResult });
   });
 
   router.post("/verify-email-change", throttle("verify-email-change"), async (request, response) => {

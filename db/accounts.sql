@@ -93,6 +93,14 @@ CREATE TABLE IF NOT EXISTS account_recovery_cases (
   status text NOT NULL DEFAULT 'open'
 );
 
+ALTER TABLE account_recovery_cases
+  ADD COLUMN IF NOT EXISTS mailbox_proof_hash bytea,
+  ADD COLUMN IF NOT EXISTS proof_expires_at timestamptz,
+  ADD COLUMN IF NOT EXISTS mailbox_verified boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS assessed_version bigint;
+CREATE UNIQUE INDEX IF NOT EXISTS recovery_case_mailbox_proof ON account_recovery_cases (mailbox_proof_hash)
+  WHERE mailbox_proof_hash IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS account_recovery_audit (
   event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   case_id uuid NOT NULL REFERENCES account_recovery_cases,

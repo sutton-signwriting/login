@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import Provider, { errors, interactionPolicy, type JWK } from "oidc-provider";
 import type { Pool } from "pg";
 import type { Accounts } from "../accounts/accounts.js";
-import { isRegisteredSite } from "../site-grants.js";
+import { grantsForSite, isRegisteredSite } from "../site-grants.js";
 import { browserToken, sessionCookie } from "../web/form-protection.js";
 import type { Profiles } from "../accounts/profiles.js";
 import locales from "../web/locales.json" with { type: "json" };
@@ -137,11 +137,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
         if (use !== "userinfo") return claims;
         // The provider loads this registered client from the validated access token.
         const site = ctx.oidc.client!.site;
-        const { rows } = await pool.query(`SELECT scope, site, role, country, region FROM site_grants
-          WHERE account_id = $1 AND site IN ('*', $2)`, [sub, site]);
-        return { ...claims, site_grants: rows.map(({ scope, site, role, country, region }) => ({
-          scope, site, role, ...(country && { country }), ...(region && { region }),
-        })) };
+        return { ...claims, site_grants: await grantsForSite(pool, sub, site as string) };
       } };
     },
     interactions: { policy, url(ctx, interaction) {

@@ -43,7 +43,7 @@ export async function accountFixture(t: TestContext, withPlaces = false) {
     return post("signup", { email, password, confirmation: password }, ip);
   }
   return {
-    pool, mailbox, origin, post, signup, advance(ms: number) { time += ms; },
+    config, pool, mailbox, origin, post, signup, advance(ms: number) { time += ms; },
     setMailAvailable(value: boolean) { mailAvailable = value; },
     nextFailedDelivery() { return once(delivery, "unavailable", { signal: AbortSignal.timeout(5000) }); },
     async waitForMail(count: number) {

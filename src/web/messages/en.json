@@ -1,4 +1,7 @@
 {
+  "verifyRecoveryMailbox": "Verify recovery email",
+  "recoveryMailboxIntro": "Confirm this email address for your SignWriting Login recovery case. The operator will review the case before restoring access.",
+  "recoveryMailboxResult": "If the link was valid, your email confirmation has been recorded for the operator.",
   "privateDevice": "This device is not shared",
   "rememberDevice": "Remember me on this device",
   "signedOut": "You have signed out",

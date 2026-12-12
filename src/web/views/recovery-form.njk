@@ -14,7 +14,7 @@
     <p>{{ messages.reviewIntro }}</p>
     <p><label>{{ messages.previousEmail }} <input type="email" name="email" value="{{ email }}" required></label></p>
     <p><label>{{ messages.contactEmail }} <input type="email" name="contactEmail" value="{{ contact }}" required></label></p>
-  {% elif pagePath == "/verify-email-change" %}
+  {% elif pagePath == "/verify-email-change" or pagePath == "/verify-recovery-mailbox" %}
     <input type="hidden" name="token" value="{{ token }}">
   {% endif %}
   <button>{{ title }}</button>

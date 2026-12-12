@@ -14,6 +14,7 @@ import * as oidc from "openid-client";
 import { decodeJwt, importJWK, SignJWT, type JWTPayload } from "jose";
 import argon2 from "argon2";
 import { testPartner } from "./support/oidc-partner.js";
+import { operatorFixture } from "./support/operator.js";
 import { importTestPlaces, testPostgres } from "./support/postgres.js";
 
 
@@ -221,6 +222,56 @@ test("UserInfo returns only universal grants and the token client's Site-Scoped 
     universal, { scope: "region", site: "second.example.test", role: "manage", country: "US", region: "US-TX" },
     { scope: "region", site: "second.example.test", role: "add", country: "US", region: "US-TX" },
   ]));
+});
+
+test("Operator CLI appointments and revocations change live UserInfo and reach both audit destinations", async t => {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner);
+  const config = await partner.register("login", issuer);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query(await readFile("db/operator.sql", "utf8"));
+  const cli = await operatorFixture(t, issuer.database);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  const [session] = await partner.storedSessions();
+  async function grants() {
+    const info = await issuer.request(config.serverMetadata().userinfo_endpoint!, {
+      headers: { authorization: "Bearer " + session.accessToken },
+    });
+    assert.equal(info.status, 200);
+    return (await info.json()).site_grants;
+  }
+  const site = "partner.example.test";
+  for (const [action, scope, expected] of [
+    ["bootstrap", "*", true], ["revoke", "*", false], ["appoint", site, true], ["revoke", site, false],
+  ] as const) {
+    const result = cli.run(action, subject, ...(action === "bootstrap" ? [] : [scope]));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await grants(), expected ? [{ scope: "global", role: "admin", site: scope }] : []);
+    if (expected) {
+      const form = await page.request.get(issuer.origin + "/en/profile");
+      const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
+      for (const mutation of ["create", "update", "remove"]) {
+        const response = await page.request.post(issuer.origin + "/en/admin/grants/" + mutation, {
+          form: { csrf, account_id: subject, scope: "global", role: "admin", site: scope },
+        });
+        assert.ok([403, 404].includes(response.status()));
+      }
+      assert.deepEqual(await grants(), [{ scope: "global", role: "admin", site: scope }]);
+    }
+  }
+  const records = await db.query("SELECT event_id, operator, action, target, site, assessment, assessed_account, recorded_at, outcome FROM operator_audit ORDER BY recorded_at");
+  assert.deepEqual(records.rows.map(r => [r.action, r.target, r.site, r.outcome]), [
+    ["bootstrap", subject, "*", "granted"], ["revoke", subject, "*", "revoked"],
+    ["appoint", subject, site, "granted"], ["revoke", subject, site, "revoked"],
+  ]);
+  const journal = (await cli.journal()).trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(journal, JSON.parse(JSON.stringify(records.rows)));
+  assert.ok(journal.every(event => event.operator === "synthetic-operator" && event.recorded_at));
 });
 
 test("two isolated issuers give the partner distinct accounts for the same Account UUID", async t => {

@@ -59,6 +59,50 @@ Use **Request a password reset** on the sign-in page for a reset link or to open
 
 The first sign-in after verification opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Sign language preferences accept comma-separated names. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
 
+## Operator CLI
+
+On Nexus, connect over SSH as an individually identified Unix operator. Build Login, apply `db/accounts.sql`, `db/oidc.sql`, import places, then apply `db/site-grants.sql` and `db/operator.sql` to the intended Login database. Use the same sequence for an upgrade. The CLI reads the normal PostgreSQL connection settings. Mail uses the same HTTPS origin, sender and transactional mail settings as Login. The audit identity comes from the effective Unix account, so run the CLI under the operator's own identity.
+
+Use a separate non-owner PostgreSQL role for the web service. Give it read access on `site_grants` and perform web grant writes through `web_site_grants`. For example, with `web_role` set to the runtime role name in psql, apply the following as the schema owner. The runtime role must also lack inherited base-table mutation privileges and membership in the operator role.
+
+```sql
+REVOKE ALL ON site_grants, web_site_grants, operator_audit FROM :"web_role";
+GRANT SELECT ON site_grants TO :"web_role";
+GRANT SELECT, INSERT, UPDATE, DELETE ON web_site_grants TO :"web_role";
+REVOKE ALL ON account_recovery_cases FROM :"web_role";
+GRANT SELECT ON account_recovery_cases TO :"web_role";
+GRANT INSERT (account_id, claimed_email, contact_email),
+      UPDATE (mailbox_verified, mailbox_proof_hash) ON account_recovery_cases TO :"web_role";
+```
+
+Bootstrap the first global admin with its Account UUID. Appoint or revoke the exact assignment using a registered partner site or the quoted universal scope. The CLI checks the assignment through the same site-filtered lookup that supplies OIDC UserInfo.
+
+```sh
+npm run operator -- bootstrap "$ACCOUNT_ID"
+npm run operator -- appoint "$OTHER_ACCOUNT_ID" www.signpuddle.org
+npm run operator -- revoke "$OTHER_ACCOUNT_ID" www.signpuddle.org
+npm run operator -- revoke "$ACCOUNT_ID" '*'
+```
+
+For a manual recovery request, inspect the case locally with an operator database connection.
+
+```sql
+SELECT case_id, account_id, claimed_email, contact_email, status
+FROM account_recovery_cases WHERE status IN ('open', 'unresolved', 'awaiting-mailbox');
+```
+
+Assess the claimant's ownership independently of their access to the contact mailbox. Use `defer` for an unresolved case or `deny` to close it, with assessment `insufficient-evidence` or `conflicting-evidence`. If corroborating records or independent attestation establish ownership, supply the exact Account UUID and the corresponding assessment. An ambiguous case requires the operator to identify that account from the evidence.
+
+```sh
+npm run operator -- defer "$CASE_ID" insufficient-evidence
+npm run operator -- establish "$CASE_ID" "$ACCOUNT_ID" corroborated-records
+npm run operator -- resolve "$CASE_ID"
+```
+
+The other affirmative assessment is `independent-attestation`. The claimant follows the link sent to the case's contact address and confirms the mailbox. Resolve the case within the 20-minute proof lifetime. Repeat `establish` after reassessment to send a fresh link. Resolving switches the Verified Email, retires the previous password and sessions, and queues a notice to the former address. The holder can now use **Request a password reset** at the new address.
+
+The CLI commits the outcome and audit event together. Read `operator_audit` and `journalctl -t signwriting-login-operator` and correlate their event UUIDs. A journal outage leaves committed events pending and produces a nonzero exit. Use `npm run operator -- sync-audit` to redeliver them. Repeated deliveries carry the same event UUID.
+
 ## Enable OpenID Connect
 
 Apply `db/accounts.sql` and `db/oidc.sql` to the Login database. Import the geographic references as described below, then apply `db/site-grants.sql` to that database. Use the same sequence when upgrading an existing installation. Existing OIDC browser sessions created before session binding require a new sign-in. Set `LOGIN_ORIGIN` to the public HTTPS origin and `LOGIN_OIDC_FILE` to the absolute path of a mode-600 JSON file outside the checkout, readable by the service user. Preserve this file and the database across restarts. For example, the following shape registers one confidential partner. Replace all placeholders locally.

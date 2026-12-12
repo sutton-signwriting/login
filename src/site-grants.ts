@@ -1,3 +1,4 @@
+import type { Database } from "./database.js";
 import { countryCodePattern, subdivisionCodePattern } from "./places/reference.js";
 
 const roles = ["view", "add", "edit", "manage", "admin"] as const;
@@ -28,4 +29,12 @@ export function covers(grant: SiteGrant, role: SiteRole, resource: Geography) {
   if (grant.scope === "global") return true;
   if (resource.scope === "global" || grant.country !== resource.country) return false;
   return grant.scope === "country" || (resource.scope === "region" && grant.region === resource.region);
+}
+
+export async function grantsForSite(db: Database, account: string, site: string) {
+  const { rows } = await db.query(`SELECT scope, site, role, country, region FROM site_grants
+    WHERE account_id = $1 AND site IN ('*', $2)`, [account, site]);
+  return rows.map(({ scope, site, role, country, region }) => ({
+    scope, site, role, ...(country && { country }), ...(region && { region }),
+  }));
 }

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { argon2id, hash, verify } from "argon2";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { tokenDatabase } from "../oidc/token-transaction.js";
 import { defaultLimits } from "../oidc/session-policy.js";
 
@@ -27,11 +27,27 @@ export function canonicalEmail(value: unknown) {
 
 export type AccountAction =
   | "signup" | "login" | "verify" | "forgot-password" | "reset-password"
-  | "change-email" | "verify-email-change" | "reauthenticate" | "recovery-review";
+  | "change-email" | "verify-email-change" | "reauthenticate" | "recovery-review" | "verify-recovery-mailbox";
 
 async function matchingCredential<T extends { password_hash: string }>(credential: T | undefined, password: string) {
   const matches = await verify(credential?.password_hash ?? dummyHash, password);
   return matches ? credential : undefined;
+}
+
+// The caller holds the Global Account lock and commits the notice with the switch.
+export async function switchVerifiedEmail(client: PoolClient, accountId: string, oldAddress: string, recipient: string,
+  subject: string, notice: string) {
+  await client.query(`
+    UPDATE global_accounts SET verified_email = $2, credential_version = credential_version + 1
+    WHERE account_id = $1
+  `, [accountId, recipient]);
+  await client.query(`
+    INSERT INTO former_account_emails (email_hash, account_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+  `, [digest(oldAddress), accountId]);
+  const result = await client.query<{ notice_id: string }>(`
+    INSERT INTO email_change_notices (recipient, subject, body) VALUES ($1, $2, $3) RETURNING notice_id
+  `, [oldAddress, subject, notice]);
+  return result.rows[0].notice_id;
 }
 
 export class Accounts {
@@ -151,7 +167,8 @@ export class Accounts {
         WHERE a.account_id = proof.account_id AND a.credential_version = proof.credential_version
         RETURNING a.account_id
       )
-      UPDATE account_passwords p SET password_hash = $3 FROM changed WHERE p.account_id = changed.account_id
+      INSERT INTO account_passwords (account_id, password_hash) SELECT account_id, $3 FROM changed
+      ON CONFLICT (account_id) DO UPDATE SET password_hash = EXCLUDED.password_hash
     `, [tokenHash, this.now(), passwordHash]);
   }
 
@@ -201,17 +218,7 @@ export class Accounts {
         if (owner) {
           await client.query("SAVEPOINT switch_address");
           try {
-            await client.query(`
-              UPDATE global_accounts SET verified_email = $2, credential_version = credential_version + 1
-              WHERE account_id = $1
-            `, [proof.account_id, proof.recipient]);
-            await client.query(`
-              INSERT INTO former_account_emails (email_hash, account_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
-            `, [digest(owner.verified_email), proof.account_id]);
-            const result = await client.query<{ notice_id: string }>(`
-              INSERT INTO email_change_notices (recipient, subject, body) VALUES ($1, $2, $3) RETURNING notice_id
-            `, [owner.verified_email, subject, notice]);
-            noticeId = result.rows[0].notice_id;
+            noticeId = await switchVerifiedEmail(client, proof.account_id, owner.verified_email, proof.recipient, subject, notice);
           } catch (error) {
             if (!(error instanceof Error && "constraint" in error && error.constraint === "global_accounts_verified_email_key")) throw error;
             // Keep the proof spent even if another account acquired the address first.
@@ -227,6 +234,11 @@ export class Accounts {
     } finally {
       client.release();
     }
+  }
+
+  async verifyRecoveryMailbox(token: string) {
+    await this.pool.query(`UPDATE account_recovery_cases SET mailbox_verified = true, mailbox_proof_hash = NULL
+      WHERE mailbox_proof_hash = $1 AND status = 'awaiting-mailbox' AND proof_expires_at > now()`, [digest(token)]);
   }
 
   async openRecoveryCase(email: string, contact: string) {

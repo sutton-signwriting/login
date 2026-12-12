@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { accountFixture, verificationLink } from "./support/accounts.js";
+import { operatorFixture } from "./support/operator.js";
+
+test("only an operator can resolve established ownership after the replacement mailbox is verified", async t => {
+  await using f = await accountFixture(t, true);
+  for (const file of ["oidc", "site-grants", "operator"]) await f.pool.query(await readFile("db/" + file + ".sql", "utf8"));
+  const cli = await operatorFixture(t, f.config);
+  const original = "holder@example.test";
+  const replacement = "new-holder@example.test";
+  const password = "synthetic original password";
+  await f.signup(original, password);
+  const proof = () => verificationLink(f.mailbox.at(-1)!).searchParams.get("token")!;
+  await f.post("verify", { password, token: proof() });
+  const { account_id: account } = (await f.pool.query("SELECT account_id FROM global_accounts")).rows[0];
+  const session = (await f.post("login", { email: original, password })).headers.getSetCookie()[0].split(";")[0];
+  const openCase = async () => {
+    await f.post("recovery-review", { email: original, contactEmail: replacement, status: "resolved" }, undefined, session);
+    return (await f.pool.query("SELECT case_id FROM account_recovery_cases WHERE status = 'open'")).rows[0].case_id as string;
+  };
+  const denied = await openCase();
+  function run(expected: string, ...args: string[]) {
+    const result = cli.run(...args);
+    assert.equal(result.stdout.trim(), expected, result.stderr);
+    assert.equal(result.status, expected === "refused" ? 1 : 0);
+  }
+  run("denied", "deny", denied, "conflicting-evidence");
+  run("refused", "establish", denied, account, "corroborated-records");
+  const active = await openCase();
+  run("unresolved", "defer", active, "insufficient-evidence");
+  run("refused", "resolve", active);
+  run("awaiting-mailbox", "establish", active, account, "corroborated-records");
+  const message = await cli.lastMail();
+  assert.equal(message.to, replacement);
+  const token = verificationLink(message).searchParams.get("token")!;
+  assert.equal(verificationLink(message).pathname, "/en/verify-recovery-mailbox");
+  await f.post("verify-email-change", { token });
+  run("refused", "resolve", active);
+  const before = await f.post("login", { email: original, password });
+  assert.equal(before.status, 303);
+  assert.equal((await f.post("verify-recovery-mailbox", { token })).status, 200);
+  const web = await f.post("admin/recovery/resolve", { case_id: active, token }, undefined, session);
+  assert.ok([403, 404].includes(web.status));
+  assert.equal((await f.post("login", { email: replacement, password })).status, 401);
+  run("resolved", "resolve", active);
+  const oldSession = await f.post("change-email", { email: "unused@example.test", password }, undefined, session);
+  assert.equal(oldSession.headers.get("location"), "/en/login");
+  run("refused", "resolve", active);
+  assert.equal((await f.post("login", { email: original, password })).status, 401);
+  assert.equal((await f.post("login", { email: replacement, password })).status, 401);
+  await f.post("forgot-password", { email: replacement });
+  assert.equal(f.mailbox.at(-1)!.to, replacement);
+  await f.post("reset-password", { token: proof(), password: "recovered", confirmation: "recovered" });
+  assert.equal((await f.post("login", { email: replacement, password: "recovered" })).status, 303);
+  assert.deepEqual((await f.pool.query("SELECT account_id, verified_email FROM global_accounts")).rows,
+    [{ account_id: account, verified_email: replacement }]);
+  const audit = (await f.pool.query("SELECT * FROM operator_audit")).rows;
+  assert.ok(audit.some(event => event.target === active && event.assessment === "corroborated-records" && event.outcome === "awaiting-mailbox"));
+  assert.ok(audit.some(event => event.target === denied && event.assessment === "conflicting-evidence" && event.outcome === "denied"));
+  for (const log of [JSON.stringify(audit), await cli.journal()]) {
+    for (const sensitive of [token, password, "synthetic-mail-key", original, replacement]) assert.ok(!log.includes(sensitive));
+  }
+});
+
+test("the web grant writer can edit geographic grants and cannot create, broaden or remove global grants", async t => {
+  await using f = await accountFixture(t, true);
+  for (const file of ["site-grants", "operator"]) await f.pool.query(await readFile("db/" + file + ".sql", "utf8"));
+  const { rows: [{ account_id: id }] } = await f.pool.query(`INSERT INTO global_accounts (verified_email, preferred_locale)
+    VALUES ('admin@example.test', 'en') RETURNING account_id`);
+  const { rows: [{ account_id: recipient }] } = await f.pool.query(`INSERT INTO global_accounts (verified_email, preferred_locale)
+    VALUES ('recipient@example.test', 'en') RETURNING account_id`);
+  const site = "partner.example.test";
+  const cli = await operatorFixture(t, f.config);
+  assert.equal(cli.run("bootstrap", id).status, 0);
+  assert.equal(cli.run("bootstrap", id).status, 1);
+  assert.equal(cli.run("appoint", id, site).status, 0);
+  const db = await f.pool.connect();
+  try {
+    await db.query("CREATE ROLE web_writer");
+    await db.query("GRANT SELECT ON site_grants TO web_writer");
+    await db.query("GRANT SELECT, INSERT, UPDATE, DELETE ON web_site_grants TO web_writer");
+    await db.query("SET ROLE web_writer");
+    assert.equal((await db.query(`INSERT INTO web_site_grants (account_id, site, scope, role, country)
+      VALUES ($1, $2, 'country', 'admin', 'US')`, [recipient, site])).rowCount, 1);
+    for (const target of ["*", site]) {
+      await assert.rejects(db.query(`INSERT INTO web_site_grants (account_id, site, scope, role)
+        VALUES ($1, $2, 'global', 'admin')`, [recipient, target]), { code: "44000" });
+      await assert.rejects(db.query("UPDATE web_site_grants SET scope = 'global', country = NULL, site = $1", [target]), { code: "44000" });
+      assert.equal((await db.query("DELETE FROM web_site_grants WHERE scope = 'global' AND site = $1", [target])).rowCount, 0);
+      await assert.rejects(db.query("DELETE FROM site_grants WHERE site = $1", [target]), { code: "42501" });
+    }
+  } finally {
+    await db.query("RESET ROLE");
+    db.release();
+  }
+});
