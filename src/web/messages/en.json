@@ -64,6 +64,7 @@
   "grantWholeCountry": "Whole country",
   "grantSite": "Site scope",
   "grantRole": "Role",
+  "grantRoleLabels": { "view": "View", "add": "Add", "edit": "Edit", "manage": "Manage", "admin": "Admin" },
   "logout": "Sign out",
   "invalidEmail": "Enter a valid email address.",
   "passwordRequired": "Enter your password.",

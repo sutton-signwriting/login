@@ -63,6 +63,7 @@
   "grantWholeCountry": "País inteiro",
   "grantSite": "Escopo por site",
   "grantRole": "Papel",
+  "grantRoleLabels": { "view": "Visualizar", "add": "Adicionar", "edit": "Editar", "manage": "Gerenciar", "admin": "Administrar" },
   "logout": "Sair",
   "invalidEmail": "Informe um endereço de e-mail válido.",
   "passwordRequired": "Informe sua senha.",

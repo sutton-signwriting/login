@@ -8,7 +8,7 @@ import { browserToken, sessionCookie } from "../web/form-protection.js";
 import type { Profiles } from "../accounts/profiles.js";
 import locales from "../web/locales.json" with { type: "json" };
 import { pageContext, selectLocale, templates, uiLocaleCookie } from "../web/localization.js";
-import { defaultLimits, rememberedLimits, rememberScope, sessionDeadline } from "./session-policy.js";
+import { defaultLimits, recentAuthenticationAge, rememberedLimits, rememberScope, sessionDeadline } from "./session-policy.js";
 import { installTokenTransactions, tokenDatabase } from "./token-transaction.js";
 import { LogoutDeliveries } from "./logout.js";
 import { postgresAdapter } from "./adapter.js";
@@ -79,10 +79,16 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     }
     return false;
   }));
-  policy.get("consent")!.checks.add(new interactionPolicy.Check(
+  const consent = policy.get("consent")!;
+  consent.checks.add(new interactionPolicy.Check(
     "remember_session", "Choose whether to remember this application session", "consent_required",
     ctx => ctx.oidc.requestParamOIDCScopes.has(rememberScope) && !ctx.oidc.result?.consent,
   ));
+  // The same-origin authentication request issues no token and creates no partner consent.
+  for (const check of consent.checks) {
+    const requiresConsent = check.check;
+    check.check = ctx => ctx.oidc.client?.clientId !== grantManagementClient && requiresConsent(ctx);
+  }
   const deliveries = new LogoutDeliveries(pool, new Map(clients.map(c => [c.id, c.backchannelLogoutUri])));
   const provider = new Provider(origin, {
     fetch: deliveries.fetch,
@@ -97,22 +103,13 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       client_id: grantManagementClient,
       client_secret: randomBytes(32).toString("base64url"),
       response_types: ["none"], grant_types: [],
+      scope: "openid", default_max_age: recentAuthenticationAge,
       redirect_uris: locales.locales.map(locale => origin + "/" + locale.bcp47 + grantManagementPath),
     }],
     extraClientMetadata: { properties: ["site"] },
     cookies: { keys: cookieKeys, long: { secure: true, signed: true }, short: { secure: true, signed: true } },
     clientAuthMethods: ["client_secret_basic"],
     responseTypes: ["code", "none"],
-    async loadExistingGrant(ctx) {
-      if (ctx.oidc.client!.clientId === grantManagementClient) {
-        // Login consumes its own issuer session. The same-origin request issues no token.
-        const grant = new ctx.oidc.provider.Grant({ accountId: ctx.oidc.account!.accountId, clientId: grantManagementClient });
-        grant.addOIDCScope("openid");
-        return grant;
-      }
-      const id = ctx.oidc.result?.consent?.grantId ?? ctx.oidc.session!.grantIdFor(ctx.oidc.client!.clientId);
-      return id ? ctx.oidc.provider.Grant.find(id) : undefined;
-    },
     async expiresWithSession(ctx, source) {
       if (!source.scopes.has("offline_access")) return true;
       // Native reuse revokes the entire grant. Give each renewable sign-in its own

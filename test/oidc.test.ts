@@ -36,7 +36,8 @@ type FixturePartner = { origin: string; backchannelLogoutUri: string };
 const discoveryPartner = { origin: "https://partner.example.test", backchannelLogoutUri: "http://127.0.0.1:1/logout" };
 
 async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner, host = "127.0.0.1",
-  clock?: number, allowRenewal = false, second?: FixturePartner, restrictedWebRole = false) {
+  clock?: number, allowRenewal = false, second?: FixturePartner,
+  { restrictedWebRole = false }: { restrictedWebRole?: boolean } = {}) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config } = await testPostgres(t);
@@ -234,7 +235,7 @@ test("an administrator delegates country and region grants with JavaScript disab
   const partner = await testPartner(t);
   const second = await testPartner(t);
   const clock = Date.now();
-  const issuer = await issuerFixture(t, partner, "127.0.0.1", clock, false, second, true);
+  const issuer = await issuerFixture(t, partner, "127.0.0.1", clock, false, second, { restrictedWebRole: true });
   const config = await partner.register("login", issuer);
   const secondConfig = await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
   const db = new Pool({ ...issuer.database, maxUses: 1 });
@@ -280,7 +281,7 @@ test("an administrator delegates country and region grants with JavaScript disab
   assert.deepEqual(await grants(), [{ scope: "country", country: "US", site: "*", role: "edit" }]);
   assert.deepEqual(await grants(secondConfig, secondSession.accessToken), await grants());
 
-  await page.getByRole("link", { name: /Edit grant US.* edit/ }).click();
+  await page.getByRole("link", { name: /Edit grant US.* Edit/ }).click();
   await page.getByLabel("Subdivision").selectOption("US-CA");
   await page.getByLabel("Site scope").selectOption("partner.example.test");
   await page.getByLabel("Role", { exact: true }).selectOption("manage");
@@ -330,7 +331,9 @@ test("an administrator delegates country and region grants with JavaScript disab
     [administrator, fields.site]);
 
   await issuer.setTime(clock + 901_000);
-  assert.equal((await post({ action: "remove", grant })).status(), 403);
+  const stale = await post({ action: "remove", grant });
+  assert.equal(stale.status(), 403);
+  assert.match(await stale.text(), /Confirm sign-in/);
   await page.goto(management);
   await confirm.click();
   await enterCredentials(page, adminEmail);
@@ -341,6 +344,13 @@ test("an administrator delegates country and region grants with JavaScript disab
   assert.equal(await page.getByRole("status").innerText(), "Grant changes saved.");
   await contributor.goto(partner.origin + "/start/login");
   assert.deepEqual(JSON.parse(await contributor.locator("body").innerText()).profile.site_grants, []);
+
+  // Grant management authenticates the browser without creating a partner session.
+  await page.goto(issuer.origin + "/en/account");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  const { rows: logoutTargets } = await db.query(`SELECT client_id FROM oidc_logout_deliveries
+    UNION SELECT client_id FROM oidc_logout_audit`);
+  assert.deepEqual(logoutTargets, []);
 });
 
 test("Operator CLI appointments and revocations change live UserInfo and reach both audit destinations", async t => {

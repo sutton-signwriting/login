@@ -1,9 +1,9 @@
 import type Provider from "oidc-provider";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import type { Accounts } from "../accounts/accounts.js";
-import { canDelegate, type DelegatedGrants } from "../delegated-grants.js";
+import { canDelegate, coversSite, type DelegatedGrants } from "../delegated-grants.js";
 import { grantManagementAuthorization, grantManagementPath } from "../oidc/grant-management.js";
-import { isSiteGrant, roles } from "../site-grants.js";
+import { isSiteGrant, roles, type SiteGrant } from "../site-grants.js";
 import { browserToken, formToken, hasValidFormToken, parseForm, sessionCookie } from "./form-protection.js";
 import { templates, type pageContext } from "./localization.js";
 import type { localizedPlaceOptions } from "./place-options.js";
@@ -46,7 +46,7 @@ export function grantPages(context: ReturnType<typeof pageContext>, accounts: Ac
     const token = browserToken(request, sessionCookie);
     const accountId = token && await accounts.session(token);
     if (!token || !accountId) return response.redirect(303, base + "/login");
-    const admins = await grants.administrators(accountId);
+    const admins = await grants.adminGrants(accountId);
     if (!admins.length) return render(request, response, 403, { problem: messages.grantForbidden });
     const issuerSession = await issuer.Session.get(issuer.createContext(request, response));
     const session = { token, accountId, uid: issuerSession.uid, authTime: issuerSession.authTime() };
@@ -58,7 +58,7 @@ export function grantPages(context: ReturnType<typeof pageContext>, accounts: Ac
   });
 
   router.get(grantManagementPath, async (request, response) => {
-    const { admins }: { admins: Awaited<ReturnType<DelegatedGrants["administrators"]>> } = response.locals.grantManagement;
+    const { admins }: { admins: SiteGrant[] } = response.locals.grantManagement;
     const target = uuid(request.query.target);
     if (!target) {
       const problem = request.query.target !== undefined ? messages.grantAccountRequired : undefined;
@@ -73,15 +73,14 @@ export function grantPages(context: ReturnType<typeof pageContext>, accounts: Ac
     const country = request.query.country ?? selected?.country;
     const region = selected?.scope === "region" && country === selected.country ? selected.region : undefined;
     const options = await placeOptions(country, region);
-    const coversCountry = (code: string) => admins.some(admin => admin.scope === "global" || admin.country === code);
-    const countries = options.countries.filter(option => coversCountry(option.code));
+    const includesCountry = (admin: SiteGrant, code: string) => admin.scope === "global" || admin.country === code;
+    const countries = options.countries.filter(({ code }) => admins.some(admin => includesCountry(admin, code)));
     const selectedCountry = countries.find(option => option.code === options.selectedCountry?.code);
     if (country !== undefined && !selectedCountry) {
       return render(request, response, 422, { target, problem: messages.invalidCountry, assignments, countries, selected });
     }
     const sites = ["*", ...(await grants.registeredSites()).sort()].filter(site =>
-      admins.some(admin => (admin.site === "*" || admin.site === site) &&
-        (!selectedCountry || admin.scope === "global" || admin.country === selectedCountry.code)));
+      admins.some(admin => coversSite(admin, site) && (!selectedCountry || includesCountry(admin, selectedCountry.code))));
     const wholeCountry = selectedCountry && sites.some(site =>
       canDelegate(admins, { scope: "country", country: selectedCountry.code, role: "admin", site }));
     const subdivisions = options.subdivisions.filter(({ code }) => selectedCountry && sites.some(site =>

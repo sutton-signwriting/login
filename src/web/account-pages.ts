@@ -215,7 +215,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     page(request, response, {
       shared, location, username: current.profile.username,
-      accountId: current.id, manageGrants: !!(await administration?.grants.administrators(current.id))?.length,
+      accountId: current.id, manageGrants: !!(await administration?.grants.adminGrants(current.id))?.length,
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });
   });

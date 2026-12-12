@@ -13,14 +13,18 @@ type Mutation =
   | { action: "remove"; grantId: string };
 type ActingSession = { token: string; uid: string; accountId: string; authTime: number | undefined };
 
+export function coversSite(grant: SiteGrant, site: string) {
+  return grant.site === "*" || grant.site === site;
+}
+
 export function canDelegate(admins: SiteGrant[], grant: LocalGrant) {
-  return admins.some(admin => (admin.site === "*" || admin.site === grant.site) && covers(admin, "admin", grant));
+  return admins.some(admin => coversSite(admin, grant.site) && covers(admin, "admin", grant));
 }
 
 export class DelegatedGrants {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
-  async administrators(account: string, db: Pick<Pool, "query"> = this.pool) {
+  async adminGrants(account: string, db: Pick<Pool, "query"> = this.pool) {
     const { rows } = await db.query<SiteGrant>(`SELECT scope, site, role, country, region FROM site_grants
       WHERE account_id = $1 AND role = 'admin'`, [account]);
     return rows;
@@ -71,7 +75,7 @@ export class DelegatedGrants {
   }
 
   private async change(db: PoolClient, session: ActingSession, target: string, mutation: Mutation) {
-    const admins = await this.administrators(session.accountId, db);
+    const admins = await this.adminGrants(session.accountId, db);
     if (mutation.action !== "create") {
       const { rows: [existing] } = await db.query<Assignment>(`SELECT scope, site, role, country, region
         FROM web_site_grants WHERE account_id = $1 AND grant_id = $2`, [target, mutation.grantId]);

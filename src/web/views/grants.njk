@@ -22,7 +22,7 @@
               <a href="{{ path }}?target={{ target }}&amp;grant={{ assignment.grant_id }}">
                 {{ messages.grantEdit }} <bdi>{{ assignment.region or assignment.country }}</bdi> ·
                 {% if assignment.site == "*" %}{{ messages.grantAllSites }}{% else %}<bdi>{{ assignment.site }}</bdi>{% endif %} ·
-                {{ assignment.role }}
+                {{ messages.grantRoleLabels[assignment.role] }}
               </a>
             </li>
           {% endfor %}
@@ -68,7 +68,7 @@
             <select id="role" name="role" required>
               <option value="">{{ messages.noSelection }}</option>
               {% for role in roles %}
-                <option value="{{ role }}"{% if role == selected.role %} selected{% endif %}>{{ role }}</option>
+                <option value="{{ role }}"{% if role == selected.role %} selected{% endif %}>{{ messages.grantRoleLabels[role] }}</option>
               {% endfor %}
             </select>
             {% if selected %}

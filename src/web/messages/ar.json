@@ -63,6 +63,7 @@
   "grantWholeCountry": "البلد بأكمله",
   "grantSite": "نطاق الموقع",
   "grantRole": "الدور",
+  "grantRoleLabels": { "view": "عرض", "add": "إضافة", "edit": "تعديل", "manage": "إدارة", "admin": "مسؤول" },
   "logout": "تسجيل الخروج",
   "invalidEmail": "أدخل عنوان بريد إلكتروني صالحًا.",
   "passwordRequired": "أدخل كلمة المرور.",
