@@ -81,8 +81,9 @@ function validateProposal(fields: DirectoryFields): Proposal | DirectoryError {
   if (typeof country !== "string" || !countryCodePattern.test(country)) return "country";
 
   // Keep malformed input distinct from an omitted subdivision without binding unsafe text.
+  const malformedRegion = "";
   const region = fields.region === undefined || fields.region === "" ? null
-    : typeof fields.region === "string" && subdivisionCodePattern.test(fields.region) ? fields.region : "";
+    : typeof fields.region === "string" && subdivisionCodePattern.test(fields.region) ? fields.region : malformedRegion;
   return { name, category, country, region, description, website: website || null, evidence: evidence || null };
 }
 
