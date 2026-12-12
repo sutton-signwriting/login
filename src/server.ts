@@ -1,3 +1,4 @@
+import { LegacyReviews } from "./accounts/legacy-reviews.js";
 import { EmailChangeNotices } from "./accounts/email-change-notices.js";
 import { createIssuer } from "./oidc/provider.js";
 import { DelegatedGrants } from "./delegated-grants.js";
@@ -80,9 +81,10 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   }
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
+  const grants = new DelegatedGrants(pool, now);
   app.use(createPages(new Places(pool), {
-    accounts, profiles, legacyClaims: new LegacyClaims(pool), origin, sendMail, notices,
-    administration: issuer ? { issuer, grants: new DelegatedGrants(pool, now) } : undefined,
+    accounts, profiles, legacyClaims: new LegacyClaims(pool, now), origin, sendMail, notices,
+    administration: issuer ? { issuer, grants, reviews: new LegacyReviews(pool, grants, new URL(issuer.issuer).hostname, now) } : undefined,
   }));
 
   if (issuer) app.use(issuer.callback());

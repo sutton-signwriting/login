@@ -1,8 +1,9 @@
+import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type Provider from "oidc-provider";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import type { Accounts } from "../accounts/accounts.js";
 import { canDelegate, coversSite, type DelegatedGrants } from "../delegated-grants.js";
-import { grantManagementAuthorization, grantManagementPath } from "../oidc/grant-management.js";
+import { grantManagementAuthorization, grantManagementPath, legacyReviewPath } from "../oidc/grant-management.js";
 import { isSiteGrant, roles, type SiteGrant } from "../site-grants.js";
 import { browserToken, formToken, hasValidFormToken, parseForm, sessionCookie } from "./form-protection.js";
 import { templates, type pageContext } from "./localization.js";
@@ -21,37 +22,42 @@ function proposedGrant(body: Record<string, unknown>) {
 }
 
 export function grantPages(context: ReturnType<typeof pageContext>, accounts: Accounts, grants: DelegatedGrants,
-  placeOptions: ReturnType<typeof localizedPlaceOptions>, issuer: Provider) {
+  placeOptions: ReturnType<typeof localizedPlaceOptions>, issuer: Provider, reviews: LegacyReviews) {
   const router = Router();
   const { base, locale, messages } = context;
   const path = base + grantManagementPath;
-  const authorize = grantManagementAuthorization(issuer, base, locale.bcp47);
+  const paths = [grantManagementPath, legacyReviewPath];
+  const reviewing = (request: Request) => request.path.toLowerCase().replace(/\/$/, "") === legacyReviewPath;
+  const authorization = (request: Request) => grantManagementAuthorization(issuer, base, locale.bcp47,
+    reviewing(request) ? legacyReviewPath : grantManagementPath);
 
   function render(request: Request, response: Response, status: number, fields: Record<string, unknown>) {
-    response.status(status).send(templates.render("grants.njk", {
-      ...context, title: messages.manageGrants, pagePath: grantManagementPath, path, roles,
+    const review = reviewing(request);
+    response.status(status).send(templates.render(review ? "legacy-reviews.njk" : "grants.njk", {
+      ...context, title: review ? messages.legacyReviews : messages.manageGrants,
+      pagePath: review ? legacyReviewPath : grantManagementPath, path: review ? base + legacyReviewPath : path, roles,
       csrf: formToken(request, response), ...fields,
     }));
   }
 
-  router.all(grantManagementPath, (_request, response, next) => {
+  router.all(paths, (_request, response, next) => {
     response.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     next();
   });
-  router.post(grantManagementPath, parseForm, (request, response, next) => {
+  router.post(paths, parseForm, (request, response, next) => {
     if (!hasValidFormToken(request)) return render(request, response, 403, { problem: messages.invalidRequest });
     next();
   });
-  router.all(grantManagementPath, async (request, response, next) => {
+  router.all(paths, async (request, response, next) => {
     const token = browserToken(request, sessionCookie);
     const accountId = token && await accounts.session(token);
     if (!token || !accountId) return response.redirect(303, base + "/login");
     const admins = await grants.adminGrants(accountId);
-    if (!admins.length) return render(request, response, 403, { problem: messages.grantForbidden });
+    if (reviewing(request) ? !reviews.authorized(admins) : !admins.length) return render(request, response, 403, { problem: messages.grantForbidden });
     const issuerSession = await issuer.Session.get(issuer.createContext(request, response));
     const session = { token, accountId, uid: issuerSession.uid, authTime: issuerSession.authTime() };
     if (issuerSession.accountId !== accountId || !await grants.recent(session)) {
-      return render(request, response, request.method === "GET" ? 200 : 403, { authorize });
+      return render(request, response, request.method === "GET" ? 200 : 403, { authorize: authorization(request) });
     }
     response.locals.grantManagement = { session, admins };
     next();
@@ -105,14 +111,34 @@ export function grantPages(context: ReturnType<typeof pageContext>, accounts: Ac
     }
     const result = await grants.mutate(response.locals.grantManagement.session, target, mutation);
     if (result === "saved") return response.redirect(303, path + "?target=" + target + "&saved=1");
-    if (result === "reauthenticate") return render(request, response, 403, { authorize });
+    if (result === "reauthenticate") return render(request, response, 403, { authorize: authorization(request) });
     const [status, problem] = result === "forbidden" ? [403, messages.grantForbidden]
       : result === "duplicate" ? [409, messages.grantDuplicate] : [422, messages.grantInvalid];
     render(request, response, status, { target, problem });
   });
 
+  router.get(legacyReviewPath, async (request, response) => {
+    render(request, response, 200, { cases: await reviews.pending(), recorded: request.query.recorded === "1" });
+  });
+  router.post(legacyReviewPath, async (request, response) => {
+    const { assessment, outcome } = request.body;
+    const caseId = uuid(request.body.caseId);
+    const revision = uuid(request.body.revision);
+    if (!caseId || !revision || typeof assessment !== "string" || !assessment.trim() || assessment.includes("\0")
+      || assessment.length > 1000 || !["approved", "unresolved", "denied"].includes(outcome)) {
+      return render(request, response, 422, { problem: messages.legacyDecisionInvalid });
+    }
+    const result = await reviews.decide(response.locals.grantManagement.session,
+      { caseId, revision, assessment: assessment.trim(), outcome });
+    if (result === "reauthenticate") return render(request, response, 403, { authorize: authorization(request) });
+    if (result === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
+    if (result === "changed") return render(request, response, 409, { problem: messages.legacyCaseChanged });
+    if (result === "conflict") return render(request, response, 409, { problem: messages.legacyOwnershipConflict });
+    response.redirect(303, base + legacyReviewPath + "?recorded=1");
+  });
+
   const failure: ErrorRequestHandler = (error, request, response, next) => {
-    if (request.path !== grantManagementPath) return next(error);
+    if (!paths.includes(request.path.toLowerCase().replace(/\/$/, ""))) return next(error);
     if (error.type === "entity.too.large") return render(request, response, 413, { problem: messages.accountFormTooLarge });
     render(request, response, 503, { problem: messages.accountUnavailable });
   };

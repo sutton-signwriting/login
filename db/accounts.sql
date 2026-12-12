@@ -136,4 +136,44 @@ CREATE TABLE IF NOT EXISTS legacy_claim_requests (
   FOREIGN KEY (source, legacy_username) REFERENCES legacy_claim_accounts
 );
 
+-- Normalize imported addresses before comparing them, including surrounding whitespace.
+ALTER TABLE legacy_claim_accounts ADD COLUMN IF NOT EXISTS recovery_mailbox text COLLATE "C"
+  GENERATED ALWAYS AS (lower(btrim(recovery_email, U&' \0009\000A\000B\000C\000D\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') COLLATE "C")) STORED;
+CREATE INDEX IF NOT EXISTS legacy_mailbox_lookup ON legacy_claim_accounts (source, recovery_mailbox);
+
+ALTER TABLE legacy_claim_requests
+  ADD COLUMN IF NOT EXISTS case_id uuid NOT NULL DEFAULT gen_random_uuid(),
+  ADD COLUMN IF NOT EXISTS revision uuid NOT NULL DEFAULT gen_random_uuid(),
+  ADD COLUMN IF NOT EXISTS evidence text NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS legacy_request_id ON legacy_claim_requests (case_id);
+
+-- Keep the assessed evidence and actual outcome after the pending request is closed.
+CREATE TABLE IF NOT EXISTS legacy_review_audit (
+  event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  case_id uuid NOT NULL,
+  source text NOT NULL,
+  legacy_username text COLLATE "C" NOT NULL,
+  claimant uuid NOT NULL REFERENCES global_accounts,
+  reviewer uuid NOT NULL REFERENCES global_accounts,
+  evidence text NOT NULL,
+  assessment text NOT NULL CHECK (assessment <> ''),
+  outcome text NOT NULL CHECK (outcome IN ('approved', 'denied', 'unresolved', 'conflict')),
+  recorded_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS legacy_review_history ON legacy_review_audit (case_id, event_id DESC);
+
+-- This table is used exclusively for legacy mailbox proof.
+CREATE TABLE IF NOT EXISTS legacy_recovery_tokens (
+  token_hash bytea PRIMARY KEY,
+  source text NOT NULL,
+  legacy_username text COLLATE "C" NOT NULL,
+  account_id uuid NOT NULL REFERENCES global_accounts,
+  evidence text NOT NULL,
+  recipient text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  FOREIGN KEY (source, legacy_username) REFERENCES legacy_claim_accounts
+);
+CREATE UNIQUE INDEX IF NOT EXISTS legacy_token_claimant ON legacy_recovery_tokens (source, legacy_username, account_id);
+CREATE INDEX IF NOT EXISTS legacy_token_expiry ON legacy_recovery_tokens (expires_at);
+
 COMMIT;

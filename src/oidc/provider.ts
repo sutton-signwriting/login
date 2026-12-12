@@ -12,7 +12,7 @@ import { defaultLimits, recentAuthenticationAge, rememberedLimits, rememberScope
 import { installTokenTransactions, tokenDatabase } from "./token-transaction.js";
 import { LogoutDeliveries } from "./logout.js";
 import { postgresAdapter } from "./adapter.js";
-import { grantManagementClient, grantManagementPath } from "./grant-management.js";
+import { grantManagementClient, grantManagementPath, legacyReviewPath } from "./grant-management.js";
 
 interface Registration {
   id: string;
@@ -74,6 +74,8 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     const token = browserToken(ctx.req, sessionCookie);
     const activity = ctx.oidc.prompts.has("none") ? "background" : "user";
     if (!token || await accounts.session(token, activity) !== ctx.oidc.session.accountId) return true;
+    // The same-origin, response_type=none client needs only openid to complete native max_age.
+    if (ctx.oidc.client?.clientId === grantManagementClient) ctx.oidc.grant?.addOIDCScope("openid");
     if (ctx.oidc.result?.login) {
       return !await accounts.bindIssuerSession(ctx.oidc.session.uid, token, ctx.oidc.session.accountId);
     }
@@ -104,7 +106,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       client_secret: randomBytes(32).toString("base64url"),
       response_types: ["none"], grant_types: [],
       scope: "openid", default_max_age: recentAuthenticationAge,
-      redirect_uris: locales.locales.map(locale => origin + "/" + locale.bcp47 + grantManagementPath),
+      redirect_uris: locales.locales.flatMap(locale => [grantManagementPath, legacyReviewPath].map(path => origin + "/" + locale.bcp47 + path)),
     }],
     extraClientMetadata: { properties: ["site"] },
     cookies: { keys: cookieKeys, long: { secure: true, signed: true }, short: { secure: true, signed: true } },
@@ -208,6 +210,6 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     provider,
     deliver: () => deliveries.deliver(provider),
     publishRegisteredSites: () => pool.query(`INSERT INTO oidc_registered_sites (singleton, sites) VALUES (true, $1)
-      ON CONFLICT (singleton) DO UPDATE SET sites = EXCLUDED.sites`, [[...new Set(clients.map(client => client.site))]]),
+      ON CONFLICT (singleton) DO UPDATE SET sites = EXCLUDED.sites`, [[...new Set([new URL(origin).hostname, ...clients.map(client => client.site)])]]),
   };
 }

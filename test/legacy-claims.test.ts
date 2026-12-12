@@ -31,10 +31,11 @@ async function prepareWebRole(pool: Pool) {
     CREATE ROLE login_web LOGIN;
     GRANT SELECT, INSERT, UPDATE, DELETE ON global_accounts, account_passwords, account_sessions,
       pending_registrations, account_attempts, account_recovery_tokens TO login_web;
-    GRANT SELECT (source, legacy_username, password_md5), UPDATE (password_md5)
+    GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
       ON legacy_claim_accounts TO login_web;
+    GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at) ON legacy_recovery_tokens TO login_web;
     GRANT SELECT, INSERT ON legacy_identities TO login_web;
-    GRANT SELECT, INSERT, DELETE ON legacy_claim_requests TO login_web;
+    GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO login_web;
   `);
   return "login_web";
 }
@@ -161,4 +162,135 @@ test("a failure to clear the legacy hash rolls back ownership so the claim can b
   assert.equal((await claim()).status, 303);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 1);
   assert.equal((await f.pool.query("SELECT password_md5 FROM legacy_claim_accounts")).rows[0].password_md5, null);
+});
+
+test("an unshared legacy mailbox proves only its named username for the authenticated claimant", async t => {
+  await using f = await accountFixture(t, false, prepareWebRole);
+  const email = "shared@example.test";
+  const session = await signIn(f, email);
+  const signupToken = verificationLink(f.mailbox[0]).searchParams.get("token")!;
+  const other = await signIn(f, "other@example.test");
+  await seed(f, "Historical", "synthetic password");
+  const fields = { legacyUsername: "Historical" };
+  const request = (name: string) => f.post("recover-signpuddle", { legacyUsername: name }, undefined, session);
+  const known = await request(fields.legacyUsername);
+  assert.equal(known.status, 303);
+  const unknown = await request("Unknown");
+  assert.equal(known.headers.get("location"), unknown.headers.get("location"));
+  assert.equal(await known.text(), await unknown.text());
+  await f.waitForMail(3);
+  const message = f.mailbox[2];
+  assert.equal(message.to, email);
+  const link = verificationLink(message);
+  assert.equal(link.pathname, "/en/verify-signpuddle");
+  const token = link.searchParams.get("token")!;
+  const redeem = (proof: string, cookie: string) => f.post("verify-signpuddle", { token: proof }, undefined, cookie);
+  assert.equal((await redeem(token, "")).headers.get("location"), "/en/login");
+  await redeem(token, other);
+  await redeem(signupToken, session);
+  assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
+  f.advance(20 * 60_000);
+  await redeem(token, session);
+  assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
+  await request(fields.legacyUsername);
+  await f.waitForMail(4);
+  const fresh = verificationLink(f.mailbox[3]).searchParams.get("token")!;
+  assert.equal((await fetch(f.origin + link.pathname + "?token=" + fresh, { headers: { cookie: session } })).status, 200);
+  assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
+  const results = await Promise.all([redeem(fresh, session), redeem(fresh, session)]);
+  assert.deepEqual(results.map(r => r.status), [303, 303]);
+  assert.deepEqual((await f.pool.query(`SELECT verified_email, password_md5 FROM legacy_identities
+    JOIN global_accounts USING (account_id) JOIN legacy_claim_accounts USING (source, legacy_username)`)).rows,
+    [{ verified_email: email, password_md5: null }]);
+  assert.equal((await f.pool.query("SELECT * FROM legacy_recovery_tokens")).rowCount, 0);
+});
+
+test("shared mailboxes, missing proof and competing claimants enter review without linking", async t => {
+  await using f = await accountFixture(t, false, prepareWebRole);
+  const claimant = await signIn(f, "claimant@example.test");
+  const other = await signIn(f, "other@example.test");
+  for (const name of ["Shared A", "Shared B", "No mailbox", "Inaccessible", "Disputed"]) await seed(f, name, "synthetic");
+  await f.pool.query(`UPDATE legacy_claim_accounts SET recovery_email = CASE legacy_username
+    WHEN 'Shared B' THEN E'\\tSHARED@EXAMPLE.TEST ' WHEN 'No mailbox' THEN 'invalid address'
+    WHEN 'Inaccessible' THEN 'former@example.test' WHEN 'Disputed' THEN 'unique@example.test' ELSE recovery_email END`);
+  const recover = (legacyUsername: string, session: string, extra = {}) =>
+    f.post("recover-signpuddle", { legacyUsername, ...extra }, undefined, session);
+  const evidence = "I can identify my synthetic contribution.";
+  for (const name of ["Shared A", "No mailbox"]) assert.equal((await recover(name, claimant, { evidence })).status, 303);
+  await recover("Inaccessible", claimant, { action: "review", evidence });
+  await recover("Disputed", claimant);
+  await f.waitForMail(3);
+  const disputedToken = verificationLink(f.mailbox[2]).searchParams.get("token")!;
+  await recover("Disputed", other, { evidence });
+  await f.post("verify-signpuddle", { token: disputedToken }, undefined, claimant);
+  assert.equal(f.mailbox.length, 3);
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username, evidence FROM legacy_claim_requests
+    ORDER BY legacy_username, evidence`)).rows,
+  [{ legacy_username: "Disputed", evidence: "" }, { legacy_username: "Disputed", evidence },
+    { legacy_username: "Inaccessible", evidence }, { legacy_username: "No mailbox", evidence }, { legacy_username: "Shared A", evidence }]);
+  assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
+  assert.equal((await f.pool.query("SELECT * FROM legacy_claim_accounts WHERE password_md5 IS NULL")).rowCount, 0);
+});
+
+test("concurrent mailbox and password proof leave one owner and a review case for the other claimant", async t => {
+  await using f = await accountFixture(t);
+  const byMail = await signIn(f, "mail@example.test");
+  const byPassword = await signIn(f, "password@example.test");
+  await seed(f, "Contested", "synthetic password");
+  const fields = { legacyUsername: "Contested", evidence: "Synthetic history" };
+  await f.post("recover-signpuddle", fields, undefined, byMail);
+  await f.waitForMail(3);
+  const token = verificationLink(f.mailbox[2]).searchParams.get("token")!;
+  // If the password wins, the pending mailbox claimant's evidence still reaches the reviewer.
+  const results = await Promise.all([f.post(route, { ...fields, password: "synthetic password" }, undefined, byPassword),
+    f.post("verify-signpuddle", { token }, undefined, byMail)]);
+  assert.deepEqual(results.map(r => r.status), [303, 303]);
+  const { rows } = await f.pool.query(`SELECT verified_email, password_md5 FROM legacy_identities
+    JOIN legacy_claim_accounts USING (source, legacy_username) JOIN global_accounts USING (account_id)`);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].password_md5, null);
+  const mailWon = rows[0].verified_email === "mail@example.test";
+  assert.deepEqual((await f.pool.query(`SELECT verified_email, evidence FROM legacy_claim_requests
+    JOIN global_accounts USING (account_id)`)).rows, [{
+    verified_email: mailWon ? "password@example.test" : "mail@example.test", evidence: mailWon ? "" : fields.evidence,
+  }]);
+});
+
+test("legacy mailbox recovery throttles each claimant email and IP across usernames", async t => {
+  await using f = await accountFixture(t);
+  const sessions: string[] = [];
+  for (let i = 0; i < 5; i++) sessions.push(await signIn(f, `claimant${i}@example.test`));
+  await seed(f, "Deliverable", "synthetic");
+  const recover = (legacyUsername: string, index: number, ip: string) =>
+    f.post("recover-signpuddle", { legacyUsername }, ip, sessions[index]);
+  for (let i = 0; i < 5; i++) assert.equal((await recover("Missing" + i, 0, "192.0.2." + i)).status, 303);
+  assert.equal((await recover("Deliverable", 0, "192.0.2.9")).status, 429);
+  f.advance(10 * 60_000);
+  for (let i = 0; i < 20; i++) assert.equal((await recover("Missing" + i, i % 5, "192.0.2.1")).status, 303);
+  assert.equal((await recover("Deliverable", 0, "192.0.2.1")).status, 429);
+  assert.equal(f.mailbox.length, 5);
+  await recover("Deliverable", 0, "192.0.2.2");
+  await f.waitForMail(6);
+});
+
+test("redemption rechecks mailbox eligibility and keeps legacy and reset proofs separate", async t => {
+  await using f = await accountFixture(t, false, prepareWebRole);
+  const email = "recover@example.test";
+  const session = await signIn(f, email);
+  await seed(f, "Original", "synthetic password");
+  await f.post("recover-signpuddle", { legacyUsername: "Original" }, undefined, session);
+  await f.waitForMail(2);
+  const token = verificationLink(f.mailbox[1]).searchParams.get("token")!;
+  const hash = createHash("sha256").update(token).digest();
+  assert.deepEqual((await f.pool.query("SELECT token_hash FROM legacy_recovery_tokens")).rows, [{ token_hash: hash }]);
+  await f.post("forgot-password", { email });
+  await f.waitForMail(3);
+  const reset = verificationLink(f.mailbox[2]).searchParams.get("token")!;
+  await f.post("verify-signpuddle", { token: reset }, undefined, session);
+  await f.post("reset-password", { token, password: "replacement", confirmation: "replacement" });
+  assert.equal((await f.post("login", { email, password: "replacement" })).status, 401);
+  await seed(f, "Later import", "synthetic second password");
+  await f.post("verify-signpuddle", { token }, undefined, session);
+  assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
+  assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_claim_requests")).rows, [{ legacy_username: "Original" }]);
 });

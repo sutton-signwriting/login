@@ -45,7 +45,7 @@ export function createPages(places: Places, services: AccountPageServices) {
     });
 
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
-    if (administration) pages.use(base, grantPages(context, accounts, administration.grants, placeOptions, administration.issuer));
+    if (administration) pages.use(base, grantPages(context, accounts, administration.grants, placeOptions, administration.issuer, administration.reviews));
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
       templates.render("account.njk", { ...context, ...fields }), placeOptions, services));
 

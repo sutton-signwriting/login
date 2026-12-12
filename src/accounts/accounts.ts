@@ -47,6 +47,23 @@ export async function switchVerifiedEmail(client: PoolClient, accountId: string,
   return result.rows[0].notice_id;
 }
 
+type LegacyAction = "legacy-password" | "legacy-recovery" | "legacy-redeem";
+
+export async function countAttempt(db: Pick<Pool, "query">, action: AccountAction | LegacyAction,
+  dimension: "ip" | "email" | "legacy-username" | "recipient", key: string, now: Date) {
+  const limit = dimension === "ip" ? 20 : 5;
+  const windowEnd = new Date(now.getTime() + 10 * 60_000);
+  const counted = await db.query(`
+    INSERT INTO account_attempts AS a (action, dimension, key_hash, attempts, expires_at)
+    VALUES ($1, $2, $3, 1, $4)
+    ON CONFLICT (action, dimension, key_hash) DO UPDATE SET
+      attempts = CASE WHEN a.expires_at <= $5 THEN 1 ELSE a.attempts + 1 END,
+      expires_at = CASE WHEN a.expires_at <= $5 THEN EXCLUDED.expires_at ELSE a.expires_at END
+    WHERE a.expires_at <= $5 OR a.attempts < $6
+  `, [action, dimension, digest(key), windowEnd, now, limit]);
+  return counted.rowCount === 1;
+}
+
 export class Accounts {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -55,39 +72,25 @@ export class Accounts {
   private async clearExpired(now: Date) {
     if (now.getTime() < this.nextCleanup) return;
     this.nextCleanup = now.getTime() + 60_000;
-    for (const table of ["account_attempts", "pending_registrations", "account_recovery_tokens", "account_sessions"]) {
+    for (const table of ["account_attempts", "pending_registrations", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens"]) {
       await this.pool.query(`DELETE FROM ${table} WHERE expires_at <= $1`, [now]);
     }
   }
 
-  private async countAttempt(action: AccountAction | "legacy-password", dimension: "ip" | "email" | "legacy-username", key: string, now: Date) {
-    const limit = dimension === "ip" ? 20 : 5;
-    const windowEnd = new Date(now.getTime() + 10 * 60_000);
-    const counted = await this.pool.query(`
-      INSERT INTO account_attempts AS a (action, dimension, key_hash, attempts, expires_at)
-      VALUES ($1, $2, $3, 1, $4)
-      ON CONFLICT (action, dimension, key_hash) DO UPDATE SET
-        attempts = CASE WHEN a.expires_at <= $5 THEN 1 ELSE a.attempts + 1 END,
-        expires_at = CASE WHEN a.expires_at <= $5 THEN EXCLUDED.expires_at ELSE a.expires_at END
-      WHERE a.expires_at <= $5 OR a.attempts < $6
-    `, [action, dimension, digest(key), windowEnd, now, limit]);
-    return counted.rowCount === 1;
-  }
-
-  async allowLegacyAttempt(ip: string, accountId: string, username: string) {
+  async allowLegacyAttempt(ip: string, accountId: string, username: string, action: LegacyAction = "legacy-password") {
     const now = this.now();
     await this.clearExpired(now);
-    if (!await this.countAttempt("legacy-password", "ip", ip, now)) return false;
+    if (!await countAttempt(this.pool, action, "ip", ip, now)) return false;
     const { rows: [holder] } = await this.pool.query<{ verified_email: string }>(
       "SELECT verified_email FROM global_accounts WHERE account_id = $1", [accountId]);
-    if (!holder || !await this.countAttempt("legacy-password", "email", holder.verified_email, now)) return false;
-    return this.countAttempt("legacy-password", "legacy-username", username, now);
+    if (!holder || !await countAttempt(this.pool, action, "email", holder.verified_email, now)) return false;
+    return !username || countAttempt(this.pool, action, "legacy-username", username, now);
   }
 
   async allowAttempt(action: AccountAction, ip: string, submittedEmail: unknown, token: unknown) {
     const now = this.now();
     await this.clearExpired(now);
-    if (!await this.countAttempt(action, "ip", ip, now)) return false;
+    if (!await countAttempt(this.pool, action, "ip", ip, now)) return false;
     // Charge a proposed address only after its requester proves the current password.
     if (action === "change-email") return true;
     let email = canonicalEmail(submittedEmail);
@@ -106,7 +109,7 @@ export class Accounts {
         [digest(token), action]);
       email = proof.rows[0]?.recipient ?? "";
     }
-    return !email || this.countAttempt(action, "email", email, now);
+    return !email || countAttempt(this.pool, action, "email", email, now);
   }
 
   async register(email: string, password: string, locale: string) {
@@ -184,11 +187,11 @@ export class Accounts {
       FROM global_accounts JOIN account_passwords USING (account_id) WHERE account_id = $1
     `, [accountId]);
     if (!account) return { status: "denied" } as const;
-    if (!await this.countAttempt("reauthenticate", "email", account.verified_email, this.now())) {
+    if (!await countAttempt(this.pool, "reauthenticate", "email", account.verified_email, this.now())) {
       return { status: "limited" } as const;
     }
     if (!await matchingCredential(account, password)) return { status: "denied" } as const;
-    if (!await this.countAttempt("change-email", "email", recipient, this.now())) {
+    if (!await countAttempt(this.pool, "change-email", "email", recipient, this.now())) {
       return { status: "limited" } as const;
     }
     const token = newToken();

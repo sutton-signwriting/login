@@ -1420,3 +1420,79 @@ test("a remembered partner session accepts fresh authentication after the issuer
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await until(async () => (await partner.storedSessions()).length === 0);
 });
+
+test("legacy reviews require recent authentication and current global Login authority", async t => {
+  const clock = Date.now();
+  const issuer = await issuerFixture(t, discoveryPartner, "127.0.0.1", clock, false, undefined, { restrictedWebRole: true });
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const reviewer = "11111111-1111-4111-8111-111111111111";
+  const reviewerEmail = "reviewer@example.test";
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale, profile_completed) VALUES ($1,$2,'en',true)",
+    [reviewer, reviewerEmail]);
+  await db.query("INSERT INTO account_passwords VALUES ($1,$2)", [reviewer, await argon2.hash(password)]);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global',$2,'admin')",
+    [reviewer, new URL(issuer.origin).hostname]);
+  for (const name of ["Approve me", "Deny me", "Claimed elsewhere"]) {
+    await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username, password_md5) VALUES ('sp20',$1,md5('synthetic'))", [name]);
+    await db.query(`INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence)
+      VALUES ('sp20',$1,$2,'Synthetic contribution details')`, [name, subject]);
+  }
+  await db.query("UPDATE legacy_claim_accounts SET password_md5 = NULL WHERE legacy_username = 'Claimed elsewhere'");
+  await db.query("INSERT INTO legacy_identities VALUES ('sp20','Claimed elsewhere',$1)", [reviewer]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page, reviewerEmail);
+  const url = issuer.origin + "/en/admin/legacy-claims";
+  assert.equal((await page.goto(url))!.status(), 200);
+  await page.getByRole("link", { name: "Confirm sign-in" }).click();
+  await enterCredentials(page, reviewerEmail);
+  assert.equal(new URL(page.url()).pathname, new URL(url).pathname);
+  assert.equal(new URL(page.url()).searchParams.has("error"), false);
+  const form = (name: string) => page.locator("form").filter({ hasText: name });
+  const first = form("Approve me");
+  const fields = {
+    csrf: await first.locator("[name=csrf]").inputValue(),
+    caseId: await first.locator("[name=caseId]").inputValue(),
+    revision: await first.locator("[name=revision]").inputValue(),
+    outcome: "approved", assessment: "Verified the synthetic contribution", country: "US",
+  };
+  const post = () => page.request.post(url, { form: fields, maxRedirects: 0 });
+  await db.query("UPDATE site_grants SET scope = 'country', country = 'US' WHERE account_id = $1", [reviewer]);
+  assert.equal((await post()).status(), 403);
+  const blocked = await page.request.get(url);
+  assert.equal(blocked.status(), 403);
+  assert.doesNotMatch(await blocked.text(), /Synthetic contribution details/);
+  await db.query("UPDATE site_grants SET scope = 'global', country = NULL, site = 'partner.example.test' WHERE account_id = $1", [reviewer]);
+  assert.equal((await post()).status(), 403);
+  await db.query("UPDATE site_grants SET site = '*' WHERE account_id = $1", [reviewer]);
+  await issuer.setTime(clock + 901_000);
+  assert.equal((await post()).status(), 403);
+  assert.equal((await db.query("SELECT * FROM legacy_review_audit")).rowCount, 0);
+  await page.goto(url);
+  await page.getByRole("link", { name: "Confirm sign-in" }).click();
+  await enterCredentials(page, reviewerEmail);
+  async function decide(name: string, outcome: string, assessment: string) {
+    await form(name).getByLabel("Evidence assessment").fill(assessment);
+    await form(name).locator('button[value="' + outcome + '"]').click();
+  }
+  await decide("Approve me", "unresolved", "More evidence needed");
+  assert.equal((await db.query("SELECT * FROM legacy_identities WHERE account_id = $1", [subject])).rowCount, 0);
+  assert.equal((await post()).status(), 409);
+  await decide("Approve me", "approved", "Verified independent records");
+  await decide("Deny me", "denied", "Records belong to another contributor");
+  await decide("Claimed elsewhere", "approved", "Reviewed competing records");
+  const audit = await db.query("SELECT outcome, assessment, claimant, reviewer, evidence FROM legacy_review_audit ORDER BY event_id");
+  assert.deepEqual(audit.rows.map(r => [r.outcome, r.assessment]), [
+    ["unresolved", "More evidence needed"], ["approved", "Verified independent records"],
+    ["denied", "Records belong to another contributor"], ["conflict", "Reviewed competing records"],
+  ]);
+  assert.ok(audit.rows.every(r => r.claimant === subject && r.reviewer === reviewer && r.evidence === "Synthetic contribution details"));
+  assert.deepEqual((await db.query(`SELECT legacy_username, account_id, password_md5 IS NULL AS cleared FROM legacy_claim_accounts
+    LEFT JOIN legacy_identities USING (source, legacy_username) ORDER BY legacy_username`)).rows,
+    [{ legacy_username: "Approve me", account_id: subject, cleared: true },
+      { legacy_username: "Claimed elsewhere", account_id: reviewer, cleared: true },
+      { legacy_username: "Deny me", account_id: null, cleared: false }]);
+});

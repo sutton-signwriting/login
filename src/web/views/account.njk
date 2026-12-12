@@ -23,6 +23,7 @@
   {% elif pagePath == "/account" %}
     {% include "profile-summary.njk" %}
     <p>{{ messages.accountUuid }} <bdi>{{ accountId }}</bdi></p>
+    {% if reviewClaims %}<p><a href="{{ base }}/admin/legacy-claims">{{ messages.legacyReviews }}</a></p>{% endif %}
     {% if manageGrants %}<p><a href="{{ base }}/admin/grants">{{ messages.manageGrants }}</a></p>{% endif %}
     <p><a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a></p>
     <p><a href="{{ base }}/change-email">{{ messages.changeEmail }}</a></p>
@@ -39,11 +40,28 @@
       <p><label>{{ messages.legacyPassword }} <input type="password" name="password" autocomplete="off" required></label></p>
       <button>{{ messages.connectSignPuddle }}</button>
     </form>
+    <p><a href="{{ base }}/recover-signpuddle">{{ messages.recoverSignPuddle }}</a></p>
     {% if identities.length %}
       <h2>{{ messages.connectedUsernames }}</h2>
       <ul>{% for username in identities %}<li><bdi>{{ username }}</bdi></li>{% endfor %}</ul>
     {% endif %}
     <p><a href="{{ base }}/account">{{ messages.account }}</a></p>
+  {% elif pagePath == "/recover-signpuddle" or pagePath == "/verify-signpuddle" %}
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if submitted %}<p role="status">{{ messages.legacyRecoveryRequested }}</p>{% endif %}
+    <form method="post" action="{{ base }}{{ pagePath }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if pagePath == "/recover-signpuddle" %}
+        <p><label>{{ messages.legacyUsername }} <input name="legacyUsername" autocomplete="off" required></label></p>
+        <p><label>{{ messages.legacyEvidence }} <textarea name="evidence" maxlength="1000"></textarea></label></p>
+        <button>{{ messages.legacyEmailRecovery }}</button>
+        <button name="action" value="review">{{ messages.legacyRequestReview }}</button>
+      {% else %}
+        <input type="hidden" name="token" value="{{ token }}">
+        <button>{{ title }}</button>
+      {% endif %}
+    </form>
+    <p><a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a></p>
   {% elif consent %}
     <p>{% if sharesLocale %}{{ messages.partnerShareLocale }}{% else %}{{ messages.partnerShareId }}{% endif %}</p>
     {% if renewsSession %}<p>{{ messages.partnerRenewal }}</p>{% endif %}
@@ -65,6 +83,7 @@
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ base }}{{ pagePath }}{% endif %}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if pagePath == "/login" and legacyToken %}<input type="hidden" name="legacyToken" value="{{ legacyToken }}">{% endif %}
       {% if pagePath == "/verify" %}
         <input type="hidden" name="token" value="{{ token }}">
       {% else %}

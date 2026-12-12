@@ -1,0 +1,32 @@
+{% extends "layout.njk" %}
+{% block content %}
+  <h1>{{ title }}</h1>
+  {% if authorize %}
+    <p>{{ messages.grantRecentAuthentication }}</p>
+    <p><a href="{{ authorize }}">{{ messages.grantAuthenticate }}</a></p>
+  {% elif problem %}
+    <p role="alert">{{ problem }}</p>
+    <p><a href="{{ path }}">{{ title }}</a></p>
+  {% else %}
+    {% if recorded %}<p role="status">{{ messages.legacyDecisionRecorded }}</p>{% endif %}
+    {% for case in cases %}
+      <form method="post" action="{{ path }}">
+        <fieldset>
+          <legend><bdi>{{ case.legacy_username }}</bdi></legend>
+          <p>{{ messages.accountUuid }} <bdi>{{ case.account_id }}</bdi></p>
+          {% if case.owner %}<p>{{ messages.legacyExistingOwner }} <bdi>{{ case.owner }}</bdi></p>{% endif %}
+          {% if case.evidence %}<blockquote>{{ case.evidence }}</blockquote>{% endif %}
+          {% if case.last_assessment %}<p>{{ messages.legacyPreviousAssessment }}</p><blockquote>{{ case.last_assessment }}</blockquote>{% endif %}
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="caseId" value="{{ case.case_id }}">
+          <input type="hidden" name="revision" value="{{ case.revision }}">
+          <p><label>{{ messages.legacyAssessment }} <textarea name="assessment" maxlength="1000" required></textarea></label></p>
+          <button name="outcome" value="unresolved">{{ messages.legacyUnresolved }}</button>
+          <button name="outcome" value="denied">{{ messages.legacyDeny }}</button>
+          <button name="outcome" value="approved">{{ messages.legacyApprove }}</button>
+        </fieldset>
+      </form>
+    {% else %}<p>{{ messages.legacyNoCases }}</p>{% endfor %}
+  {% endif %}
+  <p><a href="{{ base }}/account">{{ messages.account }}</a></p>
+{% endblock %}

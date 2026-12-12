@@ -11,7 +11,7 @@ type Mutation =
   | { action: "create"; proposed: LocalGrant }
   | { action: "update"; grantId: string; proposed: LocalGrant }
   | { action: "remove"; grantId: string };
-type ActingSession = { token: string; uid: string; accountId: string; authTime: number | undefined };
+export type ActingSession = { token: string; uid: string; accountId: string; authTime: number | undefined };
 
 export function coversSite(grant: SiteGrant, site: string) {
   return grant.site === "*" || grant.site === site;

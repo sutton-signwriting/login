@@ -61,15 +61,20 @@ The first sign-in after verification opens the optional profile. Use **Save** or
 
 From the account page, choose **Connect your existing SignPuddle account** to prove an exact SignPuddle 2.0 username with its original password. Each ten-minute window allows five submissions per claimant’s Verified Email, five per historical username and twenty per IP. The private list on the form shows the holder’s connected usernames.
 
-The account schema keeps imported `sp20` records in `legacy_claim_accounts`. A successful proof writes to `legacy_identities` and clears the corresponding `password_md5` in one transaction. An unsuccessful proof for a known username that the claimant does not already own leaves a pending `legacy_claim_requests` row for the review flow in ticket 16. Repeated attempts by the same claimant reuse that request.
+The account schema keeps imported `sp20` records in `legacy_claim_accounts`. A successful proof writes to `legacy_identities` and clears the corresponding `password_md5` in one transaction. Choose **Recover a SignPuddle username** to request a 20-minute link at the saved address or submit evidence for manual review. Shared addresses, missing proof and conflicting claims go to the review queue. The link must be confirmed while signed in to the requesting Global Account.
+
+On the account page, **Review SignPuddle claims** opens pending requests for a global admin covering the configured Login hostname or all sites. Decisions require sign-in within the past 15 minutes. The reviewer records an evidence assessment and can approve, deny or leave a case unresolved. An existing link keeps its owner. The audit retains the evidence assessed, the reviewer, the time and the outcome.
 
 When installing or upgrading with a non-owner web role, apply these claim permissions as the schema owner after `db/accounts.sql`. Set the psql variable `web_role` to the service role name.
 
 ```sql
-GRANT SELECT (source, legacy_username, password_md5), UPDATE (password_md5)
+GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
   ON legacy_claim_accounts TO :"web_role";
 GRANT SELECT, INSERT ON legacy_identities TO :"web_role";
-GRANT SELECT, INSERT, DELETE ON legacy_claim_requests TO :"web_role";
+GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO :"web_role";
+GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at)
+  ON legacy_recovery_tokens TO :"web_role";
+GRANT SELECT, INSERT ON legacy_review_audit TO :"web_role";
 ```
 
 ## Operator CLI

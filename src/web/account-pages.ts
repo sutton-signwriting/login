@@ -1,3 +1,4 @@
+import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import type Provider from "oidc-provider";
 import type { DelegatedGrants } from "../delegated-grants.js";
@@ -26,7 +27,7 @@ export interface AccountPageServices {
   origin: string | undefined;
   sendMail: SendMail;
   notices: EmailChangeNotices;
-  administration?: { issuer: Provider; grants: DelegatedGrants };
+  administration?: { issuer: Provider; grants: DelegatedGrants; reviews: LegacyReviews };
 }
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
@@ -42,7 +43,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
   };
   const titles: Record<string, string> = {
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
-    "/connect-signpuddle": messages.connectSignPuddle,
+    "/connect-signpuddle": messages.connectSignPuddle, "/recover-signpuddle": messages.recoverSignPuddle,
+    "/verify-signpuddle": messages.verifySignPuddle,
     "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile, ...recoveryTitles,
   };
   const routes = Object.keys(titles);
@@ -116,7 +118,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.resetResult });
   });
 
-  router.get(["/signup", "/login", "/forgot-password", "/recovery-review"], (request, response) => page(request, response));
+  router.get(["/signup", "/login", "/forgot-password", "/recovery-review"], (request, response) => page(request, response, { legacyToken: validToken(request.query.legacyToken) }));
   router.post("/signup", throttle("signup"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     const { password, confirmation } = request.body;
@@ -152,10 +154,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
     return token;
   }
   router.post("/login", throttle("login"), async (request, response) => {
+    const legacyToken = validToken(request.body.legacyToken);
     if (!await signIn(request, response)) {
-      return page(request, response.status(401), { email: canonicalEmail(request.body.email), error: messages.signInFailed });
+      return page(request, response.status(401), { legacyToken, email: canonicalEmail(request.body.email), error: messages.signInFailed });
     }
-    response.redirect(303, base + "/account");
+    response.redirect(303, legacyToken ? base + "/verify-signpuddle?token=" + legacyToken : base + "/account");
   });
   if (issuer) router.use("/partner/:uid", partnerInteraction(issuer, accounts, profiles, locale, signIn, messages, render));
   async function currentProfile(request: Request, response: Response) {
@@ -185,6 +188,47 @@ export function accountPages(locale: string, messages: typeof english, render: R
     else if (typeof password !== "string" || !password) error = messages.passwordRequired;
     if (error) return page(request, response.status(422), { error, identities: await legacyClaims.usernames(current.id) });
     await legacyClaims.prove(current.id, username, password);
+    response.redirect(303, base + "/connect-signpuddle?submitted=1");
+  });
+
+  router.get("/recover-signpuddle", async (request, response) => {
+    if (await currentProfile(request, response)) page(request, response, { submitted: request.query.submitted === "1" });
+  });
+  router.post("/recover-signpuddle", async (request, response) => {
+    const current = await currentProfile(request, response);
+    if (!current) return;
+    const username = request.body.legacyUsername;
+    if (typeof username !== "string" || !username || username.includes("\0")) {
+      return page(request, response.status(422), { error: messages.legacyUsernameRequired });
+    }
+    if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, username, "legacy-recovery")) {
+      return page(request, response.status(429), { problem: messages.tooManyAttempts });
+    }
+    const evidence = request.body.evidence ?? "";
+    if (typeof evidence !== "string" || evidence.includes("\0") || evidence.length > 1000) {
+      return page(request, response.status(422), { error: messages.legacyEvidenceError });
+    }
+    const proof = await legacyClaims.requestRecovery(current.id, username, request.body.action === "review", evidence.trim());
+    if (proof) void sendLink(proof.mailbox, "/verify-signpuddle", proof.token, messages.verifySignPuddle, messages.legacyMailIntro)
+      .catch(() => console.error("Legacy recovery email delivery failed."));
+    response.redirect(303, base + "/recover-signpuddle?submitted=1");
+  });
+  router.get("/verify-signpuddle", async (request, response) => {
+    const token = validToken(request.query.token);
+    const session = browserToken(request, sessionCookie);
+    if (!session || !await accounts.session(session)) {
+      return response.redirect(303, base + "/login" + (token ? "?legacyToken=" + token : ""));
+    }
+    page(request, response, { token });
+  });
+  router.post("/verify-signpuddle", async (request, response) => {
+    const current = await currentProfile(request, response);
+    if (!current) return;
+    if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, "", "legacy-redeem")) {
+      return page(request, response.status(429), { problem: messages.tooManyAttempts });
+    }
+    const token = validToken(request.body.token);
+    if (token) await legacyClaims.redeem(current.id, token);
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
 
@@ -246,9 +290,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
       const region = options?.subdivisions.find(({ code }) => code === shared.region)?.name ?? shared.region;
       location = [country, region].filter(Boolean).join(", ");
     }
+    const admins = await administration?.grants.adminGrants(current.id) ?? [];
     page(request, response, {
       shared, location, username: current.profile.username,
-      accountId: current.id, manageGrants: !!(await administration?.grants.adminGrants(current.id))?.length,
+      accountId: current.id, manageGrants: admins.length > 0, reviewClaims: administration?.reviews.authorized(admins),
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });
   });
