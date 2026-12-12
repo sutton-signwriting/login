@@ -1,6 +1,6 @@
 {% if subdivisions.length %}
   <label for="region">{{ messages.subdivision }}</label>
-  <select id="region" name="region">
+  <select id="region" name="region"{% if regionRequired %} required{% endif %}>
     <option value="">{{ messages.noSelection }}</option>
     {% for option in subdivisions %}
       <option value="{{ option.code }}"{% if option.code == region %} selected{% endif %}>{{ option.name }}</option>

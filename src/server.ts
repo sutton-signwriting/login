@@ -7,6 +7,7 @@ import { LegacyClaims } from "./accounts/legacy-claims.js";
 import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
 import { sendTransactionalMail, type SendMail } from "./accounts/mail.js";
+import { Directory } from "./directory.js";
 import { Places } from "./places/reference.js";
 import { createPages } from "./web/pages.js";
 import { Pool, type PoolConfig } from "pg";
@@ -82,7 +83,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
   const grants = new DelegatedGrants(pool, now);
-  app.use(createPages(new Places(pool), {
+  app.use(createPages(new Places(pool), new Directory(pool), {
     accounts, profiles, legacyClaims: new LegacyClaims(pool, now), origin, sendMail, notices,
     administration: issuer ? { issuer, grants, reviews: new LegacyReviews(pool, grants, new URL(issuer.issuer).hostname, now) } : undefined,
   }));

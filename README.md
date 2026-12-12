@@ -77,6 +77,18 @@ GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_a
 GRANT SELECT, INSERT ON legacy_review_audit TO :"web_role";
 ```
 
+## Enable Directory Entry submissions
+
+After applying `db/accounts.sql` and importing the geographic references, run `psql -v ON_ERROR_STOP=1 -f db/directory.sql`. As the schema owner, grant these permissions when using a separate web database role. Set the psql variable `web_role` to the runtime role name.
+
+```sql
+GRANT SELECT ON place_countries, place_subdivisions, public_directory_entries TO :"web_role";
+GRANT INSERT (entry_id, submitter_id, name, category, country, region, description, website, evidence),
+      SELECT (entry_id, submitter_id, status) ON directory_entries TO :"web_role";
+```
+
+Choose **Submit a place for review** on the account page. Use **Update subdivisions** after selecting a country. The confirmation page shows that the submission is pending. Visitors can open the public directory at `/en/directory`.
+
 ## Operator CLI
 
 On Nexus, connect over SSH as an individually identified Unix operator. Build Login, apply `db/accounts.sql`, `db/oidc.sql`, import places, then apply `db/site-grants.sql` and `db/operator.sql` to the intended Login database. Use the same sequence for an upgrade. The CLI reads the normal PostgreSQL connection settings. Mail uses the same HTTPS origin, sender and transactional mail settings as Login. The audit identity comes from the effective Unix account, so run the CLI under the operator's own identity.

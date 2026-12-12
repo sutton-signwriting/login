@@ -4,6 +4,8 @@ import { Router, type ErrorRequestHandler, type Request, type Response } from "e
 import metadata from "./locales.json" with { type: "json" };
 import { pageContext, templates } from "./localization.js";
 
+import type { Directory } from "../directory.js";
+import { directoryPages } from "./directory-pages.js";
 import { Places } from "../places/reference.js";
 import { localizedPlaceOptions, placeSelectionError } from "./place-options.js";
 import { signWritingAssets } from "./signwriting-name.js";
@@ -24,7 +26,7 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   };
 }
 
-export function createPages(places: Places, services: AccountPageServices) {
+export function createPages(places: Places, directory: Directory, services: AccountPageServices) {
   const { accounts, administration } = services;
   const pages = Router();
   const issuer = administration?.issuer;
@@ -46,6 +48,7 @@ export function createPages(places: Places, services: AccountPageServices) {
     });
 
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
+    pages.use(base, directoryPages(context, accounts, directory, placeOptions));
     if (administration) {
       const admin = { accounts, ...administration };
       pages.use(base, grantPages(context, admin, placeOptions), legacyReviewPages(context, admin, administration.reviews));

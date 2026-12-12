@@ -26,6 +26,7 @@
     <p>{{ messages.accountUuid }} <bdi>{{ accountId }}</bdi></p>
     {% if reviewClaims %}<p><a href="{{ base }}/admin/legacy-claims">{{ messages.legacyReviews }}</a></p>{% endif %}
     {% if manageGrants %}<p><a href="{{ base }}/admin/grants">{{ messages.manageGrants }}</a></p>{% endif %}
+    <p><a href="{{ base }}/directory/submit">{{ messages.directorySubmit }}</a></p>
     <p><a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a></p>
     <p><a href="{{ base }}/change-email">{{ messages.changeEmail }}</a></p>
     <form method="post" action="{{ base }}/logout">
