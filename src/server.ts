@@ -5,6 +5,7 @@ import { DelegatedGrants } from "./delegated-grants.js";
 import express from "express";
 import { LegacyClaims } from "./accounts/legacy-claims.js";
 import { activityTelemetry } from "./activity-telemetry.js";
+import { ActivityMap } from "./activity-map.js";
 import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
 import { sendTransactionalMail, type SendMail } from "./accounts/mail.js";
@@ -87,7 +88,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const notices = new EmailChangeNotices(pool, sendMail);
   const grants = new DelegatedGrants(pool, now);
   const directory = new Directory(pool, grants, origin ? new URL(origin).hostname : "login.signwriting.org", now);
-  app.use(createPages(new Places(pool), directory, {
+  app.use(createPages(new Places(pool), directory, new ActivityMap(pool, now), {
     accounts, profiles, legacyClaims: new LegacyClaims(pool, now), origin, sendMail, notices,
     administration: issuer ? { issuer, grants, reviews: new LegacyReviews(pool, grants, new URL(issuer.issuer).hostname, now) } : undefined,
   }));

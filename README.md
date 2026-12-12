@@ -269,6 +269,12 @@ The date is a UTC calendar day from 00:00 UTC inclusive to the next midnight exc
 
 HTTP 204 confirms that Login stored the count. Resend the same date, geographic code, site and metric to replace that count, including with zero. Missing or invalid credentials return 401, a site mismatch returns 403, and invalid report fields return 422.
 
+## Browse the activity map
+
+The public map is available at `/en/map` and under the other locale prefixes. Import the geographic references and apply both `db/accounts.sql` and `db/activity-telemetry.sql` before serving the map. The Login database role needs read access to those geographic references, Global Account locations and Activity Telemetry. The map works without partner registrations, with missing activity treated as zero.
+
+Country geometry comes from [Natural Earth 110m Admin 0 Countries](https://www.naturalearthdata.com/downloads/110m-cultural-vectors/110m-admin-0-countries/), which is in the [public domain](https://www.naturalearthdata.com/about/terms-of-use/). The [source manifest](vendor/natural-earth/map-source.json) pins the upstream revision and SHA-256 digest. Countries without a matching boundary at this scale remain selectable from the country list.
+
 ## Tests
 
 Run `npx playwright install chromium` after `npm ci`. Run `npm test` as a non-root user with PostgreSQL server binaries and OpenSSL installed. Tests create disposable database clusters over private Unix sockets and remove them afterward. Set `POSTGRES_BIN` to the directory containing `initdb` and `pg_ctl` if `pg_config --bindir` does not locate them.

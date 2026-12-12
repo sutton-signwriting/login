@@ -81,6 +81,18 @@
   "locationTooLarge": "O envio da seleção de local é muito grande.",
   "locationUnavailable": "A seleção de local está temporariamente indisponível.",
   "retryLocation": "Abra novamente a seleção de local.",
+  "activityMap": "Mapa de atividade",
+  "activityMapUnavailable": "O mapa de atividade está temporariamente indisponível.",
+  "activityShade": "Nível de atividade",
+  "showRegion": "Mostrar subdivisão",
+  "mapGeometry": "Geometria do mapa de",
+  "publicDomain": "Domínio público",
+  "activityShades": {
+    "neutral": "Neutro",
+    "low": "Baixo",
+    "medium": "Médio",
+    "high": "Alto"
+  },
   "locationSources": "Dados geográficos e nomes de países",
   "signup": "Criar conta",
   "login": "Entrar",

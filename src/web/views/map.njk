@@ -1,0 +1,96 @@
+{% extends "layout.njk" %}
+{% set title = messages.activityMap %}
+{% set labels = messages.activityShades %}
+{% macro countryShape(shape) %}
+  <path{% if shape.code %} data-country="{{ shape.code }}"{% endif %} data-shade="{{ shape.shade }}" d="{{ shape.path }}">
+    <title>{{ shape.name }} · {{ labels[shape.shade] }}</title>
+  </path>
+{% endmacro %}
+{% block head %}
+  <style>
+    #activity-world { display: block; width: min(100%, 60rem); height: auto; background: #edf5fa; }
+    #activity-world path { fill: var(--shade); fill-rule: evenodd; stroke: #465d68; stroke-width: .6; vector-effect: non-scaling-stroke; }
+    #activity-world a:is(:hover, :focus-visible) path, #activity-world .map-highlight {
+      stroke: #15242d;
+      stroke-width: 2;
+    }
+    [data-shade="neutral"] { --shade: #d4d9dc; }
+    [data-shade="low"] { --shade: #abdacf; }
+    [data-shade="medium"] { --shade: #4ca597; }
+    [data-shade="high"] { --shade: #08685b; }
+    .map-legend { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: 0; list-style: none; }
+    .map-legend span { display: inline-block; background: var(--shade); border: 1px solid #465d68; width: .8em; height: .8em; }
+    #map-selection :is(th, td) { padding: .25em .75em; text-align: start; }
+    #map-selection tr[aria-current="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+  </style>
+{% endblock %}
+{% block content %}
+  <h1>{{ messages.activityMap }}</h1>
+  {% if unavailable %}
+    <p role="alert">{{ messages.activityMapUnavailable }}</p>
+  {% else %}
+    <form method="get" action="{{ base }}/map#map-selection">
+      <label for="map-country">{{ messages.country }}</label>
+      <select id="map-country" name="country" required>
+        <option value="">{{ messages.noSelection }}</option>
+        {% for country in countries %}
+          <option value="{{ country.code }}"{% if selectedCountry.code == country.code %} selected{% endif %}>{{ country.name }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit">{{ messages.useCountry }}</button>
+    </form>
+    <svg id="activity-world" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="group" aria-label="{{ messages.activityMap }}">
+      {% for shape in shapes %}
+        {% if shape.selectable %}
+          <a href="{{ base }}/map?country={{ shape.code }}#map-selection" aria-label="{{ shape.name }} · {{ labels[shape.shade] }}">
+            {{ countryShape(shape) }}
+          </a>
+        {% else %}
+          {{ countryShape(shape) }}
+        {% endif %}
+      {% endfor %}
+    </svg>
+    <ul class="map-legend" aria-label="{{ messages.activityShade }}">
+      {% for shade in ["neutral", "low", "medium", "high"] %}
+        <li><span data-shade="{{ shade }}" aria-hidden="true"></span> {{ labels[shade] }}</li>
+      {% endfor %}
+    </ul>
+
+    <section id="map-selection" tabindex="-1">
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+      {% if selectedCountry %}
+        <h2>{{ selectedCountry.name }}</h2>
+        <p data-shade="{{ countryShade }}">{{ messages.activityShade }} · {{ labels[countryShade] }}</p>
+        {% if regions.length %}
+          <form method="get" action="{{ base }}/map#map-selection">
+            <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+            <label for="map-region">{{ messages.subdivision }}</label>
+            <select id="map-region" name="region">
+              <option value="">{{ messages.noSelection }}</option>
+              {% for option in regions %}
+                <option value="{{ option.code }}"{% if region == option.code %} selected{% endif %}>{{ option.name }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit">{{ messages.showRegion }}</button>
+          </form>
+          <table>
+            <thead><tr><th scope="col">{{ messages.subdivision }}</th><th scope="col">{{ messages.activityShade }}</th></tr></thead>
+            <tbody>
+              {% for option in regions %}
+                <tr id="region-{{ option.code }}" data-shade="{{ option.shade }}"{% if region == option.code %} aria-current="true"{% endif %}>
+                  <th scope="row">{{ option.name }}</th><td>{{ labels[option.shade] }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p>{{ messages.noSubdivisions }}</p>
+        {% endif %}
+      {% endif %}
+    </section>
+    {% include "location-sources.njk" %}
+    <p>{{ messages.mapGeometry }} <a href="https://www.naturalearthdata.com/downloads/110m-cultural-vectors/110m-admin-0-countries/">Natural Earth</a>
+      (<a href="https://www.naturalearthdata.com/about/terms-of-use/">{{ messages.publicDomain }}</a>).</p>
+    <script type="module" src="/assets/activity-map-picker.js"></script>
+  {% endif %}
+{% endblock %}

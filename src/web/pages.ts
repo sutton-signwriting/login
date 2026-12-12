@@ -6,7 +6,9 @@ import metadata from "./locales.json" with { type: "json" };
 import { pageContext, templates } from "./localization.js";
 
 import type { Directory } from "../directory.js";
+import type { ActivityMap } from "../activity-map.js";
 import { directoryPages } from "./directory-pages.js";
+import { mapPage } from "./map-page.js";
 import { Places } from "../places/reference.js";
 import { localizedPlaceOptions, placeSelectionError } from "./place-options.js";
 import { signWritingAssets } from "./signwriting-name.js";
@@ -27,7 +29,7 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   };
 }
 
-export function createPages(places: Places, directory: Directory, services: AccountPageServices) {
+export function createPages(places: Places, directory: Directory, activityMap: ActivityMap, services: AccountPageServices) {
   const { accounts, administration } = services;
   const pages = Router();
   const issuer = administration?.issuer;
@@ -35,6 +37,8 @@ export function createPages(places: Places, directory: Directory, services: Acco
 
   const pickerScript = fileURLToPath(new URL("./location-picker.js", import.meta.url));
   pages.get("/assets/location-picker.js", (_request, response) => response.sendFile(pickerScript));
+  const mapScript = fileURLToPath(new URL("./activity-map-picker.js", import.meta.url));
+  pages.get("/assets/activity-map-picker.js", (_request, response) => response.sendFile(mapScript));
   pages.get("/", (_request, response) => response.redirect(`/${metadata.defaultLocale}/`));
 
   for (const locale of metadata.locales) {
@@ -49,6 +53,7 @@ export function createPages(places: Places, directory: Directory, services: Acco
     });
 
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
+    pages.get(base + "/map", mapPage(context, placeOptions, activityMap));
     pages.use(base, directoryPages(context, accounts, directory, placeOptions));
     if (administration) {
       const admin = { accounts, ...administration };

@@ -78,6 +78,18 @@
   "locationTooLarge": "The location submission is too large.",
   "locationUnavailable": "The location picker is temporarily unavailable.",
   "retryLocation": "Open the location picker again.",
+  "activityMap": "Activity map",
+  "activityMapUnavailable": "The activity map is temporarily unavailable.",
+  "activityShade": "Activity shade",
+  "showRegion": "Show subdivision",
+  "mapGeometry": "Map geometry from",
+  "publicDomain": "Public domain",
+  "activityShades": {
+    "neutral": "Neutral",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High"
+  },
   "locationSources": "Geographic data and country names",
   "signup": "Create account",
   "partnerRenewal": "This site can keep you signed in until your application session expires.",
