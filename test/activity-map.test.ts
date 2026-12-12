@@ -93,6 +93,8 @@ test("visitors browse public Activity Telemetry shades", async (t) => {
     await pool.query("TRUNCATE activity_telemetry");
     await accounts(100);
     await report("BR", 49);
+    await report("BR-SP", 1);
+    expectShades(await pageHtml(), "low", "low");
     await report("BR-SP", 500);
     expectShades(await pageHtml(), "low", "high");
 
@@ -121,12 +123,12 @@ test("visitors browse public Activity Telemetry shades", async (t) => {
 
   await t.test("browser selection and public text agree with and without JavaScript", async () => {
     await pool.query("TRUNCATE activity_telemetry");
-    await accounts(4, 21);
-    await report("BR-SP", 5237, "2026-03-02");
     const browser = await chromium.launch();
     try {
       let serverHtml: string | undefined;
       for (const javaScriptEnabled of [false, true]) {
+        await accounts(4, 21);
+        await report("BR-SP", 5237, "2026-03-02");
         const context = await browser.newContext({ javaScriptEnabled });
         try {
           const page = await context.newPage();
@@ -154,6 +156,16 @@ test("visitors browse public Activity Telemetry shades", async (t) => {
           assert.doesNotMatch(html, /5237|synthetic-\d+@example\.test|unlocated@example\.test|partner\.example\.test|account.band|activity.band|residual/i);
           if (serverHtml !== undefined) assert.equal(html, serverHtml);
           serverHtml = html;
+
+          // Swap the component bands while preserving the country's final medium shade
+          // and the region's neutral shade. The public output should be identical.
+          const rendered = await page.content();
+          await accounts(1, 99);
+          await report("BR-SP", 50, "2026-03-02");
+          const updated = await page.reload();
+          assert.ok(updated);
+          assert.equal(await updated.text(), html);
+          assert.equal(await page.content(), rendered);
 
           await page.getByRole("link", { name: "United States · Neutral", exact: true }).press("Enter");
           await page.getByRole("heading", { name: "United States", exact: true }).waitFor();

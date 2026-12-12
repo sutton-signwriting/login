@@ -1,9 +1,9 @@
 {% extends "layout.njk" %}
 {% set title = messages.activityMap %}
 {% set labels = messages.activityShades %}
-{% macro countryShape(shape) %}
+{% macro countryShape(shape, label) %}
   <path{% if shape.code %} data-country="{{ shape.code }}"{% endif %} data-shade="{{ shape.shade }}" d="{{ shape.path }}">
-    <title>{{ shape.name }} · {{ labels[shape.shade] }}</title>
+    <title>{{ label }}</title>
   </path>
 {% endmacro %}
 {% block head %}
@@ -41,12 +41,13 @@
     </form>
     <svg id="activity-world" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="group" aria-label="{{ messages.activityMap }}">
       {% for shape in shapes %}
+        {% set label = shape.name + " · " + labels[shape.shade] %}
         {% if shape.selectable %}
-          <a href="{{ base }}/map?country={{ shape.code }}#map-selection" aria-label="{{ shape.name }} · {{ labels[shape.shade] }}">
-            {{ countryShape(shape) }}
+          <a href="{{ base }}/map?country={{ shape.code }}#map-selection" aria-label="{{ label }}">
+            {{ countryShape(shape, label) }}
           </a>
         {% else %}
-          {{ countryShape(shape) }}
+          {{ countryShape(shape, label) }}
         {% endif %}
       {% endfor %}
     </svg>
