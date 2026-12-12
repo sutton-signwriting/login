@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-sol` (reasoning effort: medium, default)
+
 **Implementation:** `0d07236`
 
 **Recommended model tier:** default sol
