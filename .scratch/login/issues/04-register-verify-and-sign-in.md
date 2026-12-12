@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: Argon2id, email verification tokens, anti-enumeration, rate limiting)
+
 **Implementation:** `7e9de84`
 
 **Recommended model tier:** astra — security-sensitive
