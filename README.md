@@ -99,14 +99,14 @@ Run staging at `https://login-test.signwriting.org` as `svc-login-test` with its
 
 ID and access tokens last 10 minutes. Login ends its issuer session after 8 hours from password authentication or 2 hours from the last user activity, whichever comes first. Token exchanges, UserInfo and silent authorization leave these deadlines unchanged.
 
-Eligible applications can request the optional `remember_session` scope at sign-in. Login asks for fresh consent for each such request. After the user confirms a non-shared device, they can check **Remember me on this device**. The partner reads the granted scope from the authenticated token response. An absent scope selects the default session.
+A registered partner can request the optional `remember_session` scope at sign-in for eligible users. Login offers the choice to verified Global Accounts when the partner requests that scope. Login asks for fresh consent for each such request. After the user confirms a non-shared device, they can check **Remember me on this device**. The partner reads the granted scope from the authenticated token response. An absent scope selects the default session.
 
 | Application session | Absolute limit from verified ID token `auth_time` | Idle limit from last user activity |
 | --- | --- | --- |
 | Default | 8 hours | 2 hours |
 | Granted `remember_session` | 7 days | 24 hours |
 
-Keep the original sign-in time, session mode and last user activity on the application server. Check the earlier deadline before each use, including background renewal when enabled. Update last activity only for user activity on a live session. Use a browser-session cookie by default. For an opted-in session, cap cookie persistence at the remaining absolute lifetime.
+Keep the original sign-in time, session mode and last user activity on the application server. Check the earlier deadline before each use, including background renewal when enabled. Update last activity only for user activity on a live session. Bind silent authorization callbacks to the existing session and retain its timestamps and device choice. Use a browser-session cookie by default. For an opted-in session, cap cookie persistence at the remaining absolute lifetime.
 
 Before grant changes, review decisions and administrative deletes, request `max_age=900` through the authorization endpoint. Bind the transaction to the existing application session. Validate the ID token with the same issuer, subject and request bindings, including `maxAge: 900` with `openid-client`. At mutation time require the verified `auth_time` to be at most 900 seconds old and no later than the current time. Step-up preserves the application's original absolute deadline. Ordinary writes need a live session. The synthetic partner exercises these flows using the shared checks in `src/oidc/session-policy.ts`.
 

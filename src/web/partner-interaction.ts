@@ -43,13 +43,13 @@ export function partnerInteraction(provider: Provider, accounts: Accounts, profi
     const client = await provider.Client.find(clientId);
     if (!client || !["login", "consent"].includes(prompt.name)) return res.sendStatus(400);
     const consent = prompt.name === "consent";
-    const missing = prompt.details.missingOIDCScope;
-    const offerRemember = consent && Array.isArray(missing) && missing.includes(rememberScope);
+    const requestedScopes = new Set(String(params.scope).split(" "));
+    const offerRemember = consent && requestedScopes.has(rememberScope);
     const title = consent ? messages.partnerContinue.replace("{site}", String(client.site)) : messages.login;
     function page(status = 200, error?: string) {
       res.status(status).send(render({ title, consent, offerRemember, partner: client!.site, formAction: req.baseUrl,
         privateDevice: prompt.details.privateDeviceConfirmed === true,
-        sharesLocale: String(params.scope).split(" ").includes("profile"), pagePath: "/login",
+        sharesLocale: requestedScopes.has("profile"), pagePath: "/login",
         csrf: formToken(req, res), error }));
     }
     if (req.method === "GET") return page();
@@ -67,10 +67,14 @@ export function partnerInteraction(provider: Provider, accounts: Accounts, profi
       const grant = grantId ? await provider.Grant.find(grantId) :
         new provider.Grant({ accountId: session.accountId, clientId });
       if (!grant) return res.sendStatus(400);
-      if (Array.isArray(missing)) grant.addOIDCScope(missing.join(" "));
       if (offerRemember && !(prompt.details.privateDeviceConfirmed === true && req.body.remember === "yes")) {
-        grant.rejectOIDCScope(rememberScope);
+        // Narrow only this authorization code. Other sessions still use the same client grant.
+        requestedScopes.delete(rememberScope);
+        interaction.params.scope = [...requestedScopes].join(" ");
+        await interaction.persist();
       }
+      const missing = prompt.details.missingOIDCScope;
+      if (Array.isArray(missing)) grant.addOIDCScope(missing.filter(scope => requestedScopes.has(scope)));
       return provider.interactionFinished(req, res, { consent: { grantId: await grant.save() } });
     }
     if (!await accounts.allowAttempt("login", req.ip ?? "", req.body.email, undefined)) return page(429, messages.tooManyAttempts);

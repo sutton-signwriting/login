@@ -7,9 +7,12 @@ import { parseCookie } from "cookie";
 import * as oidc from "openid-client";
 import { httpsOrigin } from "./oidc-https.js";
 
+type ContinuedAuthorization = { sessionId: string; purpose: "step-up" | "silent" };
+
 interface PartnerSession extends ApplicationSession {
   config: oidc.Configuration;
   accessToken: string;
+  accessExpiresAt: number;
   sub: string;
   account: string;
   recentAuthTime?: number;
@@ -23,21 +26,24 @@ export async function testPartner(t: TestContext) {
   const app = express();
   const { origin } = await httpsOrigin(t, "127.0.0.3", app);
   const issuers = new Map<string, oidc.Configuration>();
-  const pending = new Map<string, { config: oidc.Configuration; verifier: string; state: string; nonce: string; stepUp?: string }>();
+  const pending = new Map<string, {
+    config: oidc.Configuration; verifier: string; state: string; nonce: string; continuation?: ContinuedAuthorization;
+  }>();
   const sessions = new Map<string, PartnerSession>();
   const accounts = new Map<string, string>();
   const cookie = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
 
-  async function authorize(req: Request, res: ExpressResponse, config: oidc.Configuration, stepUp?: string) {
+  async function authorize(req: Request, res: ExpressResponse, config: oidc.Configuration, continuation?: ContinuedAuthorization) {
     const verifier = oidc.randomPKCECodeVerifier();
     const state = oidc.randomState();
     const nonce = oidc.randomNonce();
     const transaction = randomUUID();
-    pending.set(transaction, { config, verifier, state, nonce, stepUp });
+    pending.set(transaction, { config, verifier, state, nonce, continuation });
     res.cookie("__Host-transaction", transaction, cookie).redirect(303, oidc.buildAuthorizationUrl(config, {
       ...(typeof req.query.lang === "string" ? { ui_locales: req.query.lang } : {}),
-      ...(stepUp ? { max_age: String(recentAuthenticationAge) } : {}),
-      scope: !stepUp && req.query.device === "choose" ? "openid profile " + rememberScope : "openid profile",
+      ...(continuation?.purpose === "step-up" ? { max_age: String(recentAuthenticationAge) } : {}),
+      ...(continuation?.purpose === "silent" ? { prompt: "none" } : {}),
+      scope: !continuation && req.query.device === "choose" ? "openid profile " + rememberScope : "openid profile",
       redirect_uri: origin + "/callback", response_type: "code", state, nonce,
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier), code_challenge_method: "S256",
     }).href);
@@ -50,21 +56,26 @@ export async function testPartner(t: TestContext) {
     pending.delete(transaction);
     if (!binding) return res.sendStatus(400);
     try {
-      const { config, verifier, state, nonce } = binding;
+      const { config, verifier, state, nonce, continuation } = binding;
       const tokens = await oidc.authorizationCodeGrant(config, new URL(req.originalUrl, origin), {
         pkceCodeVerifier: verifier, expectedState: state, expectedNonce: nonce, idTokenExpected: true,
-        ...(binding.stepUp ? { maxAge: recentAuthenticationAge } : {}),
+        ...(continuation?.purpose === "step-up" ? { maxAge: recentAuthenticationAge } : {}),
       });
       const { iss, sub, auth_time: signedInAt } = tokens.claims()!;
       const now = Math.floor(Date.now() / 1000);
       if (typeof signedInAt !== "number" || !Number.isSafeInteger(signedInAt) || signedInAt > now) return res.sendStatus(400);
-      if (binding.stepUp) {
-        const session = currentSession(req, "user");
-        if (sessionId(req) !== binding.stepUp || session?.config !== config || session.sub !== sub ||
-            !hasRecentAuthentication(signedInAt, now)) return res.sendStatus(403);
-        session.recentAuthTime = signedInAt;
-        session.accessToken = tokens.access_token;
-        return res.redirect(303, "/account");
+      const access = { accessToken: tokens.access_token, accessExpiresAt: now + (tokens.expires_in ?? 0) };
+      if (continuation) {
+        const session = currentSession(req, "background");
+        if (sessionId(req) !== continuation.sessionId || session?.config !== config || session.sub !== sub) {
+          return res.sendStatus(403);
+        }
+        if (continuation.purpose === "step-up") {
+          if (!hasRecentAuthentication(signedInAt, now)) return res.sendStatus(403);
+          session.recentAuthTime = signedInAt;
+        }
+        Object.assign(session, access);
+        return continuation.purpose === "silent" ? res.sendStatus(204) : res.redirect(303, "/account");
       }
       const remembered = tokens.scope?.split(" ").includes(rememberScope) === true;
       const timing = { signedInAt, lastActivity: now, remembered };
@@ -73,7 +84,7 @@ export async function testPartner(t: TestContext) {
       const account = accounts.get(reference) ?? randomUUID();
       accounts.set(reference, account);
       const session = randomUUID();
-      sessions.set(session, { ...timing, config, sub, account, accessToken: tokens.access_token });
+      sessions.set(session, { ...timing, ...access, config, sub, account });
       const persistence = remembered ? { maxAge: (signedInAt + rememberedLimits.absolute - now) * 1000 } : {};
       res.cookie("__Host-partner", session, { ...cookie, ...persistence }).redirect(303, "/account");
     } catch {
@@ -100,12 +111,19 @@ export async function testPartner(t: TestContext) {
     res.sendStatus(session ? 204 : 401);
   });
 
+  app.post("/silent", (req, res) => {
+    if (req.get("origin") !== origin) return res.sendStatus(403);
+    const session = currentSession(req, "background");
+    if (!session) return res.sendStatus(401);
+    return authorize(req, res, session.config, { sessionId: sessionId(req), purpose: "silent" });
+  });
+
   app.post(["/grant-change", "/review-decision", "/admin-delete"], (req, res) => {
     if (req.get("origin") !== origin) return res.sendStatus(403);
     const session = currentSession(req, "user");
     if (!session) return res.sendStatus(401);
     if (!hasRecentAuthentication(session.recentAuthTime, Math.floor(Date.now() / 1000))) {
-      return authorize(req, res, session.config, sessionId(req));
+      return authorize(req, res, session.config, { sessionId: sessionId(req), purpose: "step-up" });
     }
     res.sendStatus(204);
   });
@@ -113,7 +131,17 @@ export async function testPartner(t: TestContext) {
   app.get("/account", async (req, res) => {
     const session = currentSession(req, "user");
     if (!session) return res.sendStatus(401);
-    const profile = await oidc.fetchUserInfo(session.config, session.accessToken, session.sub);
+    let profile: oidc.UserInfoResponse = { sub: session.sub };
+    if (Math.floor(Date.now() / 1000) < session.accessExpiresAt) {
+      try {
+        profile = await oidc.fetchUserInfo(session.config, session.accessToken, session.sub);
+      } catch (error) {
+        // A session-bound token can expire with Login while the partner session remains live.
+        if (!(error instanceof oidc.WWWAuthenticateChallengeError && error.status === 401 &&
+            error.cause.some(c => c.scheme === "bearer" && c.parameters.error === "invalid_token"))) throw error;
+        session.accessExpiresAt = 0;
+      }
+    }
     res.json({ account: session.account, iss: session.config.serverMetadata().issuer, profile });
   });
 

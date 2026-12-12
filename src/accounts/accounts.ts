@@ -10,6 +10,12 @@ const verificationLifetime = 20 * 60 * 1000;
 // Run the same password check for a missing credential. This digest cannot grant access.
 const dummyHash = "$argon2id$v=19$m=65536,t=3,p=4$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
+// Both Login pages and native OIDC artifacts use this account session deadline.
+export function liveAccountSession(at: "$2" | "$3") {
+  return `account_sessions.expires_at > ${at} AND account_sessions.last_activity >
+    ${at}::timestamptz - ${defaultLimits.idle} * interval '1 second'`;
+}
+
 export function canonicalEmail(value: unknown) {
   if (typeof value !== "string") return "";
   const email = value.trim().toLowerCase();
@@ -255,12 +261,12 @@ export class Accounts {
   }
 
   async session(token: string, activity: "user" | "background" = "user") {
-    const live = "token_hash = $1 AND expires_at > $2 AND last_activity > $2::timestamptz - $3 * interval '1 second'";
+    const live = `token_hash = $1 AND ${liveAccountSession("$2")}`;
     const query = activity === "background"
       ? `SELECT account_id FROM account_sessions WHERE ${live}`
       : `UPDATE account_sessions SET last_activity = GREATEST(last_activity, $2::timestamptz)
          WHERE ${live} RETURNING account_id`;
-    const result = await this.pool.query<{ account_id: string }>(query, [digest(token), this.now(), defaultLimits.idle]);
+    const result = await this.pool.query<{ account_id: string }>(query, [digest(token), this.now()]);
     return result.rows[0]?.account_id;
   }
 

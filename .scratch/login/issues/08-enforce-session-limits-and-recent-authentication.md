@@ -28,4 +28,9 @@ Use synthetic fixtures only. Never read, copy, or derive fixtures from real `sec
 - A JavaScript-disabled browser exercised shared-device consent and an explicit remembered-session opt-in with a synthetic confidential partner.
 - A controlled clock exercised token expiry, absolute and idle cutoffs, background requests, and the issuer cap during remembered application use. A session-bound access token expired with its idle issuer session.
 - The partner continued ordinary writing after 15 minutes. Grant changes, review decisions and administrative deletes required a bound `max_age=900` flow. A delayed callback with stale `auth_time` failed.
-- Typechecking and all 37 tests passed with isolated PostgreSQL databases. Ticket 09 implements refresh-token issuance and rotation using these session deadlines.
+- Typechecking and all 39 tests passed with isolated PostgreSQL databases. Ticket 09 covers refresh-token issuance and rotation using these session deadlines.
+
+## Review
+
+- Standards review found that repeat consent replaced the client grant, interactive SSO missed the issuer activity update, and two SQL queries defined the same idle cutoff. Consent now narrows the current authorization request, interactive SSO records user activity, and both queries share the expiry predicate.
+- Spec review confirmed the grant issue and found that a silent callback could start a new application session and that the partner account page depended on a live access token. Silent callbacks now update credentials on the bound session. The account page uses its verified local subject when the token expires, including early expiry with the issuer session.

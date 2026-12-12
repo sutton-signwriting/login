@@ -61,12 +61,17 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
   policy.get("login")!.checks.add(new interactionPolicy.Check("account_session", "Sign in again", "login_required", async ctx => {
     if (!ctx.oidc.session?.accountId) return false; // The native no_session check handles this case.
     const token = browserToken(ctx.req, sessionCookie);
-    if (!token || await accounts.session(token, "background") !== ctx.oidc.session.accountId) return true;
+    const activity = ctx.oidc.prompts.has("none") ? "background" : "user";
+    if (!token || await accounts.session(token, activity) !== ctx.oidc.session.accountId) return true;
     if (ctx.oidc.result?.login) {
       return !await accounts.bindIssuerSession(ctx.oidc.session.uid, token, ctx.oidc.session.accountId);
     }
     return false;
   }));
+  policy.get("consent")!.checks.add(new interactionPolicy.Check(
+    "remember_session", "Choose whether to remember this application session", "consent_required",
+    ctx => ctx.oidc.requestParamOIDCScopes.has(rememberScope) && !ctx.oidc.result?.consent,
+  ));
   const provider = new Provider(origin, {
     clockTolerance: 0,
     jwks, adapter: name => postgresAdapter(pool, name),
@@ -79,12 +84,6 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     clientAuthMethods: ["client_secret_basic"],
     responseTypes: ["code"],
     scopes: ["openid", "profile", rememberScope],
-    async loadExistingGrant(ctx) {
-      // A remembered session needs its own affirmative consent on this device.
-      const id = ctx.oidc.result?.consent?.grantId ?? (ctx.oidc.requestParamOIDCScopes.has(rememberScope)
-        ? undefined : ctx.oidc.session?.grantIdFor(String(ctx.oidc.params?.client_id)));
-      return id ? ctx.oidc.provider.Grant.find(id) : undefined;
-    },
     claims: { openid: ["sub"], profile: ["locale"] },
     async findAccount(_ctx, sub) {
       const profile = await profiles.get(sub);

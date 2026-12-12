@@ -274,23 +274,22 @@ test("issuer tokens last ten minutes and silent authorization leaves the issuer 
   assert.equal((await userInfo()).status, 200);
   await advance(600);
   assert.equal((await userInfo()).status, 401);
-  async function silentAuthorization() {
-    const response = await page.request.get(partner.origin + "/start/login", { maxRedirects: 0 });
-    const url = new URL(response.headers().location);
-    url.searchParams.set("prompt", "none");
-    const result = await page.request.get(url.href, { maxRedirects: 0 });
-    return new URL(result.headers().location);
-  }
   await advance(7199);
-  const callback = await silentAuthorization();
+  const headers = { origin: partner.origin };
+  const started = await page.request.post(partner.origin + "/silent", { headers, maxRedirects: 0 });
+  assert.equal(started.status(), 303);
+  const authorize = started.headers().location;
+  assert.equal(new URL(authorize).searchParams.get("prompt"), "none");
+  const authorized = await page.request.get(authorize, { maxRedirects: 0 });
+  const callback = new URL(authorized.headers().location);
   assert.ok(callback.searchParams.has("code"));
-  await page.goto(callback.href);
-  assert.equal(page.url(), partner.origin + "/account");
-  const latest = [...partner.sessions.values()].at(-1)!;
-  const boundToken = { headers: { Authorization: "Bearer " + latest.accessToken } };
+  assert.equal((await page.request.get(callback.href)).status(), 204);
+  assert.equal((await userInfo()).status, 200);
   await advance(7200);
-  assert.equal((await issuer.request(config.serverMetadata().userinfo_endpoint!, boundToken)).status, 401);
-  assert.ok(["login_required", "interaction_required"].includes((await silentAuthorization()).searchParams.get("error")!));
+  assert.equal((await userInfo()).status, 401);
+  assert.equal((await page.request.post(partner.origin + "/write", { headers })).status(), 401);
+  const expired = await page.request.get(authorize, { maxRedirects: 0 });
+  assert.equal(new URL(expired.headers().location).searchParams.get("error"), "login_required");
 });
 
 for (const remembered of [false, true]) {
@@ -319,8 +318,21 @@ for (const remembered of [false, true]) {
         for (let age = hour; age < absolute; age += hour) {
           await advance(age);
           assert.equal((await write("/write")).status(), 204);
+          if (age === hour) {
+            const account = await page.goto(partner.origin + "/account");
+            assert.equal(account?.status(), 200);
+            assert.equal(JSON.parse(await page.locator("body").innerText()).profile.sub, subject);
+          }
           if (age < 8 * hour) await page.goto(issuer.origin + "/en/account");
+          if (age === 7 * hour && remembered) {
+            await advance(8 * hour - 1);
+            const response = await write("/silent");
+            assert.equal(response.status(), 204);
+          }
           if (age === 8 * hour) {
+            const account = await page.goto(partner.origin + "/account");
+            assert.equal(account?.status(), 200);
+            assert.deepEqual(JSON.parse(await page.locator("body").innerText()).profile, { sub: subject });
             await page.goto(issuer.origin + "/en/account");
             assert.equal(new URL(page.url()).pathname, "/en/login");
           }
@@ -366,4 +378,43 @@ test("sensitive partner writes require native recent authentication while ordina
   await advance(1802);
   assert.equal((await post("/admin-delete")).status(), 303);
   assert.equal((await post("/write")).status(), 204);
+});
+
+test("a new application sign-in makes its own device choice and preserves the previous access token", async t => {
+  const { partner, issuer, page, config } = await timedPartner(t);
+  const start = partner.origin + "/start/login?device=choose";
+  const approve = page.getByRole("button", { name: "Continue to partner.example.test" });
+  await page.goto(start);
+  await enterCredentials(page);
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "This device is not shared" }).click();
+  await page.getByLabel("Remember me on this device").check();
+  await approve.click();
+  const [previous] = partner.sessions.values();
+
+  await page.goto(start);
+  assert.equal(await page.getByLabel("Remember me on this device").count(), 0);
+  await page.getByRole("button", { name: "This device is not shared" }).click();
+  assert.equal(await page.getByLabel("Remember me on this device").isChecked(), false);
+  await approve.click();
+  assert.equal(page.url(), partner.origin + "/account");
+  const cookie = (await page.context().cookies(partner.origin)).find(c => c.name === "__Host-partner");
+  assert.equal(cookie?.expires, -1);
+  const userInfo = await issuer.request(config.serverMetadata().userinfo_endpoint!, {
+    headers: { authorization: "Bearer " + previous.accessToken },
+  });
+  assert.equal(userInfo.status, 200);
+});
+
+
+test("interactive partner sign-in counts as issuer activity when the browser can reuse consent", async t => {
+  const { partner, issuer, page, advance } = await timedPartner(t);
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  await advance(7199);
+  await page.goto(partner.origin + "/start/login");
+  assert.equal(page.url(), partner.origin + "/account");
+  await advance(7200);
+  await page.goto(issuer.origin + "/en/account");
+  assert.equal(new URL(page.url()).pathname, "/en/account");
 });
