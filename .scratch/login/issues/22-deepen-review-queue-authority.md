@@ -1,6 +1,8 @@
 # 22. Keep authority current when reading review queues
 
 **Status:** done
+
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — private-evidence authorization and transactional grant rechecks)
 **Implementation:** `3afba91`, `9c3c3ab`
 **Blocked by:** 16, 18
 **Model note:** Run with `-p astra` (`gpt-6.3-astra` high) because this refactor touches private-evidence authorization and transactional grant rechecks.
