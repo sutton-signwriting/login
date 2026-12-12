@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-sol` (reasoning effort: medium, default)
+
 **Recommended model tier:** default sol
 
 **User stories:** [Spec stories 15, 17, 18](../../../docs/spec.md#user-stories)
