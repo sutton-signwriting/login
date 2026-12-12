@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: embedded OIDC provider, Postgres adapter, JWKS/cookie secrets, issuer isolation)
+
 **Implementation:** `7901175` and the review fixes recorded below.
 
 **Recommended model tier:** astra — security-sensitive
