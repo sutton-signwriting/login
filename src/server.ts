@@ -4,6 +4,7 @@ import { createIssuer } from "./oidc/provider.js";
 import { DelegatedGrants } from "./delegated-grants.js";
 import express from "express";
 import { LegacyClaims } from "./accounts/legacy-claims.js";
+import { activityTelemetry } from "./activity-telemetry.js";
 import { Profiles } from "./accounts/profiles.js";
 import { Accounts } from "./accounts/accounts.js";
 import { sendTransactionalMail, type SendMail } from "./accounts/mail.js";
@@ -80,6 +81,8 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
       next();
     });
   }
+  const telemetryFile = process.env.LOGIN_TELEMETRY_FILE;
+  if (telemetryFile) app.use(activityTelemetry(pool, telemetryFile));
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
   const grants = new DelegatedGrants(pool, now);

@@ -238,6 +238,37 @@ After building, run `npm run import:places` with the Login database connection v
 
 The picker is available at `/en/location` and under the other locale prefixes. The bundled reference tables come from [Debian iso-codes 4.18.0](vendor/iso-codes/place-sources.json), with its [upstream copyright notice](vendor/iso-codes/copyright) and [LGPL-2.1-or-later license](vendor/iso-codes/COPYING). Localized country names use Unicode CLDR, copyright Unicode, Inc., through Node.js ICU. [Unicode License v3](https://www.unicode.org/license.txt)
 
+## Enable Activity Telemetry ingest
+
+Import the geographic references, then run `psql -v ON_ERROR_STOP=1 -f db/activity-telemetry.sql` in the Login database. If Login runs with a separate web database role, set the psql variable `web_role` to that role and apply these grants as the schema owner.
+
+```sql
+GRANT SELECT ON place_countries, place_subdivisions TO :"web_role";
+GRANT SELECT, INSERT, UPDATE (count) ON activity_telemetry TO :"web_role";
+```
+
+Set `LOGIN_TELEMETRY_FILE` to the path of a mode-600 JSON file outside the checkout, readable by the Login service user. Register each reporting site with a dedicated service token and its allowed metric names. Generate a unique token per site with `openssl rand -hex 32`. Give the token to that partner over a secure channel and put only the lowercase SHA-256 digest of the token text in Login’s file. To compute the digest locally, use `printf '%s' "$telemetry_token" | sha256sum` with the token in a shell variable. Restart Login after changing registrations.
+
+```json
+[
+  {
+    "site": "partner.example.test",
+    "tokenHash": "<64 lowercase hex digits>",
+    "metrics": ["views", "edits"]
+  }
+]
+```
+
+Over HTTPS, send `POST /api/activity-telemetry` with `Authorization: Bearer <service-token>` and `Content-Type: application/json`. Keep authorization headers out of logs.
+
+```json
+{"date":"2024-03-01","geographicCode":"BR-SP","site":"partner.example.test","metric":"edits","count":42}
+```
+
+The date is a UTC calendar day from 00:00 UTC inclusive to the next midnight exclusive. A country report includes activity across the country. Each event belongs to exactly one additive metric for its reporting partner. Metric names start with a lowercase ASCII letter and can contain up to 64 lowercase letters, digits, underscores or hyphens. Send the count as a JSON integer from 0 through 9007199254740991 in decimal notation.
+
+HTTP 204 confirms that Login stored the count. Resend the same date, geographic code, site and metric to replace that count, including with zero. Missing or invalid credentials return 401, a site mismatch returns 403, and invalid report fields return 422.
+
 ## Tests
 
 Run `npx playwright install chromium` after `npm ci`. Run `npm test` as a non-root user with PostgreSQL server binaries and OpenSSL installed. Tests create disposable database clusters over private Unix sockets and remove them afterward. Set `POSTGRES_BIN` to the directory containing `initdb` and `pg_ctl` if `pg_config --bindir` does not locate them.
