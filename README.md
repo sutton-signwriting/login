@@ -25,6 +25,6 @@ Surveyed `~/Projects/office` (`office-designer-web-1` on `http://192.168.0.87:70
   - `schemaVersion: 2`, `defaultLocale: "en"`, includes `en`, `es`, `pt-BR` (`aliases: ["pt"]`, `suggestedCountries: ["BR"]`), `pt-PT`, `ar` (`dir: "rtl"`), `ja`, `bn`, with `reviewStatus` metadata.
 - **UI controls worth keeping:** Compact header locale selector, country/region picker dialog ("Your Local Starting Point") with flag + subdivision selection, and clean `dir="ltr"|"rtl"` support.
 
-## Next Step
+## Implementation specification
 
-Run `$mattpocock-skills:grill-with-docs` for `login.signwriting.org`-specific product design (screens, OIDC scopes/claims schema, admin verification UX, map shading thresholds, and email adapter details), then `/to-spec` -> `/to-tickets` -> `/implement`.
+The [service specification](docs/spec.md) combines the platform decisions above with [ADRs 0008–0015](docs/adr/) on the web UI, grant delivery, sessions, account identity, legacy recovery, directory review, map privacy and operator access. Its testing decisions and open policy questions are the starting point for ticket splitting.
