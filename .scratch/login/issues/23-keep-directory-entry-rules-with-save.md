@@ -1,6 +1,7 @@
 # 23. Keep Directory Entry rules with the save
 
-**Status:** open
+**Status:** done
+**Implementation:** `6f12d23`, `f66d714`
 **Blocked by:** 22
 
 ## Goal
@@ -15,7 +16,21 @@ Concentrate Directory Entry submission and revision validation and failure class
 
 ## Acceptance Criteria
 
-- [ ] Directory Entry submission and revision validation rules live in `src/directory.ts` rather than duplicated across web form handlers and `place-options.ts`.
-- [ ] `src/web/directory-pages.ts` stays focused on request parsing, localized error rendering, and no-JS/progressive-JS form responses.
-- [ ] Subdivision-required country rules, revision-keeps-last-approved-public behavior, and all existing ADRs remain intact.
-- [ ] Typecheck and full test suite pass.
+- [x] Directory Entry submission and revision validation rules live in `src/directory.ts` rather than duplicated across web form handlers and `place-options.ts`.
+- [x] `src/web/directory-pages.ts` stays focused on request parsing, localized error rendering, and no-JS/progressive-JS form responses.
+- [x] Subdivision-required country rules, revision-keeps-last-approved-public behavior, and all existing ADRs remain intact.
+- [x] Typecheck and full test suite pass.
+
+## Verification
+
+Typechecking and all 96 tests passed. After review, typechecking and the three focused Directory Entry tests passed again. These cover localized submission, invalid requests, correction and changes in jurisdiction while the last approved version remains public.
+
+## Review
+
+### Standards
+
+No violations found. The follow-up named the marker that distinguishes malformed subdivision input from an omitted subdivision.
+
+### Spec
+
+No gaps found. The save classifies location failures against the same geographic release that gates the write. The web layer translates the outcome and still supports country selection without JavaScript.
