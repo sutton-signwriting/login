@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: operator-only Nexus CLI for global-admin grants/revocations, break-glass recovery, Postgres + journald audit)
+
 **Recommended model tier:** astra — security-sensitive
 
 **User stories:** [Spec stories 2, 14, 27](../../../docs/spec.md#user-stories)
