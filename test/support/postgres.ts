@@ -38,7 +38,9 @@ export async function testPostgres(t: TestContext) {
   start();
 
   const config = { host: root, port: databasePort, user: "login_test", database: "postgres" };
-  return { config, start, stop };
+  const psql = (args: string[]) => run("psql", ["-X", "-v", "ON_ERROR_STOP=1",
+    "-h", config.host, "-p", String(config.port), "-U", config.user, "-d", config.database, ...args]);
+  return { config, start, stop, psql };
 }
 
 export function importTestPlaces(config: Awaited<ReturnType<typeof testPostgres>>["config"]) {

@@ -1,4 +1,3 @@
-import { grantDirectoryPermissions, grantLegacyPermissions } from "./support/accounts.js";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -37,12 +36,20 @@ async function startWorker(name: "issuer" | "partner", options: ForkOptions, log
 type FixturePartner = { origin: string; backchannelLogoutUri: string };
 const discoveryPartner = { origin: "https://partner.example.test", backchannelLogoutUri: "http://127.0.0.1:1/logout" };
 
-async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner, host = "127.0.0.1",
-  clock?: number, allowRenewal = false, second?: FixturePartner,
-  { restrictedWebRole = false, gated = false }: { restrictedWebRole?: boolean; gated?: boolean } = {}) {
+interface IssuerOptions {
+  host?: string;
+  clock?: number;
+  allowRenewal?: boolean;
+  second?: FixturePartner;
+  restrictedWebRole?: boolean;
+  gated?: boolean;
+}
+
+async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner,
+  { host = "127.0.0.1", clock, allowRenewal = false, second, restrictedWebRole = false, gated = false }: IssuerOptions = {}) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
-  const { config, start: startDatabase, stop: stopDatabase } = await testPostgres(t);
+  const { config, start: startDatabase, stop: stopDatabase, psql } = await testPostgres(t);
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
   await pool.query(await readFile("db/oidc.sql", "utf8"));
@@ -50,11 +57,10 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   await pool.query(await readFile("db/site-grants.sql", "utf8"));
   await pool.query(await readFile("db/directory.sql", "utf8"));
   if (restrictedWebRole) {
-    await pool.query(`CREATE ROLE login_web LOGIN;
-      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO login_web;
-      REVOKE INSERT, UPDATE, DELETE ON site_grants FROM login_web`);
-    await grantLegacyPermissions(pool);
-    await grantDirectoryPermissions(pool);
+    await pool.query(await readFile("db/operator.sql", "utf8"));
+    await pool.query(await readFile("db/activity-telemetry.sql", "utf8"));
+    await pool.query("CREATE ROLE login_web LOGIN");
+    psql(["-v", "web_role=login_web", "-f", "db/web-role.sql"]);
   }
   await pool.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1, $2, '')",
     [subject, email]);
@@ -176,7 +182,7 @@ test("issuer discovery advertises stable HTTPS endpoints and the configured publ
 
 test("the staging smoke check signs in across restart and signing-key rotation and detects a database outage", async t => {
   const partner = await testPartner(t);
-  const issuer = await issuerFixture(t, partner, "127.0.0.1", undefined, false, undefined, { gated: true });
+  const issuer = await issuerFixture(t, partner, { gated: true, restrictedWebRole: true });
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const incoming = { ...privateKey.export({ format: "jwk" }), kid: "incoming", alg: "RS256" };
   const browser = await chromium.launch();
@@ -244,7 +250,7 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
 test("UserInfo returns only universal grants and the token client's Site-Scoped Grants", async t => {
   const first = await testPartner(t);
   const second = await testPartner(t);
-  const issuer = await issuerFixture(t, first, "127.0.0.1", undefined, false, second);
+  const issuer = await issuerFixture(t, first, { second });
   await first.register("login", issuer);
   const config = await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
   const db = new Pool({ ...issuer.database, maxUses: 1 });
@@ -282,7 +288,7 @@ test("an administrator delegates country and region grants with JavaScript disab
   const partner = await testPartner(t);
   const second = await testPartner(t);
   const clock = Date.now();
-  const issuer = await issuerFixture(t, partner, "127.0.0.1", clock, false, second, { restrictedWebRole: true });
+  const issuer = await issuerFixture(t, partner, { clock, second, restrictedWebRole: true });
   const config = await partner.register("login", issuer);
   const secondConfig = await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
   const db = new Pool({ ...issuer.database, maxUses: 1 });
@@ -466,7 +472,7 @@ test("Operator CLI appointments and revocations change live UserInfo and reach b
 test("two isolated issuers give the partner distinct accounts for the same Account UUID", async t => {
   const partner = await testPartner(t);
   const first = await issuerFixture(t, partner);
-  const second = await issuerFixture(t, partner, "127.0.0.2");
+  const second = await issuerFixture(t, partner, { host: "127.0.0.2" });
   const firstConfig = await partner.register("first", first);
   const secondConfig = await partner.register("second", second);
   const browser = await chromium.launch();
@@ -553,7 +559,7 @@ async function timedPartner(t: TestContext, allowRenewal = false, accountWorker?
   const start = Math.floor(Date.now() / 1000) * 1000;
   t.mock.timers.enable({ apis: ["Date"], now: start });
   const partner = await testPartner(t, accountWorker);
-  const issuer = await issuerFixture(t, partner, "127.0.0.1", start, allowRenewal);
+  const issuer = await issuerFixture(t, partner, { clock: start, allowRenewal });
   const config = await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -662,7 +668,7 @@ test("saving a draft requires current Site-Scoped and Collection Grants", async 
 
 test("a draft is private to its issuer and subject even among collection editors", async t => {
   const { partner, issuer, page, start } = await timedPartner(t);
-  const secondIssuer = await issuerFixture(t, partner, "127.0.0.2", start);
+  const secondIssuer = await issuerFixture(t, partner, { host: "127.0.0.2", clock: start });
   await partner.register("second", secondIssuer);
   const firstDb = new Pool({ ...issuer.database, maxUses: 1 });
   const secondDb = new Pool({ ...secondIssuer.database, maxUses: 1 });
@@ -1003,7 +1009,7 @@ test("only an approved confidential partner receives a rotating refresh token on
   const browser = await chromium.launch();
   t.after(() => browser.close());
   for (const approved of [true, false]) {
-    const issuer = await issuerFixture(t, partner, approved ? "127.0.0.1" : "127.0.0.2", undefined, approved);
+    const issuer = await issuerFixture(t, partner, { host: approved ? "127.0.0.1" : "127.0.0.2", allowRenewal: approved });
     const config = await partner.register("login", issuer);
     const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
     await page.goto(partner.origin + "/start/login?renew=yes");
@@ -1020,7 +1026,7 @@ test("only an approved confidential partner receives a rotating refresh token on
 
 test("Login persists refresh token hashes and rolls back an interrupted rotation", async t => {
   const partner = await testPartner(t);
-  const issuer = await issuerFixture(t, partner, "127.0.0.1", undefined, true);
+  const issuer = await issuerFixture(t, partner, { allowRenewal: true });
   const config = await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -1303,7 +1309,7 @@ for (const recovers of [true, false]) {
     t.mock.timers.enable({ apis: ["Date"], now: start });
     const first = await testPartner(t);
     const second = await testPartner(t);
-    const issuer = await issuerFixture(t, first, "127.0.0.1", start, false, second);
+    const issuer = await issuerFixture(t, first, { clock: start, second });
     await first.register("login", issuer);
     await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
     const db = new Pool({ ...issuer.database, maxUses: 1 });
@@ -1470,7 +1476,7 @@ test("a remembered partner session accepts fresh authentication after the issuer
 
 test("legacy reviews require recent authentication and current global Login authority", async t => {
   const clock = Date.now();
-  const issuer = await issuerFixture(t, discoveryPartner, "127.0.0.1", clock, false, undefined, { restrictedWebRole: true });
+  const issuer = await issuerFixture(t, discoveryPartner, { clock, restrictedWebRole: true });
   const db = new Pool({ ...issuer.database, maxUses: 1 });
   t.after(() => db.end());
   const reviewer = "11111111-1111-4111-8111-111111111111";
@@ -1553,7 +1559,7 @@ test("legacy reviews require recent authentication and current global Login auth
 
 test("Directory Entry review, correction and jurisdiction changes work without JavaScript", async t => {
   const clock = Date.now();
-  const issuer = await issuerFixture(t, discoveryPartner, "127.0.0.1", clock, false, undefined, { restrictedWebRole: true });
+  const issuer = await issuerFixture(t, discoveryPartner, { clock, restrictedWebRole: true });
   const db = new Pool({ ...issuer.database, maxUses: 1 });
   t.after(() => db.end());
   const reviewer = "11111111-1111-4111-8111-111111111111";

@@ -18,8 +18,10 @@ interface SmokeOptions extends Credentials {
   report(message: string): void;
 }
 
+class SmokeFailure extends Error {}
+
 function check(condition: unknown, message: string): asserts condition {
-  if (!condition) throw Error(message);
+  if (!condition) throw new SmokeFailure(message);
 }
 
 export async function smokeStaging(options: SmokeOptions) {
@@ -39,8 +41,10 @@ export async function smokeStaging(options: SmokeOptions) {
 
   async function health(status: number, state: string) {
     const response = await request(origin + "/healthz");
-    check(response.status === status && (await response.json()).status === state &&
-      response.headers.get("cache-control")?.includes("no-store"), "Unexpected staging health response.");
+    check(response.status === status && response.headers.get("cache-control") === "no-store",
+      "Unexpected staging health status or cache policy.");
+    const body = await response.json();
+    check(body?.status === state && Object.keys(body).length === 1, "Unexpected staging health body.");
     report("Health returned " + status + " (" + state + ").");
   }
 
@@ -75,18 +79,23 @@ export async function smokeStaging(options: SmokeOptions) {
       // Chromium emits a new pause for every redirect hop. Scope Access headers
       // to the issuer and serve the synthetic partner callback in the browser.
       cdp.on("Fetch.requestPaused", async ({ requestId, request: browserRequest }) => {
-        const url = new URL(browserRequest.url);
-        if (url.origin + url.pathname === redirectUri) {
-          await cdp.send("Fetch.fulfillRequest", {
-            requestId, responseCode: 200,
-            responseHeaders: [{ name: "Content-Type", value: "text/plain" }],
-            body: Buffer.from("Synthetic partner callback").toString("base64"),
-          });
-        } else if (url.origin === origin) {
-          const headers = Object.entries({ ...browserRequest.headers, ...access }).map(([name, value]) => ({ name, value }));
-          await cdp.send("Fetch.continueRequest", { requestId, headers });
-        } else {
-          await cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+        try {
+          const url = new URL(browserRequest.url);
+          if (url.origin + url.pathname === redirectUri) {
+            await cdp.send("Fetch.fulfillRequest", {
+              requestId, responseCode: 200,
+              responseHeaders: [{ name: "Content-Type", value: "text/plain" }],
+              body: Buffer.from("Synthetic partner callback").toString("base64"),
+            });
+          } else if (url.origin === origin) {
+            const headers = Object.entries({ ...browserRequest.headers, ...access }).map(([name, value]) => ({ name, value }));
+            await cdp.send("Fetch.continueRequest", { requestId, headers });
+          } else {
+            await cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+          }
+        } catch {
+          // Abort the flow without exposing the browser's request data.
+          await page.close().catch(() => {});
         }
       });
       await cdp.send("Fetch.enable");
@@ -132,7 +141,7 @@ export async function smokeStaging(options: SmokeOptions) {
   const before = await signIn(await discover());
   await checkpoint("restart");
 
-  report("Checking the existing session and a fresh sign-in after restart.");
+  report("Checking the previous access token and a fresh sign-in after restart.");
   const restarted = await discover();
   await oidc.fetchUserInfo(restarted, before.accessToken, subject);
   await signIn(restarted);
@@ -211,9 +220,10 @@ async function main() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().catch(() => {
+  main().catch(error => {
     // Browser and OIDC errors may contain form- or credential-bearing request data.
-    console.error("Staging smoke check failed. Review the last printed step and the smoke runbook.");
+    console.error(error instanceof SmokeFailure ? error.message :
+      "Staging smoke check failed. Review the last printed step and the smoke runbook.");
     process.exitCode = 1;
   });
 }
