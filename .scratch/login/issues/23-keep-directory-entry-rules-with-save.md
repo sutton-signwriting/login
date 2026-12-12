@@ -1,6 +1,8 @@
 # 23. Keep Directory Entry rules with the save
 
 **Status:** done
+
+**Model used:** `gpt-6.3-astra` (reasoning effort: medium, default)
 **Implementation:** `6f12d23`, `f66d714`
 **Blocked by:** 22
 
