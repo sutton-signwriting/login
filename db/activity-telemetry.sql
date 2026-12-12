@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS activity_telemetry (
   geographic_code text NOT NULL,
   site text NOT NULL,
   metric text NOT NULL,
-  count bigint NOT NULL CHECK (count >= 0),
+  count numeric NOT NULL CHECK (count >= 0 AND scale(count) IS NOT DISTINCT FROM 0),
   PRIMARY KEY (reporting_date, geographic_code, site, metric)
 );
 

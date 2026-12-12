@@ -1,12 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { json, Router, type ErrorRequestHandler } from "express";
+import { DatabaseError } from "pg";
 import type { Database } from "./database.js";
 import { countryCodePattern, subdivisionCodePattern } from "./places/reference.js";
+import { readPrivateJson } from "./private-json.js";
 import { isRegisteredSite } from "./site-grants.js";
 
 const tokenPattern = /^[0-9a-f]{64}$/;
 const metricPattern = /^[a-z][a-z0-9_-]{0,63}$/;
+const countLiteral = Symbol("count literal");
 
 interface ReportingPartner {
   site: string;
@@ -16,16 +18,7 @@ interface ReportingPartner {
 
 function readPartners(file: string): ReportingPartner[] {
   try {
-    const fd = openSync(file, "r");
-    let registrations: unknown;
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || (stat.mode & 0o777) !== 0o600) throw Error();
-      registrations = JSON.parse(readFileSync(fd, "utf8"));
-    } finally {
-      closeSync(fd);
-    }
-
+    const registrations = readPrivateJson(file);
     if (!Array.isArray(registrations)) throw Error();
     const sites = new Set<string>();
     const hashes = new Set<string>();
@@ -83,8 +76,8 @@ export function activityTelemetry(database: Database, file: string) {
   }, json({
     limit: "4kb",
     reviver(key: string, value: unknown, context?: { source: string }) {
-      // JSON.parse can round a fractional literal to a safe integer.
-      if (key === "count" && typeof value === "number" && !/^-?\d+$/.test(context?.source ?? "")) return NaN;
+      // Keep the original numeric literal for exact validation in PostgreSQL.
+      if (key === "count" && typeof value === "number" && context) return { [countLiteral]: context.source };
       return value;
     },
   }), async (request, response) => {
@@ -98,11 +91,12 @@ export function activityTelemetry(database: Database, file: string) {
       response.status(403).json({ error: "wrong_site" });
       return;
     }
+    const exactCount = count?.[countLiteral];
     if (Object.keys(request.body).length !== 5 || !isReportingDate(date) ||
         typeof geographicCode !== "string" ||
         !(countryCodePattern.test(geographicCode) || subdivisionCodePattern.test(geographicCode)) ||
         typeof metric !== "string" || !partner.metrics.has(metric) ||
-        typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+        typeof exactCount !== "string") {
       response.status(422).json({ error: "invalid_report" });
       return;
     }
@@ -110,18 +104,24 @@ export function activityTelemetry(database: Database, file: string) {
     try {
       const { rowCount } = await database.query(`
         INSERT INTO activity_telemetry (reporting_date, geographic_code, site, metric, count)
-        SELECT $1::date, $2, $3, $4, $5::bigint
-        WHERE EXISTS (SELECT 1 FROM place_countries WHERE code = $2)
-           OR EXISTS (SELECT 1 FROM place_subdivisions WHERE code = $2)
+        SELECT $1::date, $2, $3, $4, trunc(reported.count)
+        FROM (SELECT $5::numeric AS count) AS reported
+        WHERE reported.count >= 0 AND reported.count = trunc(reported.count)
+          AND (EXISTS (SELECT 1 FROM place_countries WHERE code = $2)
+            OR EXISTS (SELECT 1 FROM place_subdivisions WHERE code = $2))
         ON CONFLICT (reporting_date, geographic_code, site, metric)
         DO UPDATE SET count = EXCLUDED.count
-      `, [date, geographicCode, partner.site, metric, count]);
+      `, [date, geographicCode, partner.site, metric, exactCount]);
       if (!rowCount) {
-        response.status(422).json({ error: "invalid_geography" });
+        response.status(422).json({ error: "invalid_report" });
         return;
       }
       response.status(204).end();
-    } catch {
+    } catch (error) {
+      if (error instanceof DatabaseError && error.code === "22003") {
+        response.status(422).json({ error: "invalid_report" });
+        return;
+      }
       response.status(503).json({ error: "unavailable" });
     }
   });

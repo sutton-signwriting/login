@@ -265,7 +265,7 @@ Over HTTPS, send `POST /api/activity-telemetry` with `Authorization: Bearer <ser
 {"date":"2024-03-01","geographicCode":"BR-SP","site":"partner.example.test","metric":"edits","count":42}
 ```
 
-The date is a UTC calendar day from 00:00 UTC inclusive to the next midnight exclusive. A country report includes activity across the country. Each event belongs to exactly one additive metric for its reporting partner. Metric names start with a lowercase ASCII letter and can contain up to 64 lowercase letters, digits, underscores or hyphens. Send the count as a JSON integer from 0 through 9007199254740991 in decimal notation.
+The date is a UTC calendar day from 00:00 UTC inclusive to the next midnight exclusive. A country report includes activity across the country. Each event belongs to exactly one additive metric for its reporting partner. Metric names start with a lowercase ASCII letter and can contain up to 64 lowercase letters, digits, underscores or hyphens. Send the count as a JSON number with a nonnegative integer value. Login stores it exactly within PostgreSQL’s numeric range.
 
 HTTP 204 confirms that Login stored the count. Resend the same date, geographic code, site and metric to replace that count, including with zero. Missing or invalid credentials return 401, a site mismatch returns 403, and invalid report fields return 422.
 

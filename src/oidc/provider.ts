@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import Provider, { errors, interactionPolicy, type JWK } from "oidc-provider";
 import type { Pool } from "pg";
 import type { Accounts } from "../accounts/accounts.js";
+import { readPrivateJson } from "../private-json.js";
 import { grantsForSite, isRegisteredSite } from "../site-grants.js";
 import { browserToken, sessionCookie } from "../web/form-protection.js";
 import type { Profiles } from "../accounts/profiles.js";
@@ -31,30 +31,23 @@ interface IssuerFile {
 }
 
 function readIssuerFile(path: string): IssuerFile {
-  const fd = openSync(path, "r");
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || (stat.mode & 0o777) !== 0o600) throw Error("LOGIN_OIDC_FILE requires a mode-600 file.");
-    const file: IssuerFile = JSON.parse(readFileSync(fd, "utf8"));
-    if (!file.jwks?.keys?.length || !file.jwks.keys.every(key => key.kty === "RSA" && key.d && key.alg === "RS256")) {
-      throw Error("Configure private RS256 signing keys.");
-    }
-    if (!Array.isArray(file.cookieKeys) || !file.cookieKeys.length ||
-      !file.cookieKeys.every(key => typeof key === "string" && key.length >= 32)) throw Error("Configure issuer cookie keys.");
-    for (const client of file.clients) {
-      const logout = new URL(client.backchannelLogoutUri);
-      if (logout.hostname !== "127.0.0.1" || !["http:", "https:"].includes(logout.protocol) ||
-          logout.username || logout.password || logout.hash) throw Error("Invalid loopback logout URI.");
-      client.backchannelLogoutUri = logout.href;
-      if (!client.id || client.id === grantManagementClient || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
-        ![client.redirectUri, client.postLogoutUri].every(uri => new URL(uri).protocol === "https:")) {
-        throw Error("Invalid OIDC partner registration.");
-      }
-    }
-    return file;
-  } finally {
-    closeSync(fd);
+  const file = readPrivateJson(path) as IssuerFile;
+  if (!file.jwks?.keys?.length || !file.jwks.keys.every(key => key.kty === "RSA" && key.d && key.alg === "RS256")) {
+    throw Error("Configure private RS256 signing keys.");
   }
+  if (!Array.isArray(file.cookieKeys) || !file.cookieKeys.length ||
+    !file.cookieKeys.every(key => typeof key === "string" && key.length >= 32)) throw Error("Configure issuer cookie keys.");
+  for (const client of file.clients) {
+    const logout = new URL(client.backchannelLogoutUri);
+    if (logout.hostname !== "127.0.0.1" || !["http:", "https:"].includes(logout.protocol) ||
+        logout.username || logout.password || logout.hash) throw Error("Invalid loopback logout URI.");
+    client.backchannelLogoutUri = logout.href;
+    if (!client.id || client.id === grantManagementClient || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
+      ![client.redirectUri, client.postLogoutUri].every(uri => new URL(uri).protocol === "https:")) {
+      throw Error("Invalid OIDC partner registration.");
+    }
+  }
+  return file;
 }
 
 export function createIssuer(origin: string, file: string, pool: Pool, accounts: Accounts, profiles: Profiles) {
