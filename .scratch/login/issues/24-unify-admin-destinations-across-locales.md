@@ -1,6 +1,8 @@
 # 24. Unify admin destinations across locales
 
 **Status:** done
+
+**Model used:** `gpt-6.3-astra` (reasoning effort: medium, default)
 **Implementation:** `caa3749`, `765b50f`
 **Blocked by:** 23
 
