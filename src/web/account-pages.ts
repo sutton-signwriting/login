@@ -143,7 +143,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     response.redirect(303, base + "/account");
   });
-  if (issuer) router.use("/partner/:uid", partnerInteraction(issuer, accounts, signIn, messages, render));
+  if (issuer) router.use("/partner/:uid", partnerInteraction(issuer, accounts, profiles, locale, signIn, messages, render));
   async function currentProfile(request: Request, response: Response) {
     const token = browserToken(request, sessionCookie);
     const id = token && await accounts.session(token);
@@ -210,10 +210,18 @@ export function accountPages(locale: string, messages: typeof english, render: R
     });
   });
 
+  function resumeInteraction(request: Request) {
+    const uid = request.query.resume;
+    return issuer && typeof uid === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(uid) ? uid : undefined;
+  }
+  function afterProfile(request: Request) {
+    const uid = resumeInteraction(request);
+    return uid && issuer ? issuer.pathFor("resume", { uid }) : base + "/account";
+  }
   function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
     options: Awaited<ReturnType<typeof profilePlaces>>, error?: string) {
     page(request, response, {
-      ...options, fields, onboarding, error,
+      ...options, fields, onboarding, error, resume: resumeInteraction(request),
       locationProblem: options ? undefined : messages.locationUnavailable,
       region: options?.selection.valid ? options.selection.region : undefined,
     });
@@ -233,7 +241,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const { action } = request.body;
     if (action === "skip" && onboarding) {
       await profiles.skip(current.id);
-      return response.redirect(303, base + "/account");
+      return response.redirect(303, afterProfile(request));
     }
 
     const fields = profileInput(request.body);
@@ -270,7 +278,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
         country: country || null,
         region: region || null,
       }, locationSubmitted)) {
-        return response.redirect(303, base + "/account");
+        return response.redirect(303, afterProfile(request));
       } else {
         error = messages.handleInUse;
       }

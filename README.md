@@ -65,7 +65,11 @@ Apply `db/oidc.sql` to the same Login database as `db/accounts.sql`. Set `LOGIN_
 
 ```json
 {
-  "jwks": { "keys": ["<private RSA JWK object with alg RS256 and a unique kid>"] },
+  "jwks": { "keys": [{
+    "kty": "RSA", "alg": "RS256", "kid": "<unique key ID>",
+    "n": "<modulus>", "e": "AQAB", "d": "<private exponent>",
+    "p": "<p>", "q": "<q>", "dp": "<dp>", "dq": "<dq>", "qi": "<qi>"
+  }] },
   "cookieKeys": ["<random cookie signing key>"],
   "clients": [{
     "id": "signpuddle",
@@ -101,4 +105,4 @@ The picker is available at `/en/location` and under the other locale prefixes. T
 
 ## Tests
 
-Run `npx playwright install chromium` after `npm ci`. Run `npm test` as a non-root user with PostgreSQL server binaries installed. Tests create disposable database clusters over private Unix sockets and remove them afterward. Set `POSTGRES_BIN` to the directory containing `initdb` and `pg_ctl` if `pg_config --bindir` does not locate them.
+Run `npx playwright install chromium` after `npm ci`. Run `npm test` as a non-root user with PostgreSQL server binaries and OpenSSL installed. Tests create disposable database clusters over private Unix sockets and remove them afterward. Set `POSTGRES_BIN` to the directory containing `initdb` and `pg_ctl` if `pg_config --bindir` does not locate them.

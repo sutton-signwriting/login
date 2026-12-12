@@ -9,16 +9,14 @@
 <body>
   <header>
     <a href="{{ base }}/">{{ messages.siteName }}</a>
-    {% if not partner %}
     <details>
       <summary>{{ messages.language }} · {{ locale.native }}</summary>
       <ul>
         {% for option in locales %}
-        <li><a href="/{{ option.bcp47 }}{{ pagePath }}{{ localeQuery }}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
+        <li><a href="{% if localeLinks %}{{ localeLinks[option.bcp47] }}{% elif partner %}{{ formAction }}?language={{ option.bcp47 }}{% else %}/{{ option.bcp47 }}{{ pagePath }}{{ localeQuery }}{% endif %}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
         {% endfor %}
       </ul>
     </details>
-    {% endif %}
   </header>
   <main>
     {% block content %}{% endblock %}

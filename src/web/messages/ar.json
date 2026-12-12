@@ -1,4 +1,9 @@
 {
+  "signedOut": "تم تسجيل الخروج",
+  "staySignedIn": "البقاء مسجّل الدخول",
+  "partnerContinue": "المتابعة إلى {site}",
+  "partnerShareId": "شارك معرّف حسابك مع هذا الموقع.",
+  "partnerShareLocale": "شارك معرّف حسابك ولغة الواجهة المفضّلة لديك مع هذا الموقع.",
   "language": "اللغة",
   "home": "الرئيسية",
   "welcome": "مرحبًا بك في SignWriting",

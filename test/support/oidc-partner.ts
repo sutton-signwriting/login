@@ -23,6 +23,7 @@ export async function testPartner(t: TestContext) {
     const transaction = randomUUID();
     pending.set(transaction, { config, verifier, state, nonce });
     res.cookie("__Host-transaction", transaction, cookie).redirect(oidc.buildAuthorizationUrl(config, {
+      ...(typeof req.query.lang === "string" ? { ui_locales: req.query.lang } : {}),
       redirect_uri: origin + "/callback", scope: "openid profile", response_type: "code", state, nonce,
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier), code_challenge_method: "S256",
     }).href);
@@ -57,6 +58,19 @@ export async function testPartner(t: TestContext) {
     const profile = await oidc.fetchUserInfo(session.config, session.accessToken, session.sub);
     res.json({ account: session.account, iss: session.config.serverMetadata().issuer, profile });
   });
+
+  app.get("/logout", (_req, res) => res.send('<form method="post"><button>Sign out of partner</button></form>'));
+  app.post("/logout", (req, res) => {
+    if (req.get("origin") !== origin) return res.sendStatus(403);
+    const id = parseCookie(req.headers.cookie ?? "")["__Host-partner"] ?? "";
+    const session = sessions.get(id);
+    if (!session) return res.sendStatus(401);
+    sessions.delete(id);
+    res.clearCookie("__Host-partner", cookie).redirect(303, oidc.buildEndSessionUrl(session.config, {
+      client_id: "partner", post_logout_redirect_uri: origin + "/signed-out",
+    }).href);
+  });
+  app.get("/signed-out", (_req, res) => res.send("Signed out of partner"));
 
   return { origin, sessions,
     async register(name: string, issuer: { origin: string; clientSecret: string; request: (url: string, options?: RequestInit) => Promise<Response> }) {

@@ -1,6 +1,6 @@
 {% if onboarding %}<p>{{ messages.optionalProfile }}</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="{{ base }}/profile">
+<form method="post" action="{{ base }}/profile{% if resume %}?resume={{ resume }}{% endif %}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {# Make Save the default when a text field is submitted with Enter. #}
   <button type="submit" name="action" value="save" hidden></button>

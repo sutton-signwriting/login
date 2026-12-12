@@ -1,0 +1,11 @@
+{% extends "layout.njk" %}
+{% block content %}
+  <h1>{{ title }}</h1>
+  {% if form %}
+    {{ form | safe }}
+    <button type="submit" form="op.logoutForm" name="logout" value="yes">{{ messages.logout }}</button>
+    <button type="submit" form="op.logoutForm">{{ messages.staySignedIn }}</button>
+  {% else %}
+    <a href="{{ base }}/login">{{ messages.login }}</a>
+  {% endif %}
+{% endblock %}

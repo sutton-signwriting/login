@@ -1,10 +1,13 @@
 import { Router, type Request, type Response } from "express";
 import Provider, { errors } from "oidc-provider";
+import { uiLocaleCookie } from "./localization.js";
+import metadata from "./locales.json" with { type: "json" };
+import type { Profiles } from "../accounts/profiles.js";
 import type { Accounts } from "../accounts/accounts.js";
 import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 import type english from "./messages/en.json";
 
-export function partnerInteraction(provider: Provider, accounts: Accounts,
+export function partnerInteraction(provider: Provider, accounts: Accounts, profiles: Profiles, locale: string,
   signIn: (req: Request, res: Response) => Promise<string | undefined>,
   messages: typeof english, render: (fields: Record<string, unknown>) => string) {
   const router = Router({ mergeParams: true });
@@ -13,6 +16,17 @@ export function partnerInteraction(provider: Provider, accounts: Accounts,
     try {
       const interaction = await provider.interactionDetails(req, res);
       if (interaction.uid !== req.params.uid) return res.sendStatus(400);
+      if (req.method === "GET" && req.query.language) {
+        const selected = metadata.locales.find(entry => entry.bcp47 === req.query.language);
+        if (!selected) return res.sendStatus(400);
+        const path = "/" + selected.bcp47 + "/partner/" + interaction.uid;
+        // The provider scopes the signed interaction cookie to the original localized path.
+        const { cookies } = provider.createContext(req, res);
+        cookies.set(provider.cookieName("interaction"), interaction.uid, { path, secure: true, httpOnly: true,
+          signed: true, sameSite: "lax", maxAge: Math.max(0, interaction.exp * 1000 - Date.now()) });
+        res.cookie(uiLocaleCookie, selected.bcp47, { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
+        return res.redirect(303, path);
+      }
       res.locals.interaction = interaction;
       next();
     } catch (error) {
@@ -50,7 +64,11 @@ export function partnerInteraction(provider: Provider, accounts: Accounts,
     const token = await signIn(req, res);
     const accountId = token && await accounts.session(token);
     if (!accountId) return page(401, messages.signInFailed);
-    await provider.interactionFinished(req, res, { login: { accountId } }, { mergeWithLastSubmission: false });
+    const resume = await provider.interactionResult(req, res, { login: { accountId } }, { mergeWithLastSubmission: false });
+    if (!(await profiles.get(accountId))?.profile_completed) {
+      return res.redirect(303, `/${locale}/profile?resume=${interaction.uid}`);
+    }
+    res.redirect(303, resume);
   });
   return router;
 }

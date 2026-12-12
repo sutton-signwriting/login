@@ -2,12 +2,8 @@ import type Provider from "oidc-provider";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { fileURLToPath } from "node:url";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
-import nunjucks from "nunjucks";
 import metadata from "./locales.json" with { type: "json" };
-import arabic from "./messages/ar.json" with { type: "json" };
-import english from "./messages/en.json" with { type: "json" };
-import portuguese from "./messages/pt.json" with { type: "json" };
-import brazilianPortuguese from "./messages/pt-BR.json" with { type: "json" };
+import { pageContext, templates } from "./localization.js";
 
 import { Places } from "../places/reference.js";
 import type { Accounts } from "../accounts/accounts.js";
@@ -17,18 +13,6 @@ import { localizedPlaceOptions, placeSelectionError } from "./place-options.js";
 import { signWritingAssets } from "./signwriting-name.js";
 import { accountPages } from "./account-pages.js";
 import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
-
-const catalogs: Record<string, Partial<typeof english>> = {
-  en: english,
-  ar: arabic,
-  pt: portuguese,
-  "pt-BR": brazilianPortuguese,
-};
-
-const templates = new nunjucks.Environment(
-  new nunjucks.FileSystemLoader(fileURLToPath(new URL("./views/", import.meta.url))),
-  { autoescape: true },
-);
 
 const displayNameLimit = 80;
 
@@ -53,9 +37,11 @@ export function createPages(places: Places, accounts: Accounts, profiles: Profil
 
   for (const locale of metadata.locales) {
     const base = `/${locale.bcp47}`;
-    const language = locale.bcp47.split("-")[0];
-    const messages = { ...english, ...catalogs[language], ...catalogs[locale.code] };
-    const context = { locale, locales: metadata.locales, base, messages };
+    const context = pageContext(locale);
+    const { messages } = context;
+    if (issuer) pages.get(base + "/signed-out", (_req, res) => {
+      res.send(templates.render("provider-logout.njk", { ...context, pagePath: "/signed-out", title: messages.signedOut }));
+    });
     pages.get(`${base}/`, (_request, response) => {
       response.send(templates.render("home.njk", { ...context, pagePath: "/" }));
     });

@@ -4,12 +4,12 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fork } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import { test, type TestContext } from "node:test";
 import { Pool } from "pg";
 import { request as proxyRequest } from "node:http";
 import { httpsOrigin } from "./support/oidc-https.js";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import * as oidc from "openid-client";
 import { decodeJwt, importJWK, SignJWT, type JWTPayload } from "jose";
 import argon2 from "argon2";
@@ -70,6 +70,29 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
   return { origin, jwk, clientSecret, request, async restart() { await server.stop(); server = await start(); } };
 }
 
+async function signInAndConsent(page: Page) {
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+}
+
+test("an invalid signing key fails startup without exposing private key material", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "login-invalid-key-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "issuer.json");
+  const marker = "synthetic-private-value";
+  // Incomplete RSA material triggers the provider's JWK validation.
+  await writeFile(file, JSON.stringify({ jwks: { keys: [{ alg: "RS256", kty: "RSA", d: marker }] },
+    cookieKeys: [secret()], clients: [] }), { mode: 0o600 });
+  const result = spawnSync(process.execPath, ["dist/src/index.js"], { encoding: "utf8", timeout: 5000,
+    env: { ...process.env, LOGIN_ORIGIN: "https://login.example.test", LOGIN_OIDC_FILE: file } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Could not configure OIDC/);
+  assert.equal(result.stderr.includes(marker), false);
+});
+
 test("issuer discovery advertises stable HTTPS endpoints and the configured public signing key", async t => {
   const issuer = await issuerFixture(t);
   const response = await issuer.request("/.well-known/openid-configuration");
@@ -87,15 +110,16 @@ test("issuer discovery advertises stable HTTPS endpoints and the configured publ
 test("a verified Global Account signs into a partner and UserInfo survives restart and tracks profile edits", async t => {
   const partner = await testPartner(t);
   const issuer = await issuerFixture(t, partner.origin);
-  const config = await partner.register("login", issuer);
+  await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
-  await page.goto(partner.origin + "/start/login");
-  await page.getByLabel("Email", { exact: true }).fill(email, { timeout: 3000 });
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  await page.goto(partner.origin + "/start/login?lang=PT-pt");
+  assert.equal(await page.locator("html").getAttribute("lang"), "pt");
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "English" }).click();
+  assert.equal(await page.locator("html").getAttribute("lang"), "en");
+  await signInAndConsent(page);
   assert.equal(page.url(), partner.origin + "/account");
   const account = JSON.parse(await page.locator("body").innerText());
   assert.equal(account.iss, issuer.origin);
@@ -110,10 +134,15 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   assert.deepEqual(JSON.parse(await page.locator("body").innerText()), {
     ...account, profile: { sub: subject, locale: "pt-BR" },
   });
-  const logout = oidc.buildEndSessionUrl(config, { client_id: "partner", post_logout_redirect_uri: partner.origin + "/signed-out" });
-  await page.goto(logout.href);
-  await page.getByRole("button", { name: "Yes, sign me out" }).click();
+  await page.goto(partner.origin + "/logout");
+  await page.getByRole("button", { name: "Sign out of partner" }).click();
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "العربية" }).click();
+  assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
+  await page.getByRole("button", { name: "تسجيل الخروج", exact: true }).click();
   assert.equal(page.url(), partner.origin + "/signed-out");
+  assert.equal(await page.locator("body").innerText(), "Signed out of partner");
+  assert.equal((await page.goto(partner.origin + "/account"))?.status(), 401);
   await page.goto(issuer.origin + "/en/profile");
   assert.equal(new URL(page.url()).pathname, "/en/login");
 
@@ -131,10 +160,7 @@ test("two isolated issuers give the partner distinct accounts for the same Accou
   const references = [];
   for (const name of ["first", "second"]) {
     await page.goto(partner.origin + "/start/" + name);
-    await page.getByLabel("Email", { exact: true }).fill(email);
-    await page.getByLabel("Password", { exact: true }).fill(password);
-    await page.getByRole("button", { name: "Sign in" }).click();
-    await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+    await signInAndConsent(page);
     references.push(JSON.parse(await page.locator("body").innerText()));
   }
   assert.equal(references[0].iss, first.origin);
@@ -143,6 +169,12 @@ test("two isolated issuers give the partner distinct accounts for the same Accou
   assert.notEqual(references[0].account, references[1].account);
   const [firstSession] = partner.sessions.values();
   const bearer = { headers: { authorization: "Bearer " + firstSession.accessToken } };
+  const wrongSecret = await first.request(firstConfig.serverMetadata().revocation_endpoint!, {
+    method: "POST", body: new URLSearchParams({ token: firstSession.accessToken }),
+    headers: { authorization: "Basic " + Buffer.from("partner:" + second.clientSecret).toString("base64") },
+  });
+  assert.equal(wrongSecret.status, 401);
+  assert.equal((await first.request(firstConfig.serverMetadata().userinfo_endpoint!, bearer)).status, 200);
   assert.equal((await second.request(secondConfig.serverMetadata().userinfo_endpoint!, bearer)).status, 401);
   await oidc.tokenRevocation(firstConfig, firstSession.accessToken);
   assert.equal((await first.request(firstConfig.serverMetadata().userinfo_endpoint!, bearer)).status, 401);
@@ -185,10 +217,7 @@ test("the partner rejects invalid request bindings and ID tokens before opening 
       await page.goto(partner.origin + "/start/login");
     }
     if (fault === "issuer") {
-      await page.getByLabel("Email", { exact: true }).fill(email);
-      await page.getByLabel("Password", { exact: true }).fill(password);
-      await page.getByRole("button", { name: "Sign in" }).click();
-      await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+      await signInAndConsent(page);
     }
     assert.equal(new URL(page.url()).pathname, "/callback", fault);
     assert.equal(await page.locator("body").innerText(), "Bad Request", fault);
@@ -196,4 +225,9 @@ test("the partner rejects invalid request bindings and ID tokens before opening 
     assert.equal(account?.status(), 401, fault);
     assert.equal(partner.sessions.size, 0, fault);
   }
+  // A valid token produced by the same test signer completes the exchange.
+  invalid = "valid";
+  await page.goto(partner.origin + "/start/login");
+  assert.equal(page.url(), partner.origin + "/account");
+  assert.equal(partner.sessions.size, 1);
 });
