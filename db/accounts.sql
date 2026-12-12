@@ -141,6 +141,18 @@ ALTER TABLE legacy_claim_accounts ADD COLUMN IF NOT EXISTS recovery_mailbox text
   GENERATED ALWAYS AS (lower(btrim(recovery_email, U&' \0009\000A\000B\000C\000D\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') COLLATE "C")) STORED;
 CREATE INDEX IF NOT EXISTS legacy_mailbox_lookup ON legacy_claim_accounts (source, recovery_mailbox);
 
+-- Membership changes exclude mailbox proofs through commit. Hash clearing does not
+-- change membership, so ordinary claims for different usernames can run concurrently.
+CREATE OR REPLACE FUNCTION serialize_legacy_mailbox_import() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('legacy_claim_accounts.recovery_mailbox', 0));
+  RETURN NULL;
+END
+$$;
+CREATE OR REPLACE TRIGGER legacy_mailbox_import
+  BEFORE INSERT OR DELETE OR UPDATE OF source, legacy_username, recovery_email ON legacy_claim_accounts
+  FOR EACH STATEMENT EXECUTE FUNCTION serialize_legacy_mailbox_import();
+
 ALTER TABLE legacy_claim_requests
   ADD COLUMN IF NOT EXISTS case_id uuid NOT NULL DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS revision uuid NOT NULL DEFAULT gen_random_uuid(),

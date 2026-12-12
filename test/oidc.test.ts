@@ -1,3 +1,4 @@
+import { grantLegacyPermissions } from "./support/accounts.js";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -50,6 +51,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
     await pool.query(`CREATE ROLE login_web LOGIN;
       GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO login_web;
       REVOKE INSERT, UPDATE, DELETE ON site_grants FROM login_web`);
+    await grantLegacyPermissions(pool);
   }
   await pool.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1, $2, '')",
     [subject, email]);
@@ -1481,6 +1483,13 @@ test("legacy reviews require recent authentication and current global Login auth
   await decide("Approve me", "unresolved", "More evidence needed");
   assert.equal((await db.query("SELECT * FROM legacy_identities WHERE account_id = $1", [subject])).rowCount, 0);
   assert.equal((await post()).status(), 409);
+  // If an assessment cannot be recorded, the pending case, hash and ownership survive for retry.
+  await db.query("ALTER TABLE legacy_review_audit ADD CONSTRAINT synthetic_failure CHECK (outcome <> 'approved')");
+  await decide("Approve me", "approved", "Verified independent records");
+  assert.equal((await db.query("SELECT * FROM legacy_identities WHERE account_id = $1", [subject])).rowCount, 0);
+  assert.equal((await db.query("SELECT password_md5 IS NOT NULL AS retained FROM legacy_claim_accounts WHERE legacy_username = 'Approve me'")).rows[0].retained, true);
+  await db.query("ALTER TABLE legacy_review_audit DROP CONSTRAINT synthetic_failure");
+  await page.goto(url);
   await decide("Approve me", "approved", "Verified independent records");
   await decide("Deny me", "denied", "Records belong to another contributor");
   await decide("Claimed elsewhere", "approved", "Reviewed competing records");

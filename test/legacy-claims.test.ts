@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { test } from "node:test";
-import { accountFixture, verificationLink } from "./support/accounts.js";
+import { accountFixture, grantLegacyPermissions, verificationLink } from "./support/accounts.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const route = "connect-signpuddle";
@@ -31,12 +31,8 @@ async function prepareWebRole(pool: Pool) {
     CREATE ROLE login_web LOGIN;
     GRANT SELECT, INSERT, UPDATE, DELETE ON global_accounts, account_passwords, account_sessions,
       pending_registrations, account_attempts, account_recovery_tokens TO login_web;
-    GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
-      ON legacy_claim_accounts TO login_web;
-    GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at) ON legacy_recovery_tokens TO login_web;
-    GRANT SELECT, INSERT ON legacy_identities TO login_web;
-    GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO login_web;
   `);
+  await grantLegacyPermissions(pool);
   return "login_web";
 }
 
@@ -184,6 +180,12 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   const link = verificationLink(message);
   assert.equal(link.pathname, "/en/verify-signpuddle");
   const token = link.searchParams.get("token")!;
+  const signInPage = await fetch(f.origin + link.pathname + link.search);
+  const translated = (await signInPage.text()).match(/href="([^"]+)" lang="pt-BR"/)![1];
+  const translatedForm = await fetch(f.origin + translated);
+  assert.match(await translatedForm.text(), new RegExp('name="legacyToken" value="' + token + '"'));
+  const resume = await f.post("login", { email, password: "synthetic global password", legacyToken: token });
+  assert.equal(resume.headers.get("location"), link.pathname + link.search);
   const redeem = (proof: string, cookie: string) => f.post("verify-signpuddle", { token: proof }, undefined, cookie);
   assert.equal((await redeem(token, "")).headers.get("location"), "/en/login");
   await redeem(token, other);
@@ -293,4 +295,51 @@ test("redemption rechecks mailbox eligibility and keeps legacy and reset proofs 
   await f.post("verify-signpuddle", { token }, undefined, session);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_claim_requests")).rows, [{ legacy_username: "Original" }]);
+});
+
+test("a mailbox dispute preserves newer evidence on an existing case and invalidates its old review form", async t => {
+  await using f = await accountFixture(t, false, prepareWebRole);
+  const first = await signIn(f, "first@example.test");
+  const second = await signIn(f, "second@example.test");
+  const fields = { legacyUsername: "Pending" };
+  await seed(f, fields.legacyUsername, "synthetic password");
+  await f.post(route, { ...fields, password: "incorrect" }, undefined, first);
+  const { rows: [before] } = await f.pool.query("SELECT case_id, revision FROM legacy_claim_requests");
+  const evidence = "Details of an earlier synthetic contribution.";
+  await f.post("recover-signpuddle", { ...fields, evidence }, undefined, first);
+  await f.waitForMail(3);
+  await f.post("recover-signpuddle", fields, undefined, second);
+  const { rows: [after] } = await f.pool.query("SELECT revision, evidence FROM legacy_claim_requests WHERE case_id = $1", [before.case_id]);
+  assert.equal(after.evidence, evidence);
+  assert.notEqual(after.revision, before.revision);
+});
+
+test("mailbox redemption during an import waits for the shared address to become visible", async t => {
+  await using f = await accountFixture(t, false, prepareWebRole);
+  const session = await signIn(f, "claimant@example.test");
+  await seed(f, "Existing", "synthetic");
+  await f.post("recover-signpuddle", { legacyUsername: "Existing" }, undefined, session);
+  await f.waitForMail(2);
+  const token = verificationLink(f.mailbox[1]).searchParams.get("token")!;
+  const importer = await f.pool.connect();
+  try {
+    await importer.query("BEGIN");
+    await importer.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+      VALUES ('sp20', 'Concurrent import', 'shared@example.test')`);
+    let finished = false;
+    const redemption = f.post("verify-signpuddle", { token }, undefined, session).finally(() => { finished = true; });
+    const deadline = Date.now() + 3000;
+    while (!finished && Date.now() < deadline) {
+      const blocked = await importer.query("SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))");
+      if (blocked.rowCount) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await importer.query("COMMIT");
+    assert.equal((await redemption).status, 303);
+    assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
+    assert.equal((await f.pool.query("SELECT * FROM legacy_claim_requests")).rowCount, 1);
+  } finally {
+    await importer.query("ROLLBACK");
+    importer.release();
+  }
 });

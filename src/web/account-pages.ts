@@ -118,7 +118,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.resetResult });
   });
 
-  router.get(["/signup", "/login", "/forgot-password", "/recovery-review"], (request, response) => page(request, response, { legacyToken: validToken(request.query.legacyToken) }));
+  router.get(["/signup", "/forgot-password", "/recovery-review"], (request, response) => page(request, response));
+  router.get("/login", (request, response) => page(request, response, { legacyToken: validToken(request.query.legacyToken) }));
   router.post("/signup", throttle("signup"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     const { password, confirmation } = request.body;

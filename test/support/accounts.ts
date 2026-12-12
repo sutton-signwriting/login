@@ -62,3 +62,17 @@ export async function accountFixture(t: TestContext, withPlaces = false,
 export function verificationLink(message: { text: string }) {
   return new URL(message.text.match(/https:\/\/\S+/)![0]);
 }
+
+// Exercise the column-level privileges documented for a non-owner runtime role.
+export async function grantLegacyPermissions(owner: Pool) {
+  await owner.query(`
+    REVOKE ALL ON legacy_claim_accounts, legacy_recovery_tokens, legacy_identities,
+      legacy_claim_requests, legacy_review_audit FROM login_web;
+    GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
+      ON legacy_claim_accounts TO login_web;
+    GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at) ON legacy_recovery_tokens TO login_web;
+    GRANT SELECT, INSERT ON legacy_identities TO login_web;
+    GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO login_web;
+    GRANT SELECT, INSERT ON legacy_review_audit TO login_web;
+  `);
+}

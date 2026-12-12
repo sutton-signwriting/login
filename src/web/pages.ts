@@ -1,3 +1,4 @@
+import { legacyReviewPages } from "./legacy-review-pages.js";
 import { fileURLToPath } from "node:url";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import metadata from "./locales.json" with { type: "json" };
@@ -45,7 +46,10 @@ export function createPages(places: Places, services: AccountPageServices) {
     });
 
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
-    if (administration) pages.use(base, grantPages(context, accounts, administration.grants, placeOptions, administration.issuer, administration.reviews));
+    if (administration) {
+      const admin = { accounts, ...administration };
+      pages.use(base, grantPages(context, admin, placeOptions), legacyReviewPages(context, admin, administration.reviews));
+    }
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
       templates.render("account.njk", { ...context, ...fields }), placeOptions, services));
 

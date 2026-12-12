@@ -94,7 +94,7 @@ GRANT INSERT (account_id, claimed_email, contact_email),
       UPDATE (mailbox_verified, mailbox_proof_hash, proof_expires_at) ON account_recovery_cases TO :"web_role";
 ```
 
-Bootstrap the first global admin with its Account UUID. Appoint or revoke the exact assignment using a registered partner site or the quoted universal scope. On startup the issuer publishes its configured site IDs to `oidc_registered_sites` before reporting healthy or serving sign-in requests. A named-site revocation can also remove a retired site’s assignment. The CLI checks the assignment through the same site-filtered lookup that supplies OIDC UserInfo.
+Bootstrap the first global admin with its Account UUID. Appoint or revoke the exact assignment using the Login hostname, a registered partner site, or the quoted universal scope. On startup the issuer publishes its configured site IDs to `oidc_registered_sites` before reporting healthy or serving sign-in requests. A named-site revocation can also remove a retired site’s assignment. The CLI checks the assignment through the same site-filtered lookup that supplies OIDC UserInfo.
 
 ```sh
 npm run operator -- bootstrap "$ACCOUNT_ID"

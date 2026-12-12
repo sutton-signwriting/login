@@ -40,3 +40,8 @@ export function hasValidFormToken(request: Request) {
     tokenPattern.test(submitted) &&
     timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(submitted, "hex"));
 }
+
+export function uuid(value: unknown) {
+  return typeof value === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
+    ? value.toLowerCase() : undefined;
+}
