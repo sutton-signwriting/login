@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: password reset, verified email change, token hashing, race protection, manual recovery intake)
+
 **Implementation:** `4d5067c`
 
 **Recommended model tier:** astra — security-sensitive
