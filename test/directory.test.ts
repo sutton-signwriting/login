@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import type { Pool } from "pg";
 import { chromium } from "playwright";
-import { accountFixture, grantLegacyPermissions, verificationLink } from "./support/accounts.js";
+import { accountFixture, grantDirectoryPermissions, grantLegacyPermissions, verificationLink } from "./support/accounts.js";
 
 async function prepareWebRole(pool: Pool) {
   await pool.query(await readFile("db/directory.sql", "utf8"));
@@ -11,11 +11,10 @@ async function prepareWebRole(pool: Pool) {
     CREATE ROLE login_web LOGIN;
     GRANT SELECT, INSERT, UPDATE, DELETE ON global_accounts, account_passwords, account_sessions,
       pending_registrations, account_attempts, account_recovery_tokens TO login_web;
-    GRANT SELECT ON place_countries, place_subdivisions, public_directory_entries TO login_web;
-    GRANT INSERT (entry_id, submitter_id, name, category, country, region, description, website, evidence),
-      SELECT (entry_id, submitter_id, status) ON directory_entries TO login_web;
+    GRANT SELECT ON place_countries, place_subdivisions TO login_web;
   `);
   await grantLegacyPermissions(pool);
+  await grantDirectoryPermissions(pool);
   return "login_web";
 }
 
@@ -142,8 +141,9 @@ test("the submission form rejects unauthenticated, incomplete, and invalid reque
   assert.match(owner.headers.get("cache-control") ?? "", /no-store/);
   assert.doesNotMatch(await owner.text(), /Synthetic private context/);
 
-  // Simulate a published entry so the public view's projection is exercised on a real row.
+  // An upgrade preserves already-approved entries under the new public view.
   await pool.query("UPDATE directory_entries SET status = 'approved'");
+  await pool.query(await readFile("db/directory.sql", "utf8"));
   const directory = await fetch(origin + "/en/directory", { headers: { cookie: session } });
   assert.equal(directory.status, 200);
   const page = await directory.text();

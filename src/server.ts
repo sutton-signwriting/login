@@ -83,7 +83,8 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
   const grants = new DelegatedGrants(pool, now);
-  app.use(createPages(new Places(pool), new Directory(pool), {
+  const directory = new Directory(pool, grants, origin ? new URL(origin).hostname : "login.signwriting.org", now);
+  app.use(createPages(new Places(pool), directory, {
     accounts, profiles, legacyClaims: new LegacyClaims(pool, now), origin, sendMail, notices,
     administration: issuer ? { issuer, grants, reviews: new LegacyReviews(pool, grants, new URL(issuer.issuer).hostname, now) } : undefined,
   }));

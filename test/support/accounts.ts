@@ -76,3 +76,16 @@ export async function grantLegacyPermissions(owner: Pool) {
     GRANT SELECT, INSERT ON legacy_review_audit TO login_web;
   `);
 }
+
+export async function grantDirectoryPermissions(owner: Pool) {
+  await owner.query(`
+    REVOKE ALL ON directory_entries, directory_reviews, directory_publications, public_directory_entries FROM login_web;
+    GRANT SELECT ON directory_entries, public_directory_entries TO login_web;
+    GRANT INSERT (entry_id, submitter_id, name, category, country, region, description, website, evidence),
+      UPDATE (name, category, country, region, description, website, evidence, status, revision)
+      ON directory_entries TO login_web;
+    GRANT SELECT, INSERT ON directory_reviews TO login_web;
+    GRANT SELECT, INSERT, UPDATE (name, category, country, region, description, website)
+      ON directory_publications TO login_web;
+  `);
+}

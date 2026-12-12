@@ -1,0 +1,32 @@
+{% extends "layout.njk" %}
+{% block content %}
+  <h1>{{ title }}</h1>
+  {% if authorize %}
+    <p>{{ messages.grantRecentAuthentication }}</p>
+    <p><a href="{{ authorize }}">{{ messages.grantAuthenticate }}</a></p>
+  {% elif problem %}
+    <p role="alert">{{ problem }}</p>
+    <p><a href="{{ path }}">{{ title }}</a></p>
+  {% else %}
+    {% if recorded %}<p role="status">{{ messages.directoryDecisionRecorded }}</p>{% endif %}
+    {% for entry in entries %}
+      <section>
+        {% include "directory-entry.njk" %}
+        {% if entry.evidence %}
+          <p>{{ messages.directoryEvidence }}</p>
+          <blockquote dir="auto">{{ entry.evidence }}</blockquote>
+        {% endif %}
+        <form method="post" action="{{ path }}" aria-label="{{ entry.name }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="entryId" value="{{ entry.entry_id }}">
+          <input type="hidden" name="revision" value="{{ entry.revision }}">
+          <p><label>{{ messages.directoryReviewReason }} <textarea name="reason" dir="auto"></textarea></label></p>
+          <button name="outcome" value="approved">{{ messages.directoryApprove }}</button>
+          <button name="outcome" value="changes-requested">{{ messages.directoryRequestChanges }}</button>
+          <button name="outcome" value="rejected">{{ messages.directoryReject }}</button>
+        </form>
+      </section>
+    {% else %}<p>{{ messages.directoryReviewEmpty }}</p>{% endfor %}
+  {% endif %}
+  <p><a href="{{ base }}/account">{{ messages.account }}</a></p>
+{% endblock %}

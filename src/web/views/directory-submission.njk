@@ -3,12 +3,15 @@
   <h1>{{ title }}</h1>
   {% if problem %}
     <p role="alert">{{ problem }}</p>
-  {% elif pending %}
-    <p role="status">{{ messages.directoryPending }}</p>
   {% else %}
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if reason %}<blockquote dir="auto">{{ reason }}</blockquote>{% endif %}
     <form method="post" action="{{ base }}{{ pagePath }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if revision %}
+        <input type="hidden" name="revision" value="{{ revision }}">
+        <input type="hidden" name="status" value="{{ status }}">
+      {% endif %}
       <button type="submit" hidden></button>
       <p><label>{{ messages.directoryName }} <input name="name" value="{{ fields.name }}" dir="auto" required></label></p>
       <p><label>{{ messages.directoryCategory }}
@@ -30,7 +33,7 @@
       <p><label>{{ messages.directoryDescription }} <textarea name="description" dir="auto" required>{{ fields.description }}</textarea></label></p>
       <p><label>{{ messages.directoryWebsite }} <input name="website" type="url" value="{{ fields.website }}" dir="ltr"></label></p>
       <p><label>{{ messages.directoryEvidence }} <textarea name="evidence" dir="auto">{{ fields.evidence }}</textarea></label></p>
-      <button>{{ messages.directorySubmit }}</button>
+      <button>{{ submitLabel }}</button>
     </form>
     {% include "location-sources.njk" %}
   {% endif %}

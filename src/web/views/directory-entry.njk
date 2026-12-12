@@ -1,0 +1,4 @@
+<h2 dir="auto">{{ entry.name }}</h2>
+<p>{{ messages.directoryCategoryLabels[entry.category] }} · <bdi>{{ entry.region or entry.country }}</bdi></p>
+<p dir="auto">{{ entry.description }}</p>
+{% if entry.website %}<p><a href="{{ entry.website }}">{{ messages.directoryWebsiteLink }}</a></p>{% endif %}

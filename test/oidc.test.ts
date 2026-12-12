@@ -1,4 +1,4 @@
-import { grantLegacyPermissions } from "./support/accounts.js";
+import { grantDirectoryPermissions, grantLegacyPermissions } from "./support/accounts.js";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -47,11 +47,13 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   await pool.query(await readFile("db/oidc.sql", "utf8"));
   importTestPlaces(config);
   await pool.query(await readFile("db/site-grants.sql", "utf8"));
+  await pool.query(await readFile("db/directory.sql", "utf8"));
   if (restrictedWebRole) {
     await pool.query(`CREATE ROLE login_web LOGIN;
       GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO login_web;
       REVOKE INSERT, UPDATE, DELETE ON site_grants FROM login_web`);
     await grantLegacyPermissions(pool);
+    await grantDirectoryPermissions(pool);
   }
   await pool.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1, $2, '')",
     [subject, email]);
@@ -1504,4 +1506,139 @@ test("legacy reviews require recent authentication and current global Login auth
     [{ legacy_username: "Approve me", account_id: subject, cleared: true },
       { legacy_username: "Claimed elsewhere", account_id: reviewer, cleared: true },
       { legacy_username: "Deny me", account_id: null, cleared: false }]);
+});
+
+test("Directory Entry review, correction and jurisdiction changes work without JavaScript", async t => {
+  const clock = Date.now();
+  const issuer = await issuerFixture(t, discoveryPartner, "127.0.0.1", clock, false, undefined, { restrictedWebRole: true });
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const reviewer = "11111111-1111-4111-8111-111111111111";
+  const reviewerEmail = "directory-reviewer@example.test";
+  await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [subject]);
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale, profile_completed) VALUES ($1,$2,'en',true)",
+    [reviewer, reviewerEmail]);
+  await db.query("INSERT INTO account_passwords VALUES ($1,$2)", [reviewer, await argon2.hash(password)]);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1,'country',$2,'admin','BR')",
+    [reviewer, new URL(issuer.origin).hostname]);
+  await db.query(`INSERT INTO directory_entries (entry_id, submitter_id, name, category, country, region, description, evidence)
+    VALUES (gen_random_uuid(), $1, 'Synthetic School', 'school', 'BR', 'BR-SP', 'Synthetic classroom use', 'Private school evidence'),
+           (gen_random_uuid(), $1, 'Synthetic Rejected School', 'school', 'BR', 'BR-SP', 'Synthetic classroom use', 'Private rejection evidence')`, [subject]);
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page, reviewerEmail);
+  await page.getByRole("link", { name: "Review Directory Entries" }).click({ timeout: 3000 });
+  await page.getByRole("link", { name: "Confirm sign-in" }).click();
+  await enterCredentials(page, reviewerEmail);
+  await page.getByText("Private school evidence").waitFor();
+  const publicUrl = issuer.origin + "/en/directory";
+  const visitor = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  assert.doesNotMatch(await (await visitor.request.get(publicUrl)).text(), /Synthetic School|Private school evidence/);
+  await page.getByRole("form", { name: "Synthetic Rejected School" }).getByRole("button", { name: "Reject" }).click();
+  await page.getByRole("form", { name: "Synthetic School" }).getByRole("button", { name: "Approve" }).click();
+  const listing = await (await visitor.request.get(publicUrl)).text();
+  assert.match(listing, /Synthetic School/);
+  assert.doesNotMatch(listing, /Synthetic Rejected School|Private .* evidence|directory-reviewer@example.test|name="revision"/);
+
+  const contributor = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await contributor.goto(issuer.origin + "/en/login");
+  await enterCredentials(contributor);
+  await contributor.getByRole("link", { name: "My Directory Entries" }).click({ timeout: 3000 });
+  await contributor.getByRole("link", { name: "Synthetic Rejected School" }).click();
+  assert.equal(await contributor.getByRole("status").innerText(), "Rejected");
+  assert.equal(await contributor.getByRole("link", { name: "Edit and resubmit" }).count(), 0);
+  await contributor.getByRole("link", { name: "My Directory Entries" }).click();
+  await contributor.getByRole("link", { name: "Synthetic School" }).click();
+  await contributor.getByRole("link", { name: "Edit and resubmit" }).click();
+  await contributor.getByLabel("Public name").fill("Moved Synthetic School");
+  await contributor.getByLabel("Country", { exact: true }).selectOption("AQ");
+  await contributor.getByRole("button", { name: "Update subdivisions" }).click();
+  const formFields = async (form: ReturnType<Page["locator"]>, names: string[]) => Object.fromEntries(
+    await Promise.all(names.map(async name => [name, await form.locator(`[name="${name}"]`).inputValue()]))
+  );
+  const form = contributor.locator("form");
+  const move = await formFields(form, ["csrf", "revision", "status", "name", "category", "country", "description", "website", "evidence"]);
+  const invalidMove = await contributor.request.post(contributor.url(), { form: { ...move, region: "BR-SP" } });
+  assert.equal(invalidMove.status(), 422);
+  assert.match(await invalidMove.text(), /Submit again without a subdivision/);
+  await contributor.getByRole("button", { name: "Resubmit for review" }).click();
+  await contributor.getByText("Your submission is pending review.").waitFor();
+
+  async function publicListing(expected: RegExp, withheld: RegExp) {
+    const html = await (await visitor.request.get(publicUrl)).text();
+    assert.match(html, expected);
+    assert.doesNotMatch(html, withheld);
+    assert.doesNotMatch(html, /Private school evidence|Synthetic correction|name="revision"/);
+  }
+  await publicListing(/<h2 dir="auto">Synthetic School/, /Moved Synthetic School/);
+  const reviewUrl = issuer.origin + "/en/admin/directory";
+  await page.goto(reviewUrl);
+  assert.equal(await page.getByRole("form", { name: "Moved Synthetic School" }).count(), 0);
+
+  await db.query("UPDATE site_grants SET country = 'AQ' WHERE account_id = $1", [reviewer]);
+  await page.reload();
+  const moved = page.getByRole("form", { name: "Moved Synthetic School" });
+  const fields = await formFields(moved, ["csrf", "entryId", "revision"]);
+  const decide = (form: Record<string, string>, outcome = "approved") =>
+    page.request.post(reviewUrl, { form: { ...form, outcome }, maxRedirects: 0 });
+
+  await db.query("UPDATE site_grants SET country = 'BR' WHERE account_id = $1", [reviewer]);
+  assert.equal((await decide(fields)).status(), 403);
+  await db.query("UPDATE site_grants SET country = 'AQ', site = 'partner.example.test' WHERE account_id = $1", [reviewer]);
+  const otherSite = await page.request.get(reviewUrl);
+  assert.equal(otherSite.status(), 403);
+  assert.doesNotMatch(await otherSite.text(), /Private school evidence/);
+  assert.equal((await decide(fields)).status(), 403);
+  await db.query("DELETE FROM site_grants WHERE account_id = $1", [reviewer]);
+  assert.equal((await decide(fields)).status(), 403);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1,'country','*','admin','AQ')", [reviewer]);
+
+  await issuer.setTime(clock + 901_000);
+  const expired = await decide(fields);
+  assert.equal(expired.status(), 403);
+  assert.doesNotMatch(await expired.text(), /Private school evidence/);
+  await page.goto(reviewUrl);
+  await page.getByRole("link", { name: "Confirm sign-in" }).click();
+  await enterCredentials(page, reviewerEmail);
+
+  // The reference release may acquire a subdivision after the proposal is submitted.
+  await db.query("INSERT INTO place_subdivisions (code, country, name) VALUES ('AQ-XX','AQ','Synthetic subdivision')");
+  const invalidReview = await decide(fields);
+  assert.equal(invalidReview.status(), 422);
+  assert.match(await invalidReview.text(), /proposed location is no longer valid/);
+  await db.query("DELETE FROM place_subdivisions WHERE code = 'AQ-XX'");
+
+  assert.equal((await decide(fields, "changes-requested")).status(), 422);
+  await page.goto(reviewUrl);
+  await moved.getByLabel("Reason (required when requesting changes)").fill("Synthetic correction needed");
+  await moved.getByRole("button", { name: "Request changes" }).click();
+  await publicListing(/<h2 dir="auto">Synthetic School/, /Moved Synthetic School/);
+  await contributor.reload();
+  await contributor.getByText("Synthetic correction needed").waitFor();
+  await contributor.getByRole("link", { name: "Edit and resubmit" }).click();
+  await contributor.getByLabel("Public name").fill("Corrected Synthetic School");
+  await contributor.getByRole("button", { name: "Resubmit for review" }).click();
+  await contributor.getByText("Your submission is pending review.").waitFor();
+  const corrected = page.getByRole("form", { name: "Corrected Synthetic School" });
+  await page.goto(reviewUrl);
+  const stale = await formFields(corrected, ["csrf", "entryId", "revision"]);
+  await contributor.getByRole("link", { name: "Edit and resubmit" }).click();
+  await contributor.getByLabel("How the place uses SignWriting").fill("Updated synthetic classroom use");
+  await contributor.getByRole("button", { name: "Resubmit for review" }).click();
+  assert.equal((await decide(stale)).status(), 409);
+  await page.goto(reviewUrl);
+  await corrected.getByRole("button", { name: "Reject" }).click();
+  await publicListing(/<h2 dir="auto">Synthetic School/, /Corrected Synthetic School|Updated synthetic classroom use/);
+
+  await contributor.reload();
+  assert.equal(await contributor.getByRole("status").innerText(), "Rejected");
+  await contributor.getByRole("link", { name: "Edit and resubmit" }).click();
+  await contributor.getByRole("button", { name: "Resubmit for review" }).click();
+  await page.goto(reviewUrl);
+  await corrected.getByRole("button", { name: "Approve" }).click();
+  await publicListing(/Corrected Synthetic School[\s\S]*AQ[\s\S]*Updated synthetic classroom use/,
+    /<h2 dir="auto">Synthetic School|Moved Synthetic School/);
 });

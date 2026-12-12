@@ -1,3 +1,4 @@
+import { directoryReviewPages } from "./directory-review-pages.js";
 import { legacyReviewPages } from "./legacy-review-pages.js";
 import { fileURLToPath } from "node:url";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
@@ -51,10 +52,11 @@ export function createPages(places: Places, directory: Directory, services: Acco
     pages.use(base, directoryPages(context, accounts, directory, placeOptions));
     if (administration) {
       const admin = { accounts, ...administration };
-      pages.use(base, grantPages(context, admin, placeOptions), legacyReviewPages(context, admin, administration.reviews));
+      pages.use(base, grantPages(context, admin, placeOptions), legacyReviewPages(context, admin, administration.reviews),
+        directoryReviewPages(context, admin, directory));
     }
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
-      templates.render("account.njk", { ...context, ...fields }), placeOptions, services));
+      templates.render("account.njk", { ...context, ...fields }), placeOptions, services, directory));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };

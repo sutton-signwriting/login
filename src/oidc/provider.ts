@@ -12,7 +12,7 @@ import { defaultLimits, recentAuthenticationAge, rememberedLimits, rememberScope
 import { installTokenTransactions, tokenDatabase } from "./token-transaction.js";
 import { LogoutDeliveries } from "./logout.js";
 import { postgresAdapter } from "./adapter.js";
-import { grantManagementClient, grantManagementPath, legacyReviewPath } from "./grant-management.js";
+import { directoryReviewPath, grantManagementClient, grantManagementPath, legacyReviewPath } from "./grant-management.js";
 
 interface Registration {
   id: string;
@@ -106,7 +106,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       client_secret: randomBytes(32).toString("base64url"),
       response_types: ["none"], grant_types: [],
       scope: "openid", default_max_age: recentAuthenticationAge,
-      redirect_uris: locales.locales.flatMap(locale => [grantManagementPath, legacyReviewPath].map(path => origin + "/" + locale.bcp47 + path)),
+      redirect_uris: locales.locales.flatMap(locale => [grantManagementPath, legacyReviewPath, directoryReviewPath].map(path => origin + "/" + locale.bcp47 + path)),
     }],
     extraClientMetadata: { properties: ["site"] },
     cookies: { keys: cookieKeys, long: { secure: true, signed: true }, short: { secure: true, signed: true } },

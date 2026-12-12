@@ -14,7 +14,7 @@ export interface AdminServices {
 }
 
 export function adminPage(context: ReturnType<typeof pageContext>, { accounts, issuer, grants }: AdminServices,
-  pagePath: string, template: string, title: string, allowed: (admins: SiteGrant[]) => boolean) {
+  pagePath: string, template: string, title: string, allowed: (admins: SiteGrant[]) => boolean, parse = parseForm) {
   const router = Router();
   const { base, locale, messages } = context;
   const path = base + pagePath;
@@ -30,7 +30,7 @@ export function adminPage(context: ReturnType<typeof pageContext>, { accounts, i
     response.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     next();
   });
-  router.post(pagePath, parseForm, (request, response, next) => {
+  router.post(pagePath, parse, (request, response, next) => {
     if (!hasValidFormToken(request)) return render(request, response, 403, { problem: messages.invalidRequest });
     next();
   });

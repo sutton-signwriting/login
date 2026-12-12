@@ -13,9 +13,39 @@ CREATE TABLE IF NOT EXISTS directory_entries (
   evidence text CHECK (char_length(evidence) <= 1000)
 );
 
+ALTER TABLE directory_entries ADD COLUMN IF NOT EXISTS revision uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE directory_entries DROP CONSTRAINT IF EXISTS directory_entries_status_check;
+ALTER TABLE directory_entries ADD CONSTRAINT directory_entries_status_check
+  CHECK (status IN ('pending', 'approved', 'changes-requested', 'rejected'));
+
+CREATE TABLE IF NOT EXISTS directory_publications (
+  entry_id uuid PRIMARY KEY REFERENCES directory_entries (entry_id),
+  name text NOT NULL,
+  category text NOT NULL,
+  country text NOT NULL,
+  region text,
+  description text NOT NULL,
+  website text
+);
+
+INSERT INTO directory_publications (entry_id, name, category, country, region, description, website)
+  SELECT entry_id, name, category, country, region, description, website
+  FROM directory_entries WHERE status = 'approved'
+  ON CONFLICT (entry_id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS directory_reviews (
+  entry_id uuid NOT NULL REFERENCES directory_entries (entry_id),
+  revision uuid NOT NULL,
+  reviewer_id uuid NOT NULL REFERENCES global_accounts (account_id),
+  outcome text NOT NULL CHECK (outcome IN ('approved', 'changes-requested', 'rejected')),
+  reason text CHECK (char_length(reason) BETWEEN 1 AND 1000),
+  recorded_at timestamptz NOT NULL,
+  PRIMARY KEY (entry_id, revision),
+  CHECK (outcome <> 'changes-requested' OR reason IS NOT NULL)
+);
+
 CREATE OR REPLACE VIEW public_directory_entries AS
   SELECT name, category, country, region, description, website
-  FROM directory_entries
-  WHERE status = 'approved';
+  FROM directory_publications;
 
 COMMIT;

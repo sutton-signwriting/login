@@ -77,17 +77,23 @@ GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_a
 GRANT SELECT, INSERT ON legacy_review_audit TO :"web_role";
 ```
 
-## Enable Directory Entry submissions
+## Enable the Directory
 
-After applying `db/accounts.sql` and importing the geographic references, run `psql -v ON_ERROR_STOP=1 -f db/directory.sql`. As the schema owner, grant these permissions when using a separate web database role. Set the psql variable `web_role` to the runtime role name.
+After applying `db/accounts.sql` and importing the geographic references, run `psql -v ON_ERROR_STOP=1 -f db/directory.sql`. Reapply the file when upgrading to preserve existing approved entries. As the schema owner, grant these permissions when using a separate web database role. Set the psql variable `web_role` to the runtime role name.
 
 ```sql
-GRANT SELECT ON place_countries, place_subdivisions, public_directory_entries TO :"web_role";
+GRANT SELECT ON place_countries, place_subdivisions, directory_entries, public_directory_entries TO :"web_role";
 GRANT INSERT (entry_id, submitter_id, name, category, country, region, description, website, evidence),
-      SELECT (entry_id, submitter_id, status) ON directory_entries TO :"web_role";
+      UPDATE (name, category, country, region, description, website, evidence, status, revision)
+  ON directory_entries TO :"web_role";
+GRANT SELECT, INSERT ON directory_reviews TO :"web_role";
+GRANT SELECT, INSERT, UPDATE (name, category, country, region, description, website)
+  ON directory_publications TO :"web_role";
 ```
 
-Choose **Submit a place for review** on the account page. Use **Update subdivisions** after selecting a country. The confirmation page shows that the submission is pending. Visitors can open the public directory at `/en/directory`.
+Choose **Submit a place for review** on the account page. Use **Update subdivisions** after selecting a country. Open **My Directory Entries** to check a submission’s status, see requested changes or resubmit an edit.
+
+With OIDC and Site-Scoped Grants configured, **Review Directory Entries** opens the queue for administrators covering the configured Login hostname or all sites. Reviewers confirm their sign-in and can decide only entries in the geography covered by their grant. Visitors can open `/en/directory` without signing in. While a proposed edit is in review or returned to the submitter, the last approved listing stays public.
 
 ## Operator CLI
 

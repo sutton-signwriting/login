@@ -1,0 +1,22 @@
+{% extends "layout.njk" %}
+{% block content %}
+  <h1>{{ title }}</h1>
+  {% if problem %}
+    <p role="alert">{{ problem }}</p>
+  {% elif entry %}
+    {% include "directory-entry.njk" %}
+    <p role="status">{% if entry.status == "pending" %}{{ messages.directoryPending }}{% else %}{{ messages.directoryStatus[entry.status] }}{% endif %}</p>
+    {% if entry.reason %}<blockquote dir="auto">{{ entry.reason }}</blockquote>{% endif %}
+    {% if entry.editable %}<p><a href="{{ base }}{{ pagePath }}/edit">{{ messages.directoryEdit }}</a></p>{% endif %}
+  {% elif entries.length %}
+    <ul>
+      {% for item in entries %}
+        <li><a href="{{ base }}/directory/submissions/{{ item.entry_id }}" dir="auto">{{ item.name }}</a> · {{ messages.directoryStatus[item.status] }}</li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>{{ messages.directoryMyEntriesEmpty }}</p>
+  {% endif %}
+  {% if pagePath != "/directory/submissions" %}<p><a href="{{ base }}/directory/submissions">{{ title }}</a></p>{% endif %}
+  <p><a href="{{ base }}/directory">{{ messages.directory }}</a></p>
+{% endblock %}

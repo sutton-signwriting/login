@@ -1,3 +1,4 @@
+import type { Directory } from "../directory.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import type Provider from "oidc-provider";
@@ -31,7 +32,7 @@ export interface AccountPageServices {
 }
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
-  placeOptions: ReturnType<typeof localizedPlaceOptions>, services: AccountPageServices) {
+  placeOptions: ReturnType<typeof localizedPlaceOptions>, services: AccountPageServices, directory: Directory) {
   const { accounts, profiles, legacyClaims, origin, sendMail, notices, administration } = services;
   const base = "/" + locale;
   const router = Router();
@@ -294,6 +295,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const admins = await administration?.grants.adminGrants(current.id) ?? [];
     page(request, response, {
       shared, location, username: current.profile.username,
+      reviewDirectory: directory.authorized(admins),
       accountId: current.id, manageGrants: admins.length > 0, reviewClaims: administration?.reviews.authorized(admins),
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });

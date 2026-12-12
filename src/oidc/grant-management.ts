@@ -4,6 +4,7 @@ import { recentAuthenticationAge } from "./session-policy.js";
 export const grantManagementClient = "login-grant-management";
 export const grantManagementPath = "/admin/grants";
 
+export const directoryReviewPath = "/admin/directory";
 export const legacyReviewPath = "/admin/legacy-claims";
 
 export function grantManagementAuthorization(issuer: Provider, base: string, locale: string, path: string) {
