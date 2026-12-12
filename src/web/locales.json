@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "defaultLocale": "en",
+  "locales": [
+    {"code": "en", "bcp47": "en", "english": "English", "native": "English", "dir": "ltr", "aliases": [], "suggestedCountries": [], "reviewStatus": "source"},
+    {"code": "ar", "bcp47": "ar", "english": "Arabic", "native": "العربية", "dir": "rtl", "aliases": [], "suggestedCountries": [], "reviewStatus": "needs-community-review"},
+    {"code": "pt", "bcp47": "pt", "english": "Portuguese", "native": "Português", "dir": "ltr", "aliases": [], "suggestedCountries": [], "reviewStatus": "needs-community-review"},
+    {"code": "pt-BR", "bcp47": "pt-BR", "english": "Portuguese (Brazil)", "native": "Português (Brasil)", "dir": "ltr", "aliases": [], "suggestedCountries": ["BR"], "reviewStatus": "needs-community-review"}
+  ]
+}

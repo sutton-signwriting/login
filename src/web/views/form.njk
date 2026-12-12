@@ -1,0 +1,19 @@
+{% extends "layout.njk" %}
+{% set title = messages.tryForm %}
+{% block content %}
+  <h1>{{ messages.tryForm }}</h1>
+  {% if invalidRequest %}
+    <p><a href="{{ base }}/form">{{ messages.invalidRequest }}</a></p>
+  {% elif accepted %}
+    <p>{{ messages.accepted }}</p>
+  {% else %}
+    <form method="post" action="{{ base }}/form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="displayName">{{ messages.displayName }}</label>
+      <input id="displayName" name="displayName" value="{{ displayName }}"{% if error %} aria-invalid="true" aria-describedby="displayName-error"{% endif %}>
+      {% if error %}<p id="displayName-error">{{ error }}</p>{% endif %}
+      <button type="submit">{{ messages.submit }}</button>
+    </form>
+  {% endif %}
+  <p><a href="{{ base }}/">{{ messages.home }}</a></p>
+{% endblock %}

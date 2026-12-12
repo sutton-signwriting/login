@@ -1,4 +1,5 @@
 import express from "express";
+import { pages } from "./web/pages.js";
 import { Pool, type PoolConfig } from "pg";
 
 export function startLogin(port: number, database: PoolConfig = {}) {
@@ -25,6 +26,8 @@ export function startLogin(port: number, database: PoolConfig = {}) {
 
     response.json({ status: "ok" });
   });
+
+  app.use(pages);
 
   const server = app.listen(port, "127.0.0.1");
   server.once("close", () => {

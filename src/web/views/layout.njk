@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="{{ locale.bcp47 }}" dir="{{ locale.dir }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} · {{ messages.siteName }}</title>
+</head>
+<body>
+  <header>
+    <a href="{{ base }}/">{{ messages.siteName }}</a>
+    <details>
+      <summary>{{ messages.language }} · {{ locale.native }}</summary>
+      <ul>
+        {% for option in locales %}
+        <li><a href="/{{ option.bcp47 }}{{ pagePath }}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
+        {% endfor %}
+      </ul>
+    </details>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{% extends "layout.njk" %}
+{% set title = messages.welcome %}
+{% block content %}
+  <h1>{{ messages.welcome }}</h1>
+  <p><a href="{{ base }}/form">{{ messages.tryForm }}</a></p>
+{% endblock %}

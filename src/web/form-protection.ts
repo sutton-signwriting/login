@@ -1,0 +1,38 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { parseCookie } from "cookie";
+import type { Request, Response } from "express";
+
+const tokenPattern = /^[a-f0-9]{64}$/;
+
+function cookieName(request: Request) {
+  // On HTTPS the browser enforces a host-only cookie with a root path.
+  return request.secure ? "__Host-login-csrf" : "login-csrf";
+}
+
+function browserToken(request: Request) {
+  const token = parseCookie(request.headers.cookie ?? "")[cookieName(request)];
+  return token && tokenPattern.test(token) ? token : undefined;
+}
+
+export function formToken(request: Request, response: Response) {
+  const existing = browserToken(request);
+  if (existing) return existing;
+
+  const token = randomBytes(32).toString("hex");
+  response.cookie(cookieName(request), token, {
+    httpOnly: true,
+    path: "/",
+    sameSite: "strict",
+    secure: request.secure,
+  });
+  return token;
+}
+
+export function hasValidFormToken(request: Request) {
+  const expected = browserToken(request);
+  const submitted: unknown = request.body?.csrf;
+  return expected !== undefined &&
+    typeof submitted === "string" &&
+    tokenPattern.test(submitted) &&
+    timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(submitted, "hex"));
+}

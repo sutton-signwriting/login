@@ -1,0 +1,12 @@
+{
+  "language": "Idioma",
+  "home": "Início",
+  "welcome": "Boas-vindas ao SignWriting",
+  "tryForm": "Experimentar o formulário",
+  "displayName": "Nome de exibição",
+  "submit": "Enviar",
+  "accepted": "O formulário foi enviado com sucesso.",
+  "nameRequired": "Informe um nome de exibição.",
+  "nameTooLong": "Informe um nome de exibição com até 80 caracteres.",
+  "invalidRequest": "Abra o formulário novamente e tente enviá-lo."
+}

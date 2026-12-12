@@ -1,0 +1,13 @@
+{
+  "siteName": "SignWriting Login",
+  "language": "Language",
+  "home": "Home",
+  "welcome": "Welcome to SignWriting",
+  "tryForm": "Try the form",
+  "displayName": "Display name",
+  "submit": "Submit",
+  "accepted": "The form was submitted successfully.",
+  "nameRequired": "Enter a display name.",
+  "nameTooLong": "Enter a display name of 80 characters or fewer.",
+  "invalidRequest": "Open the form again and retry your submission."
+}
