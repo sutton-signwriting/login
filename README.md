@@ -31,7 +31,7 @@ The [service specification](docs/spec.md) combines the platform decisions above 
 
 ## Run the service and health check
 
-With Node.js LTS and native PostgreSQL available, run `npm ci`, `npm run build` and `npm start`. Set `DATABASE_URL` in the service environment or supply the standard PostgreSQL connection variables such as `PGHOST`, `PGDATABASE` and `PGUSER`.
+On Nexus, connect to native Debian PostgreSQL over `127.0.0.1` or a Unix socket. With Node.js LTS and PostgreSQL available, run `npm ci`, `npm run build` and `npm start`. Set `DATABASE_URL` in the service environment or supply the standard PostgreSQL connection variables such as `PGHOST`, `PGDATABASE` and `PGUSER`.
 
 Point nginx at `127.0.0.1:3000` or set `PORT` to the configured upstream port. The service always binds to IPv4 loopback and trusts forwarded headers only from `127.0.0.1`.
 

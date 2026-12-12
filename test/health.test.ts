@@ -11,6 +11,7 @@ test("GET /healthz reports PostgreSQL availability and recovery", async (t) => {
   const bin = process.env.POSTGRES_BIN ?? execFileSync("pg_config", ["--bindir"], { encoding: "utf8" }).trim();
   const root = await mkdtemp(join(tmpdir(), "login-pg-"));
   const data = join(root, "data");
+  const databasePort = 5432;
   const run = (command: string, args: string[]) =>
     execFileSync(join(bin, command), args, { stdio: "pipe", timeout: 20_000 });
 
@@ -29,14 +30,14 @@ test("GET /healthz reports PostgreSQL availability and recovery", async (t) => {
   // The private socket directory isolates the fixture from any host PostgreSQL.
   await writeFile(join(data, "postgresql.auto.conf"), [
     "listen_addresses = ''",
-    "port = 5432",
+    `port = ${databasePort}`,
     `unix_socket_directories = '${root.replaceAll("'", "''")}'`,
     "",
   ].join("\n"));
 
   start();
 
-  const login = startLogin(0, { host: root, port: 5432, user: "login_test", database: "postgres" });
+  const login = startLogin(0, { host: root, port: databasePort, user: "login_test", database: "postgres" });
   t.after(() => login[Symbol.asyncDispose]());
   await once(login, "listening");
   const address = login.address();
