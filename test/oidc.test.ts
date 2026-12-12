@@ -1519,7 +1519,7 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale, profile_completed) VALUES ($1,$2,'en',true)",
     [reviewer, reviewerEmail]);
   await db.query("INSERT INTO account_passwords VALUES ($1,$2)", [reviewer, await argon2.hash(password)]);
-  await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1,'country',$2,'admin','BR')",
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES ($1,'region',$2,'admin','BR','BR-SP')",
     [reviewer, new URL(issuer.origin).hostname]);
   await db.query(`INSERT INTO directory_entries (entry_id, submitter_id, name, category, country, region, description, evidence)
     VALUES (gen_random_uuid(), $1, 'Synthetic School', 'school', 'BR', 'BR-SP', 'Synthetic classroom use', 'Private school evidence'),
@@ -1553,6 +1553,9 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   await contributor.getByRole("link", { name: "My Directory Entries" }).click();
   await contributor.getByRole("link", { name: "Synthetic School" }).click();
   await contributor.getByRole("link", { name: "Edit and resubmit" }).click();
+  await contributor.getByRole("button", { name: "Resubmit for review" }).click();
+  assert.equal(await contributor.getByRole("status").innerText(), "Approved");
+  await contributor.getByRole("link", { name: "Edit and resubmit" }).click();
   await contributor.getByLabel("Public name").fill("Moved Synthetic School");
   await contributor.getByLabel("Country", { exact: true }).selectOption("AQ");
   await contributor.getByRole("button", { name: "Update subdivisions" }).click();
@@ -1578,7 +1581,7 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   await page.goto(reviewUrl);
   assert.equal(await page.getByRole("form", { name: "Moved Synthetic School" }).count(), 0);
 
-  await db.query("UPDATE site_grants SET country = 'AQ' WHERE account_id = $1", [reviewer]);
+  await db.query("UPDATE site_grants SET scope = 'country', country = 'AQ', region = NULL WHERE account_id = $1", [reviewer]);
   await page.reload();
   const moved = page.getByRole("form", { name: "Moved Synthetic School" });
   const fields = await formFields(moved, ["csrf", "entryId", "revision"]);
@@ -1592,7 +1595,27 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   assert.equal(otherSite.status(), 403);
   assert.doesNotMatch(await otherSite.text(), /Private school evidence/);
   assert.equal((await decide(fields)).status(), 403);
-  await db.query("DELETE FROM site_grants WHERE account_id = $1", [reviewer]);
+  await db.query("UPDATE site_grants SET site = '*' WHERE account_id = $1", [reviewer]);
+  const revocation = await db.connect();
+  try {
+    await revocation.query("BEGIN");
+    await revocation.query("DELETE FROM site_grants WHERE account_id = $1", [reviewer]);
+    // Wait until the request has passed the first authorization check and reached the private queue read.
+    const queued = page.request.get(reviewUrl);
+    await until(async () => {
+      const { rows: [lock] } = await db.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_locks WHERE relation = 'site_grants'::regclass AND mode = 'ShareLock' AND NOT granted
+      ) AS waiting`);
+      return lock.waiting;
+    }, "The private queue read did not wait for the revocation transaction");
+    await revocation.query("COMMIT");
+    const denied = await queued;
+    assert.equal(denied.status(), 403);
+    assert.doesNotMatch(await denied.text(), /Private school evidence/);
+  } finally {
+    await revocation.query("ROLLBACK");
+    revocation.release();
+  }
   assert.equal((await decide(fields)).status(), 403);
   await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1,'country','*','admin','AQ')", [reviewer]);
 

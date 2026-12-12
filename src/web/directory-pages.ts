@@ -1,21 +1,13 @@
 import { Router, urlencoded, type ErrorRequestHandler, type Request, type Response } from "express";
 import type { Accounts } from "../accounts/accounts.js";
-import { Directory, directoryCategories } from "../directory.js";
+import { directoryCategories, type Directory, type DirectorySubmission } from "../directory.js";
 import { browserToken, formToken, hasValidFormToken, sessionCookie, uuid } from "./form-protection.js";
+import { exceedsLimit, textField } from "./form-text.js";
 import { templates, type pageContext } from "./localization.js";
 import type { localizedPlaceOptions } from "./place-options.js";
 
 const parseSubmission = urlencoded({ extended: false, limit: "32kb" });
 const limits = { name: 120, description: 500, website: 512, evidence: 1000 };
-
-function textField(value: unknown) {
-  if (value === undefined) return "";
-  if (typeof value === "string" && !value.includes("\0")) return value.trim();
-}
-
-function exceedsLimit(value: string, limit: number) {
-  return Array.from(value).length > limit;
-}
 
 function validPublicWebsite(value: string) {
   if (!value) return true;
@@ -35,8 +27,8 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
   const listingPath = "/directory";
   const submitPath = listingPath + "/submit";
   const submissionsPath = listingPath + "/submissions";
-  const confirmationPath = submissionsPath + "/:id";
-  const editPath = confirmationPath + "/edit";
+  const detailRoute = submissionsPath + "/:id";
+  const editRoute = detailRoute + "/edit";
   const numberFormat = new Intl.NumberFormat(context.locale.bcp47);
 
   function withLimit(message: string, limit: number) {
@@ -64,7 +56,7 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
     }));
   });
 
-  router.all([submitPath, submissionsPath, confirmationPath, editPath], async (request, response, next) => {
+  router.all([submitPath, submissionsPath, detailRoute, editRoute], async (request, response, next) => {
     response.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     const token = browserToken(request, sessionCookie);
     const accountId = token && await accounts.session(token);
@@ -81,38 +73,40 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
     renderSubmissions(response, { entries: await directory.submissions(response.locals.accountId) });
   });
 
-  router.get(confirmationPath, async (request, response) => {
+  router.all([detailRoute, editRoute], async (request, response, next) => {
     const id = uuid(request.params.id);
     const entry = id ? await directory.submission(id, response.locals.accountId) : undefined;
     if (!entry) return renderSubmissions(response.status(404), { problem: messages.directorySubmissionMissing });
-    renderSubmissions(response, { entry }, submissionsPath + "/" + id);
-  });
-
-  router.all(editPath, async (request, response, next) => {
-    const id = uuid(request.params.id);
-    const entry = id ? await directory.submission(id, response.locals.accountId) : undefined;
-    if (!entry?.editable) return renderSubmissions(response.status(404), { problem: messages.directorySubmissionMissing });
     response.locals.entry = entry;
     next();
   });
 
-  router.get(editPath, async (request, response) => {
-    const entry = response.locals.entry as NonNullable<Awaited<ReturnType<Directory["submission"]>>>;
+  router.get(detailRoute, (_request, response) => {
+    const entry: DirectorySubmission = response.locals.entry;
+    renderSubmissions(response, { entry }, submissionsPath + "/" + entry.entry_id);
+  });
+
+  router.get(editRoute, async (request, response) => {
+    const entry: DirectorySubmission = response.locals.entry;
+    const detailPath = submissionsPath + "/" + entry.entry_id;
+    if (!entry.editable) {
+      return renderSubmissions(response.status(404), { problem: messages.directorySubmissionMissing }, detailPath);
+    }
     const options = await placeOptions(entry.country, entry.region ?? undefined);
     renderSubmission(response, {
       ...options, fields: entry, reason: entry.reason, revision: entry.revision, status: entry.status,
       csrf: formToken(request, response), region: options.selection.valid ? options.selection.region : undefined,
-    }, submissionsPath + "/" + entry.entry_id + "/edit");
+    }, detailPath + "/edit");
   });
 
   async function saveSubmission(request: Request, response: Response) {
-    const current = response.locals.entry as Awaited<ReturnType<Directory["submission"]>>;
+    const current: DirectorySubmission | undefined = response.locals.entry;
     const detailPath = current && submissionsPath + "/" + current.entry_id;
     const path = current ? detailPath + "/edit" : submitPath;
     if (!hasValidFormToken(request)) {
       return renderSubmission(response.status(403), { problem: messages.invalidRequest }, path);
     }
-    if (current && (uuid(request.body.revision) !== current.revision || request.body.status !== current.status)) {
+    if (current && (!current.editable || uuid(request.body.revision) !== current.revision || request.body.status !== current.status)) {
       return renderSubmissions(response.status(409), { problem: messages.directoryEntryChanged }, detailPath);
     }
 
@@ -154,7 +148,7 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
         };
         const accountId = response.locals.accountId;
         if (current) {
-          const result = await directory.revise(current.entry_id, accountId, current.revision, current.status, proposal);
+          const result = await directory.revise(accountId, current, proposal);
           if (result === "saved") return response.redirect(303, base + detailPath);
           if (result === "changed") {
             return renderSubmissions(response.status(409), { problem: messages.directoryEntryChanged }, detailPath);
@@ -179,7 +173,7 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
       region: options.selection.valid ? options.selection.region : undefined,
     }, path);
   }
-  router.post([submitPath, editPath], parseSubmission, saveSubmission);
+  router.post([submitPath, editRoute], parseSubmission, saveSubmission);
 
   const failure: ErrorRequestHandler = (error, request, response, _next) => {
     if (error.type === "entity.too.large") {
