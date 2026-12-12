@@ -25,6 +25,17 @@ const templates = new nunjucks.Environment(
 const displayNameLimit = 80;
 const parseForm = urlencoded({ extended: false, limit: "4kb" });
 
+function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
+  return (error, _request, response, next) => {
+    if (error.type !== "entity.too.large") {
+      next(error);
+      return;
+    }
+    response.set("Cache-Control", "no-store");
+    response.status(413).send(renderError());
+  };
+}
+
 export function createPages(places: Places) {
   const pages = Router();
 
@@ -42,12 +53,12 @@ export function createPages(places: Places) {
     });
 
     const locationPath = `${base}/location`;
+    const locationContext = { ...context, pagePath: "/location", locationPath };
     const countryNames = new Intl.DisplayNames(locale.bcp47, { type: "region", fallback: "none" });
     const collator = new Intl.Collator(locale.bcp47);
     const byName = (a: { name: string }, b: { name: string }) => collator.compare(a.name, b.name);
 
     async function renderLocation(request: Request, response: Response, country: unknown, region: unknown) {
-      const locationContext = { ...context, pagePath: "/location", locationPath };
       const submitted = request.method === "POST";
       response.set("Cache-Control", "no-store");
       if (submitted && !hasValidFormToken(request)) {
@@ -57,15 +68,9 @@ export function createPages(places: Places) {
         return;
       }
 
-      let selection;
-      let countries;
-      let subdivisions;
+      let options;
       try {
-        selection = await places.validate(country, region);
-        countries = (await places.countries()).map(({ code, name }) => ({
-          code, name: countryNames.of(code) ?? name,
-        })).sort(byName);
-        subdivisions = selection.country ? (await places.subdivisions(selection.country)).sort(byName) : [];
+        options = await places.picker(country, region);
       } catch {
         response.status(503).send(templates.render("location.njk", {
           ...locationContext, problem: messages.locationUnavailable,
@@ -73,12 +78,17 @@ export function createPages(places: Places) {
         return;
       }
 
+      const { selection, subdivisions } = options;
+      const countries = options.countries.map(({ code, name }) => ({
+        code, name: countryNames.of(code) ?? name,
+      })).sort(byName);
       const suggested = locale.suggestedCountries
         .map((code) => countries.find((option) => option.code === code))
         .filter((option) => option !== undefined);
       const selectedCountry = countries.find((option) => option.code === selection.country);
       response.status(selection.valid ? 200 : 422).send(templates.render("location.njk", {
-        ...locationContext, countries, subdivisions, selectedCountry,
+        ...locationContext, countries, subdivisions: subdivisions.sort(byName), selectedCountry,
+        choosingCountry: !submitted ? country === undefined || !selection.valid : selection.field === "country",
         csrf: formToken(request, response),
         suggested: country === undefined && !submitted ? suggested : [],
         accepted: selection.valid && submitted,
@@ -90,7 +100,10 @@ export function createPages(places: Places) {
 
     pages.get(locationPath, (request, response) =>
       renderLocation(request, response, request.query.country, undefined));
-    pages.post(locationPath, parseForm, (request, response) =>
+    const oversizedLocation = handleOversizedForm(() => templates.render("location.njk", {
+      ...locationContext, problem: messages.locationTooLarge,
+    }));
+    pages.post(locationPath, parseForm, oversizedLocation, (request: Request, response: Response) =>
       renderLocation(request, response, request.body?.country, request.body?.region));
 
     const formContext = { ...context, pagePath: "/form" };
@@ -100,18 +113,11 @@ export function createPages(places: Places) {
       response.send(templates.render("form.njk", { ...formContext, csrf }));
     });
 
-    const handleFormTooLarge: ErrorRequestHandler = (error, _request, response, next) => {
-      if (error.type !== "entity.too.large") {
-        next(error);
-        return;
-      }
-      response.set("Cache-Control", "no-store");
-      response.status(413).send(templates.render("form.njk", {
-        ...formContext, retryMessage: messages.formTooLarge,
-      }));
-    };
+    const oversizedDisplayName = handleOversizedForm(() => templates.render("form.njk", {
+      ...formContext, retryMessage: messages.formTooLarge,
+    }));
 
-    pages.post(`${base}/form`, parseForm, handleFormTooLarge, (request: Request, response: Response) => {
+    pages.post(`${base}/form`, parseForm, oversizedDisplayName, (request: Request, response: Response) => {
       response.set("Cache-Control", "no-store");
       if (!hasValidFormToken(request)) {
         response.status(403).send(templates.render("form.njk", {

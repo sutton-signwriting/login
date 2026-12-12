@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
+import { Pool } from "pg";
+import { Places } from "../src/places/reference.js";
 import { startLogin } from "../src/server.js";
 import { testPostgres } from "./support/postgres.js";
 
@@ -52,6 +54,11 @@ test("the importer checks both source digests and subdivision parents before exp
     await writeFile(join(sources, file), bytes);
   }
 
+  await writeSources(subdivisions.replace("BR-SP", "BR-ABCD"));
+  const invalidCode = runImport();
+  assert.equal(invalidCode.status, 1, invalidCode.stderr);
+  assert.match(invalidCode.stderr, /Invalid or duplicate geographic record/);
+
   await writeSources(subdivisions.replace("BR-SP", "ZZ-SP"));
   const orphan = runImport();
   assert.equal(orphan.status, 1, orphan.stderr);
@@ -62,6 +69,18 @@ test("the importer checks both source digests and subdivision parents before exp
   assert.equal(imported.status, 0, imported.stderr);
   const repeated = runImport();
   assert.equal(repeated.status, 0, repeated.stderr);
+
+  await t.test("other Login services can validate a location against the same references", async () => {
+    const pool = new Pool(config);
+    try {
+      const places = new Places(pool);
+      assert.deepEqual(await places.validate("US", "US-CA"), { valid: true, country: "US", region: "US-CA" });
+      assert.deepEqual(await places.validate("AQ", undefined), { valid: true, country: "AQ" });
+      assert.equal((await places.validate("BR", "US-CA")).valid, false);
+    } finally {
+      await pool.end();
+    }
+  });
 
   await using server = startLogin(0, config);
   await once(server, "listening");
@@ -91,12 +110,16 @@ test("the importer checks both source digests and subdivision parents before exp
         await page.getByRole("button", { name: "Confirmar local" }).click();
         assert.match(await page.getByRole("status").innerText(), /BR-SP/);
 
+        await page.getByRole("link", { name: "Alterar país" }).click();
+        assert.equal(await page.getByRole("button", { name: "Confirmar local" }).count(), 0);
         await country.selectOption("US");
         await page.getByRole("button", { name: "Usar este país" }).click();
         assert.deepEqual(await page.getByLabel("Subdivisão").locator("option").evaluateAll(
           (options) => options.map((option) => option.getAttribute("value")),
         ), ["", "US-CA"]);
 
+        await page.getByRole("link", { name: "Alterar país" }).click();
+        assert.equal(await page.getByRole("button", { name: "Confirmar local" }).count(), 0);
         await country.selectOption("AQ");
         await page.getByRole("button", { name: "Usar este país" }).click();
         await page.getByText("Este país não tem subdivisões na lista.").waitFor();
@@ -104,6 +127,8 @@ test("the importer checks both source digests and subdivision parents before exp
         await page.getByRole("button", { name: "Confirmar local" }).click();
         assert.match(await page.getByRole("status").innerText(), /AQ/);
 
+        await page.getByRole("link", { name: "Alterar país" }).click();
+        assert.equal(await page.getByRole("button", { name: "Confirmar local" }).count(), 0);
         await country.selectOption("");
         await page.getByRole("button", { name: "Usar este país" }).click();
         await page.getByRole("button", { name: "Confirmar local" }).click();
@@ -139,7 +164,7 @@ test("the importer checks both source digests and subdivision parents before exp
   }
 
   await t.test("the server rejects invalid country, subdivision and parent combinations", async () => {
-    const initial = await fetch(url);
+    const initial = await fetch(url + "?country=BR");
     const csrf = (await initial.text()).match(/name="csrf" value="([a-f0-9]+)"/)?.[1];
     const cookie = initial.headers.get("set-cookie")?.split(";")[0];
     assert.ok(csrf && cookie);
@@ -164,5 +189,12 @@ test("the importer checks both source digests and subdivision parents before exp
       method: "POST", headers: { cookie }, body: new URLSearchParams({ country: "BR" }),
     });
     assert.equal(missingToken.status, 403);
+
+    const oversized = await fetch(url, {
+      method: "POST", headers: { cookie },
+      body: new URLSearchParams({ csrf, country: "B".repeat(5_000) }),
+    });
+    assert.equal(oversized.status, 413);
+    assert.match(await oversized.text(), /O envio da seleção de local é muito grande/);
   });
 });

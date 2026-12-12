@@ -59,11 +59,11 @@ async function importPlaces(directory: string) {
       await client.query(`
         SELECT pg_advisory_xact_lock(hashtext('login.import-places'));
         CREATE TABLE IF NOT EXISTS place_countries (
-          code text PRIMARY KEY CHECK (code ~ '^[A-Z]{2}$'),
+          code text PRIMARY KEY CHECK (code ~ '${countryCodePattern.source}'),
           name text NOT NULL CHECK (name <> '')
         );
         CREATE TABLE IF NOT EXISTS place_subdivisions (
-          code text PRIMARY KEY CHECK (code ~ '^[A-Z]{2}-[A-Z0-9]{1,3}$'),
+          code text PRIMARY KEY CHECK (code ~ '${subdivisionCodePattern.source}'),
           country text NOT NULL REFERENCES place_countries(code) CHECK (country = left(code, 2)),
           name text NOT NULL CHECK (name <> '')
         );

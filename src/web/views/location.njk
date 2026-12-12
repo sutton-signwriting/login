@@ -12,14 +12,8 @@
       {% endfor %}
       </p>
     {% endif %}
-    <form id="choose-country" method="get" action="{{ locationPath }}">
-      <label for="country">{{ messages.country }}</label>
-      <select id="country" name="country">
-        <option value="">{{ messages.noSelection }}</option>
-        {% for option in countries %}
-          <option value="{{ option.code }}"{% if option.code == selectedCountry.code %} selected{% endif %}>{{ option.name }}</option>
-        {% endfor %}
-      </select>
+    <form id="choose-country"{% if not choosingCountry %} hidden{% endif %} method="get" action="{{ locationPath }}">
+      {% include "country-field.njk" %}
       <button type="submit">{{ messages.useCountry }}</button>
     </form>
     <div id="location-selection" aria-live="polite">
@@ -30,25 +24,17 @@
           {% if region %}<bdi>{{ region }}</bdi>{% endif %}
         </p>
       {% endif %}
-      <form method="post" action="{{ locationPath }}">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="country" value="{{ selectedCountry.code }}">
-        <fieldset>
-          <legend>{{ selectedCountry.name or messages.noSelection }}</legend>
-          {% if subdivisions.length %}
-            <label for="region">{{ messages.subdivision }}</label>
-            <select id="region" name="region">
-              <option value="">{{ messages.noSelection }}</option>
-              {% for option in subdivisions %}
-                <option value="{{ option.code }}"{% if option.code == region %} selected{% endif %}>{{ option.name }}</option>
-              {% endfor %}
-            </select>
-          {% elif selectedCountry %}
-            <p>{{ messages.noSubdivisions }}</p>
-          {% endif %}
-          <button type="submit">{{ messages.confirmLocation }}</button>
-        </fieldset>
-      </form>
+      {% if not choosingCountry %}
+        <p><a href="{{ locationPath }}">{{ messages.changeCountry }}</a></p>
+        <form method="post" action="{{ locationPath }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <fieldset>
+            <legend>{{ selectedCountry.name or messages.noSelection }}</legend>
+            {% include "location-fields.njk" %}
+            <button type="submit">{{ messages.confirmLocation }}</button>
+          </fieldset>
+        </form>
+      {% endif %}
     </div>
     <p>{{ messages.locationSources }}
       <a href="https://salsa.debian.org/iso-codes-team/iso-codes">Debian iso-codes</a>

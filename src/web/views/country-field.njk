@@ -1,0 +1,7 @@
+<label for="country">{{ messages.country }}</label>
+<select id="country" name="country">
+  <option value="">{{ messages.noSelection }}</option>
+  {% for option in countries %}
+    <option value="{{ option.code }}"{% if option.code == selectedCountry.code %} selected{% endif %}>{{ option.name }}</option>
+  {% endfor %}
+</select>

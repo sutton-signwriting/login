@@ -3,6 +3,7 @@ const country = countryForm?.querySelector<HTMLSelectElement>("#country");
 const selection = document.querySelector("#location-selection");
 
 if (countryForm && country && selection) {
+  countryForm.hidden = false;
   let pending: AbortController | undefined;
 
   country.addEventListener("change", async () => {

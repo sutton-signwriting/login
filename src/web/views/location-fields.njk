@@ -1,0 +1,12 @@
+<input type="hidden" name="country" value="{{ selectedCountry.code }}">
+{% if subdivisions.length %}
+  <label for="region">{{ messages.subdivision }}</label>
+  <select id="region" name="region">
+    <option value="">{{ messages.noSelection }}</option>
+    {% for option in subdivisions %}
+      <option value="{{ option.code }}"{% if option.code == region %} selected{% endif %}>{{ option.name }}</option>
+    {% endfor %}
+  </select>
+{% elif selectedCountry %}
+  <p>{{ messages.noSubdivisions }}</p>
+{% endif %}

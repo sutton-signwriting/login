@@ -41,7 +41,7 @@ Point nginx at `127.0.0.1:3000` or set `PORT` to the configured upstream port. T
 
 After building, run `npm run import:places` with the Login database connection variables set. Use a database role that can create and update the reference tables in the Login database. The command verifies both SHA-256 digests against the bundled manifest before connecting to the database, then replaces the reference data in one transaction. You can rerun it with the same source files.
 
-The picker is available at `/en/location` and under the other locale prefixes. The bundled reference tables come from [Debian iso-codes 4.18.0](vendor/iso-codes/place-sources.json), copyright its contributors, under [LGPL-2.1-or-later](vendor/iso-codes/COPYING). Localized country names use Unicode CLDR through Node.js ICU. [Unicode License v3](https://www.unicode.org/license.txt)
+The picker is available at `/en/location` and under the other locale prefixes. The bundled reference tables come from [Debian iso-codes 4.18.0](vendor/iso-codes/place-sources.json), with its [upstream copyright notice](vendor/iso-codes/copyright) and [LGPL-2.1-or-later license](vendor/iso-codes/COPYING). Localized country names use Unicode CLDR, copyright Unicode, Inc., through Node.js ICU. [Unicode License v3](https://www.unicode.org/license.txt)
 
 ## Tests
 
