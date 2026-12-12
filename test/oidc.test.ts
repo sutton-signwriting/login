@@ -102,8 +102,8 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   return { origin, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config, setTime: (now: number) => server.setTime(now), async restart() { await server.stop(); server = await start(); } };
 }
 
-async function enterCredentials(page: Page) {
-  await page.getByLabel("Email", { exact: true }).fill(email);
+async function enterCredentials(page: Page, address = email) {
+  await page.getByLabel("Email", { exact: true }).fill(address);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
 }
@@ -782,20 +782,29 @@ test("a closed browser's partner sessions and cached grants end on issuer revoca
   const config = await partner.register("login", issuer);
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  for (let i = 0; i < 2; i++) {
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const otherEmail = "second-contributor@example.test";
+  await db.query(`WITH other AS (
+    INSERT INTO global_accounts (verified_email, preferred_locale, profile_completed) VALUES ($1, 'en', true)
+    RETURNING account_id
+  ) INSERT INTO account_passwords SELECT other.account_id, p.password_hash FROM other
+    JOIN account_passwords p ON p.account_id = $2`, [otherEmail, subject]);
+  for (const [i, address] of [email, email, otherEmail].entries()) {
     const page = await browser.newPage({ ignoreHTTPSErrors: true });
     await page.goto(partner.origin + "/start/login");
-    await enterCredentials(page);
+    await enterCredentials(page, address);
     if (!i) await page.getByRole("button", { name: "Skip for now" }).click();
     await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
     assert.equal((await page.goto(partner.origin + "/grants"))?.status(), 200);
     await page.close();
   }
-  const [first, other] = await partner.storedSessions();
-  assert.ok(first.grantCache && other.grantCache);
+  const sessions = await partner.storedSessions();
+  const first = sessions.find(session => session.sub === subject)!;
+  assert.ok(sessions.every(session => session.grantCache));
   await oidc.tokenRevocation(config, first.accessToken);
-  await until(async () => (await partner.storedSessions()).length === 1);
-  assert.deepEqual(await partner.storedSessions(), [other]);
+  await until(async () => (await partner.storedSessions()).length === 2);
+  assert.deepEqual(new Set(await partner.storedSessions()), new Set(sessions.filter(session => session !== first)));
 });
 
 async function until(check: () => Promise<boolean>) {
@@ -937,3 +946,100 @@ for (const recovers of [true, false]) {
     }
   });
 }
+
+test("logout received during a delayed authorization callback also ends that sign-in", async t => {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner);
+  const config = await partner.register("login", issuer);
+  const request = config[oidc.customFetch]!;
+  let delayCallback = true;
+  config[oidc.customFetch] = async (url, init) => {
+    const response = await request(url, init);
+    if (delayCallback && url === config.serverMetadata().token_endpoint && response.ok) {
+      delayCallback = false;
+      const { access_token } = await response.clone().json();
+      await oidc.tokenRevocation(config, access_token);
+      await until(async () => partner.logoutRequests.length === 1);
+      const db = new Pool({ ...issuer.database, maxUses: 1 });
+      try { await until(async () => (await db.query("SELECT 1 FROM oidc_logout_deliveries")).rowCount === 0); }
+      finally { await db.end(); }
+    }
+    return response;
+  };
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  assert.equal((await page.goto(partner.origin + "/account"))?.status(), 401);
+  assert.deepEqual(await partner.storedSessions(), []);
+  // A later, freshly authorized sign-in can use the same Login account.
+  await page.goto(partner.origin + "/start/login");
+  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  const duplicate = await fetch(partner.backchannelLogoutUri, { method: "POST",
+    body: new URLSearchParams({ logout_token: partner.logoutRequests[0] }) });
+  assert.equal(duplicate.status, 200);
+  assert.equal((await page.goto(partner.origin + "/grants"))?.status(), 200);
+});
+
+test("native authorization-code reuse also ends the partner session backed by that grant", async t => {
+  const { partner, config, page } = await timedPartner(t);
+  const request = config[oidc.customFetch]!;
+  let repeatExchange: (() => Promise<Response>) | undefined;
+  config[oidc.customFetch] = async (url, init) => {
+    if (url === config.serverMetadata().token_endpoint) repeatExchange = () => request(url, init);
+    return request(url, init);
+  };
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  await page.goto(partner.origin + "/grants");
+  await page.context().close();
+  assert.ok(repeatExchange);
+  assert.equal((await repeatExchange()).status, 400);
+  await until(async () => (await partner.storedSessions()).length === 0);
+});
+
+test("upgrading retires pre-logout renewal credentials while preserving a sid-bound session", async t => {
+  const { partner, issuer, config, page } = await timedPartner(t, true);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const start = partner.origin + "/start/login?renew=yes";
+  await page.goto(start);
+  await signInAndConsent(page);
+  await page.goto(partner.origin + "/grants");
+  const [legacy] = await partner.storedSessions();
+  // Reproduce the earlier schema's stored fields using only this synthetic account.
+  await db.query("UPDATE oidc_objects SET payload = payload - 'sid' WHERE payload->>'sid' = $1", [legacy.sid]);
+  await partner.pool.query("UPDATE partner_sessions SET state = state - 'sid'");
+  await page.goto(start);
+  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  await db.query(await readFile("db/oidc.sql", "utf8"));
+  await partner.pool.query(await readFile("db/partner-sessions.sql", "utf8"));
+  await assert.rejects(oidc.refreshTokenGrant(config, issuer.issued[0]), { error: "invalid_grant" });
+  assert.ok((await oidc.refreshTokenGrant(config, issuer.issued[1])).refresh_token);
+  assert.deepEqual((await partner.pool.query(`SELECT closing, state ? 'grantCache' AS cached
+    FROM partner_sessions WHERE NOT state ? 'sid'`)).rows, [{ closing: true, cached: false }]);
+  assert.equal((await page.goto(partner.origin + "/grants"))?.status(), 200);
+});
+
+test("a remembered partner session accepts fresh authentication after the issuer session expires and follows its logout", async t => {
+  const { partner, issuer, page, advance } = await timedPartner(t, true);
+  await page.goto(partner.origin + "/start/login?renew=yes&device=choose");
+  await enterCredentials(page);
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "This device is not shared" }).click();
+  await page.getByLabel("Remember me on this device").check();
+  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  await advance(9 * 3600);
+  const challenge = await page.request.post(partner.origin + "/grant-change", {
+    headers: { origin: partner.origin }, maxRedirects: 0,
+  });
+  assert.equal(challenge.status(), 303);
+  await page.goto(challenge.headers().location);
+  await enterCredentials(page);
+  await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  assert.equal(page.url(), partner.origin + "/account");
+  await page.goto(issuer.origin + "/en/account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await until(async () => (await partner.storedSessions()).length === 0);
+});

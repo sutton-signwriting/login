@@ -10,6 +10,7 @@ export interface PartnerSession extends ApplicationSession {
   clientId: string;
   sub: string;
   sid: string;
+  additionalSids?: string[];
   account: string;
   accessToken: string;
   accessExpiresAt: number;
@@ -22,6 +23,8 @@ interface SessionRow {
   state: PartnerSession;
   refresh_ciphertext: Buffer | null;
 }
+
+type VerifiedAuthorization = Pick<PartnerSession, "issuer" | "clientId" | "sub" | "sid" | "accessExpiresAt">;
 
 type Activity = "user" | "background";
 type Update = (state: PartnerSession, renewable: boolean) => void;
@@ -58,8 +61,10 @@ export class PartnerSessions {
   async open(state: PartnerSession, refreshToken?: string) {
     const id = randomUUID();
     const ciphertext = refreshToken ? seal(this.key, binding(id, state), refreshToken) : null;
-    await this.pool.query("INSERT INTO partner_sessions (id, state, refresh_ciphertext) VALUES ($1, $2, $3)",
+    const result = await this.pool.query(`INSERT INTO partner_sessions (id, state, refresh_ciphertext)
+      SELECT $1, $2, $3 WHERE partner_accepts_signin($2)`,
       [id, state, ciphertext]);
+    if (!result.rowCount) throw Error("Partner sign-in ended");
     return id;
   }
 
@@ -150,12 +155,28 @@ export class PartnerSessions {
     return Math.floor(Date.now() / 1000) < sessionDeadline(state);
   }
 
-  async use(id: string, activity: Activity, update?: Update) {
+  async use(id: string, activity: Activity, update?: Update, authorization?: VerifiedAuthorization) {
     const db = await this.pool.connect();
     try {
       await db.query("BEGIN");
+      // Lock the newly verified sid before locking the local session, as logout does.
+      if (authorization) {
+        const { rows: [check] } = await db.query("SELECT partner_accepts_signin($1) AS live", [authorization]);
+        if (!check.live) throw Error("Partner authorization ended");
+      }
       const { rows: [row] } = await db.query<SessionRow>(
         "SELECT state, refresh_ciphertext FROM partner_sessions WHERE id = $1 AND NOT closing FOR UPDATE", [id]);
+      if (row && authorization) {
+        const state = row.state;
+        if (state.issuer !== authorization.issuer || state.clientId !== authorization.clientId || state.sub !== authorization.sub) {
+          throw Error("Partner authorization mismatch");
+        }
+        // A remembered session can reauthenticate under a later issuer session.
+        // Logout for either verified sid must still close this application session.
+        if (authorization.sid !== state.sid && !state.additionalSids?.includes(authorization.sid)) {
+          (state.additionalSids ??= []).push(authorization.sid);
+        }
+      }
       const live = row && await this.prepare(id, row, activity, update);
       if (live) {
         await db.query("UPDATE partner_sessions SET state = $1, refresh_ciphertext = $2 WHERE id = $3",

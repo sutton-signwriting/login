@@ -182,6 +182,9 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
   });
   // startLogin binds exclusively to the trusted IPv4 loopback proxy.
   provider.proxy = true;
+  // At end-session, native transport success means the local outbox write succeeded.
+  // Surface an enqueue failure so the issuer transaction can roll back and be retried.
+  provider.on("backchannel.error", () => { throw Error("Could not queue partner logout"); });
   installTokenTransactions(provider, pool);
   provider.use(async (ctx, next) => {
     await next();

@@ -5,7 +5,7 @@ import type { Database } from "../database.js";
 
 interface TokenTransaction extends Database {
   active(): boolean;
-  recordRevocation(): void;
+  recordRevocation(grantId: string): Promise<void>;
 }
 
 const transactions = new AsyncLocalStorage<TokenTransaction>();
@@ -24,10 +24,23 @@ export function installTokenTransactions(provider: Provider, pool: Pool) {
     if (ctx.method !== "POST") return next();
     let db: PoolClient | undefined;
     let pending: Promise<unknown> = Promise.resolve();
-    let revoked = false;
+    const revoked = new Set<string>();
     const transaction: TokenTransaction = {
       active: () => ctx.oidc?.route === "token" || ctx.oidc?.route === "revocation" || ctx.oidc?.route === "end_session_confirm",
-      recordRevocation() { revoked = true; },
+      async recordRevocation(grantId) {
+        if (revoked.has(grantId)) return;
+        revoked.add(grantId);
+        if (ctx.oidc.route === "end_session_confirm") return; // Native end-session already queued its clients.
+        // Explicit revocation can destroy the presented token first. Code reuse revokes
+        // before the provider attaches a token to the context. Cover both native paths.
+        const presented = ctx.oidc.entities.RefreshToken ?? ctx.oidc.entities.AccessToken;
+        await transaction.query(`SELECT notify_oidc_grant_revocation(client_id, subject, sid, uid) FROM (
+          SELECT payload->>'clientId' AS client_id, payload->>'accountId' AS subject,
+            payload->>'sid' AS sid, payload->>'sessionUid' AS uid FROM oidc_objects
+            WHERE payload ? 'grantId' AND payload->>'grantId' = $1 AND payload->>'sid' IS NOT NULL
+          UNION SELECT $2, $3, $4, $5 WHERE $4::text IS NOT NULL
+        ) targets`, [grantId, presented?.clientId, presented?.accountId, presented?.sid, presented?.sessionUid]);
+      },
       query<T extends QueryResultRow>(sql: string, values?: unknown[]) {
         // The native provider runs some adapter calls in parallel. Queue them on
         // one connection, acquired only once the protocol handler needs storage.
@@ -45,13 +58,9 @@ export function installTokenTransactions(provider: Provider, pool: Pool) {
     try {
       await transactions.run(transaction, next);
       await pending;
-      const token = ctx.oidc?.entities.RefreshToken ?? ctx.oidc?.entities.AccessToken ?? ctx.oidc?.entities.AuthorizationCode;
-      if (revoked && token?.sid && ctx.status <= 400 && ctx.oidc.route !== "end_session_confirm") {
-        await db!.query(`INSERT INTO oidc_logout_deliveries (client_id, subject, sid) VALUES ($1, $2, $3)`,
-          [token.clientId, token.accountId, token.sid]);
-      }
       // Native replay handling deliberately revokes before sending its 400 response.
-      await db?.query(ctx.status < 400 || (revoked && ctx.status === 400) ? "COMMIT" : "ROLLBACK");
+      const replay = revoked.size > 0 && ctx.oidc.route === "token" && ctx.status === 400;
+      await db?.query(ctx.status < 400 || replay ? "COMMIT" : "ROLLBACK");
     } catch (error) {
       await pending;
       await db?.query("ROLLBACK");

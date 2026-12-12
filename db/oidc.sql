@@ -34,14 +34,51 @@ CREATE TABLE IF NOT EXISTS oidc_logout_audit (
   attempts smallint NOT NULL,
   failure_category text NOT NULL
 );
+-- Older renewable credentials lacked sid and cannot participate in targeted logout.
+-- Each offline authorization has its own dedicated grant, including unredeemed codes.
+DELETE FROM oidc_objects WHERE model = 'Grant' AND id IN (
+  SELECT payload->>'grantId' FROM oidc_objects WHERE payload->>'sid' IS NULL AND
+    (model = 'RefreshToken' OR (model = 'AuthorizationCode' AND 'offline_access' = ANY(string_to_array(payload->>'scope', ' '))))
+);
 -- Renewal grants can outlive a browser session. Explicit logout retires those grants too.
 CREATE INDEX IF NOT EXISTS oidc_token_sid ON oidc_objects ((payload->>'sid')) WHERE payload ? 'sid';
+CREATE INDEX IF NOT EXISTS oidc_renewal_session ON oidc_objects ((payload->>'sessionUid'))
+  WHERE model IN ('RefreshToken', 'AuthorizationCode') AND payload ? 'sid';
 CREATE OR REPLACE FUNCTION end_oidc_partner_session(partner text, account text, session_id text)
 RETURNS void LANGUAGE sql AS $$
   DELETE FROM oidc_objects WHERE model = 'Grant' AND id IN (
     SELECT payload->>'grantId' FROM oidc_objects WHERE payload ? 'sid' AND payload->>'sid' = session_id
       AND payload->>'clientId' = partner AND payload->>'accountId' = account
   );
+  INSERT INTO oidc_logout_deliveries (client_id, subject, sid) VALUES (partner, account, session_id);
+$$;
+
+-- Capture authorized clients in the same snapshot as deletion of the local session and its bindings.
+CREATE OR REPLACE FUNCTION end_login_account_session(session_hash bytea)
+RETURNS void LANGUAGE sql AS $$
+  WITH ended AS (DELETE FROM account_sessions WHERE token_hash = session_hash RETURNING token_hash, account_id),
+  bindings AS (
+    SELECT b.uid, ended.account_id::text AS subject FROM ended JOIN oidc_session_bindings b USING (token_hash)
+  ), targets AS (
+    SELECT a.key AS client_id, b.subject, a.value->>'sid' AS sid
+      FROM bindings b JOIN oidc_objects s ON s.model = 'Session' AND s.payload->>'uid' = b.uid
+        AND s.payload->>'accountId' = b.subject
+      CROSS JOIN LATERAL jsonb_each(s.payload->'authorizations') a
+    UNION
+    -- An earlier token revocation can retire a sid while independent renewal grants still exist.
+    SELECT t.payload->>'clientId', b.subject, t.payload->>'sid'
+      FROM bindings b JOIN oidc_objects t ON t.payload->>'sessionUid' = b.uid AND t.payload->>'accountId' = b.subject
+      JOIN oidc_objects g ON g.model = 'Grant' AND g.id = t.payload->>'grantId'
+      WHERE t.model IN ('RefreshToken', 'AuthorizationCode') AND t.payload ? 'sid'
+  ) SELECT end_oidc_partner_session(client_id, subject, sid) FROM targets WHERE sid IS NOT NULL;
+$$;
+
+CREATE OR REPLACE FUNCTION notify_oidc_grant_revocation(partner text, account text, session_id text, session_uid text)
+RETURNS void LANGUAGE sql AS $$
+  -- The next authorization gets a fresh sid. Delayed delivery still targets the retired sid.
+  UPDATE oidc_objects SET payload = payload #- ARRAY['authorizations', partner]
+    WHERE model = 'Session' AND payload->>'uid' = session_uid AND payload->>'accountId' = account
+      AND payload->'authorizations'->partner->>'sid' = session_id;
   INSERT INTO oidc_logout_deliveries (client_id, subject, sid) VALUES (partner, account, session_id);
 $$;
 COMMIT;

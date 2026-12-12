@@ -29,8 +29,7 @@ export function partnerLogout(config: oidc.Configuration, pool: Pool) {
     if (!events || typeof events !== "object" || !(event in events) ||
         !events[event] || typeof events[event] !== "object" || Array.isArray(events[event]) ||
         "nonce" in claims || ![claims.sid, claims.sub, claims.jti].every(v => typeof v === "string" && v.length)) return 400;
-    await pool.query(`DELETE FROM partner_sessions WHERE state->>'issuer' = $1 AND state->>'clientId' = $2
-      AND state->>'sub' = $3 AND state->>'sid' = $4`, [issuer, audience, claims.sub, claims.sid]);
+    await pool.query("SELECT end_partner_sessions($1, $2, $3, $4)", [issuer, audience, claims.sub, claims.sid]);
     return 200;
   };
 }

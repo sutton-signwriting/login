@@ -120,24 +120,22 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
         pkceCodeVerifier: verifier, expectedState: state, expectedNonce: nonce, idTokenExpected: true,
         ...(continuation?.purpose === "step-up" ? { maxAge: recentAuthenticationAge } : {}),
       });
-      const { iss, sub, sid, auth_time: signedInAt } = tokens.claims()!;
+      const { iss, sub, sid, exp, auth_time: signedInAt } = tokens.claims()!;
       const now = Math.floor(Date.now() / 1000);
       if (typeof signedInAt !== "number" || !Number.isSafeInteger(signedInAt) || signedInAt > now) return res.sendStatus(400);
       if (typeof sid !== "string" || !sid) return res.sendStatus(400);
-      const access = { accessToken: tokens.access_token, accessExpiresAt: now + (tokens.expires_in ?? 0) };
+      const access = { accessToken: tokens.access_token, accessExpiresAt: Math.min(exp, now + (tokens.expires_in ?? 0)) };
+      const authorization = { issuer: iss, clientId: config.clientMetadata().client_id, sub, sid,
+        accessExpiresAt: access.accessExpiresAt };
       if (continuation) {
         if (sessionId(req) !== continuation.sessionId) return res.sendStatus(403);
         const session = await sessions.use(continuation.sessionId, "background", (state, renewable) => {
-          if (state.issuer !== iss || state.sub !== sub || state.clientId !== config.clientMetadata().client_id) {
-            throw Error("Session binding mismatch");
-          }
           if (continuation.purpose === "step-up") {
             if (!hasRecentAuthentication(signedInAt, now)) throw Error("Stale authentication");
             state.recentAuthTime = signedInAt;
           }
-          state.sid = sid;
           if (!renewable || continuation.purpose === "renew-access") Object.assign(state, access);
-        });
+        }, authorization);
         if (!session) return res.sendStatus(403);
         return continuation.purpose === "step-up" ? res.redirect(303, "/account") : res.sendStatus(204);
       }
@@ -147,8 +145,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       const reference = JSON.stringify([iss, sub]);
       const account = accounts.get(reference) ?? randomUUID();
       accounts.set(reference, account);
-      const session = await sessions.open({ ...timing, ...access, issuer: iss, clientId: config.clientMetadata().client_id,
-        sub, sid, account }, tokens.refresh_token);
+      const session = await sessions.open({ ...timing, ...access, ...authorization, account }, tokens.refresh_token);
       const persistence = remembered ? { maxAge: (signedInAt + rememberedLimits.absolute - now) * 1000 } : {};
       res.cookie("__Host-partner", session, { ...cookie, ...persistence }).redirect(303, "/account");
     } catch {

@@ -54,8 +54,8 @@ export function postgresAdapter(pool: Pool, model: string): Adapter {
     },
     async revokeByGrantId(grantId) {
       const db = tokenDatabase(pool);
+      await currentTokenTransaction()?.recordRevocation(grantId);
       await db.query("DELETE FROM oidc_objects WHERE payload ? 'grantId' AND payload->>'grantId' = $1", [grantId]);
-      currentTokenTransaction()?.recordRevocation();
     },
   };
 }

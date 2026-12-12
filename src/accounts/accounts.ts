@@ -282,18 +282,7 @@ export class Accounts {
 
   async signOut(token: string, withIssuer = false) {
     const db = tokenDatabase(this.pool);
-    const remove = "DELETE FROM account_sessions WHERE token_hash = $1";
-    if (!withIssuer) {
-      await db.query(remove, [digest(token)]);
-      return;
-    }
-    // Capture each native authorization before the session binding cascades away.
-    await db.query(`WITH ended AS (${remove} RETURNING token_hash, account_id)
-      SELECT end_oidc_partner_session(a.key, ended.account_id::text, a.value->>'sid')
-      FROM ended JOIN oidc_session_bindings b USING (token_hash)
-      JOIN oidc_objects s ON s.model = 'Session' AND s.payload->>'uid' = b.uid
-        AND s.payload->>'accountId' = ended.account_id::text
-      CROSS JOIN LATERAL jsonb_each(s.payload->'authorizations') a
-      WHERE a.value->>'sid' IS NOT NULL`, [digest(token)]);
+    const query = withIssuer ? "SELECT end_login_account_session($1)" : "DELETE FROM account_sessions WHERE token_hash = $1";
+    await db.query(query, [digest(token)]);
   }
 }

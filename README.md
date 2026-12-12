@@ -90,9 +90,9 @@ Run staging at `https://login-test.signwriting.org` as `svc-login-test` with its
 
 ### Back-Channel Logout
 
-Apply `db/oidc.sql` at Login and `db/partner-sessions.sql` at each partner when upgrading. Sessions created before the partner stored the verified ID token’s `sid` require a fresh sign-in.
+Apply `db/oidc.sql` at Login and `db/partner-sessions.sql` at each partner when upgrading. Stop the old issuer and partner workers before applying these schemas. The upgrade retires renewal grants and closes local sessions created before the partner stored the verified ID token’s `sid`. Those users sign in again.
 
-Keep `sid` with the issuer, subject and client ID in each partner session. Mount a form-encoded POST handler on the registered loopback URI. Create `partnerLogout(config, pool)` from `src/partner/logout.ts` once per trusted registration and pass its returned function the form’s `logout_token`. Return its HTTP status and use 503 for a temporary storage or verification-key outage. The handler verifies the issuer signature and logout claims, then deletes matching sessions along with their cached Site-Scoped Grants and credentials.
+Keep `sid` with the issuer, subject and client ID in each partner session. When opening a session, cap `accessExpiresAt` at the verified ID token's `exp`. On a continued authorization, pass the verified issuer, client ID, subject, `sid` and capped deadline to `PartnerSessions.use` as the fourth argument. This binds a remembered session to logout from each issuer session it used. Mount a form-encoded POST handler on the registered loopback URI. Create `partnerLogout(config, pool)` from `src/partner/logout.ts` once per trusted registration and pass its returned function the form’s `logout_token`. Return its HTTP status and use 503 for a temporary storage or verification-key outage. The handler verifies the issuer signature and logout claims, then deletes matching sessions along with their cached Site-Scoped Grants and credentials.
 
 Login commits notification targets in PostgreSQL with revocation and delivers to each partner independently. A timeout, connection failure or transient server error gets two retries after one and five seconds. Terminal failures appear in `oidc_logout_audit` under the event reference and client ID. Keep logout request bodies out of HTTP logs.
 
