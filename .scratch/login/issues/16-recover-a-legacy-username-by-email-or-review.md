@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: legacy email recovery tokens, shared-email manual review routing, audited admin resolution)
+
 **Implementation:** `ef3f92c`, `1d59a3a`
 
 **Recommended model tier:** astra — security-sensitive
