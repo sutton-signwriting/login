@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: `site_grants` UserInfo scoping, tiered cache, fresh-authority check before privileged writes)
+
 **Recommended model tier:** astra — security-sensitive
 
 **User stories:** [Spec stories 13, 14, 18](../../../docs/spec.md#user-stories)
