@@ -47,16 +47,18 @@ export class Profiles {
     await this.pool.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [accountId]);
   }
 
-  async save(accountId: string, fields: ProfileFields) {
+  async save(accountId: string, fields: ProfileFields, updateLocation: boolean) {
     try {
       await this.pool.query(`
         UPDATE global_accounts SET username = $2, display_name = $3, signwriting_name = $4,
-          preferred_locale = $5, preferred_sign_languages = $6, country = $7, region = $8,
+          preferred_locale = $5, preferred_sign_languages = $6,
+          country = CASE WHEN $12 THEN $7 ELSE country END,
+          region = CASE WHEN $12 THEN $8 ELSE region END,
           share_display_name = $9, share_sign_languages = $10, share_location = $11, profile_completed = true
         WHERE account_id = $1
       `, [accountId, fields.username, fields.display_name, fields.signwriting_name,
         fields.preferred_locale, fields.preferred_sign_languages, fields.country, fields.region,
-        fields.share_display_name, fields.share_sign_languages, fields.share_location]);
+        fields.share_display_name, fields.share_sign_languages, fields.share_location, updateLocation]);
       return true;
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "23505" &&

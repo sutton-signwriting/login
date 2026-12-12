@@ -6,8 +6,11 @@ CREATE TABLE IF NOT EXISTS global_accounts (
   preferred_locale text NOT NULL
 );
 
+-- Existing accounts have already passed signup. New accounts are offered the optional profile.
+ALTER TABLE global_accounts ADD COLUMN IF NOT EXISTS profile_completed boolean NOT NULL DEFAULT true;
+ALTER TABLE global_accounts ALTER COLUMN profile_completed SET DEFAULT false;
+
 ALTER TABLE global_accounts
-  ADD COLUMN IF NOT EXISTS profile_completed boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS username text CHECK (username COLLATE "C" ~ '^[a-z0-9][a-z0-9_-]{2,31}$'),
   ADD COLUMN IF NOT EXISTS display_name text,
   ADD COLUMN IF NOT EXISTS signwriting_name text,

@@ -2,10 +2,13 @@
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 <form method="post" action="{{ base }}/profile">
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  {# Make Save the default when a text field is submitted with Enter. #}
+  <button type="submit" name="action" value="save" hidden></button>
   <p><label>{{ messages.communityHandle }} <input name="username" value="{{ fields.username }}" dir="ltr" maxlength="32" autocapitalize="none" spellcheck="false" aria-describedby="handle-hint"></label>
     <small id="handle-hint">{{ messages.handleHint }}</small></p>
   <p><label>{{ messages.displayName }} <input name="display_name" value="{{ fields.display_name }}" dir="auto"></label></p>
-  <p><label>{{ messages.signName }} <textarea name="signwriting_name" dir="ltr" maxlength="512" aria-describedby="sign-name-hint">{{ fields.signwriting_name }}</textarea></label>
+  <p><label for="signwriting-name">{{ messages.signName }}</label>
+    <textarea id="signwriting-name" name="signwriting_name" dir="ltr" maxlength="512" aria-describedby="sign-name-hint">{{ fields.signwriting_name }}</textarea>
     <small id="sign-name-hint">{{ messages.signNameHint }}</small></p>
   <p><label>{{ messages.preferredLocale }}
     <select name="preferred_locale">
@@ -17,9 +20,13 @@
     <small id="sign-languages-hint">{{ messages.signLanguagesHint }}</small></p>
   <fieldset>
     <legend>{{ messages.location }}</legend>
-    {% include "country-field.njk" %}
-    <button name="action" value="country">{{ messages.updateSubdivisions }}</button>
-    {% include "location-fields.njk" %}
+    {% if locationProblem %}
+      <p role="status">{{ locationProblem }}</p>
+    {% else %}
+      {% include "country-field.njk" %}
+      <button name="action" value="country">{{ messages.updateSubdivisions }}</button>
+      {% include "location-fields.njk" %}
+    {% endif %}
   </fieldset>
   <fieldset>
     <legend>{{ messages.profileSharing }}</legend>
@@ -37,4 +44,4 @@
     {% endif %}
   </p>
 </form>
-{% include "location-sources.njk" %}
+{% if not locationProblem %}{% include "location-sources.njk" %}{% endif %}

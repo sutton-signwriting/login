@@ -11,7 +11,7 @@ import { Places } from "../places/reference.js";
 import type { Accounts } from "../accounts/accounts.js";
 import type { SendMail } from "../accounts/mail.js";
 import type { Profiles } from "../accounts/profiles.js";
-import { localizedPlaceOptions } from "./place-options.js";
+import { localizedPlaceOptions, placeSelectionError } from "./place-options.js";
 import { signWritingAssets } from "./signwriting-name.js";
 import { accountPages } from "./account-pages.js";
 import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
@@ -96,8 +96,7 @@ export function createPages(places: Places, accounts: Accounts, profiles: Profil
         suggested: country === undefined && !submitted ? suggested : [],
         accepted: selection.valid && submitted,
         region: selection.valid ? selection.region : undefined,
-        error: selection.valid ? undefined
-          : selection.field === "country" ? messages.invalidCountry : messages.invalidRegion,
+        error: placeSelectionError(selection, messages),
       }));
     }
 

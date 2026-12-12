@@ -1,3 +1,4 @@
+import type english from "./messages/en.json";
 import type { Places } from "../places/reference.js";
 
 export function localizedPlaceOptions(places: Places, locale: string) {
@@ -17,4 +18,8 @@ export function localizedPlaceOptions(places: Places, locale: string) {
       selection: options.selection,
     };
   };
+}
+
+export function placeSelectionError(selection: Awaited<ReturnType<Places["picker"]>>["selection"], messages: typeof english) {
+  if (!selection.valid) return selection.field === "country" ? messages.invalidCountry : messages.invalidRegion;
 }

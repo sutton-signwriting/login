@@ -11,14 +11,17 @@ const encodings = [
 export function signWritingName(value: string) {
   const signs = value.trim().split(/\s+/u);
   for (const { component, encoding, svg } of encodings) {
-    if (signs.every(sign => {
+    const plainSigns = signs.map(sign => {
       const parsed = encoding.parse.sign(sign);
-      const { style, max, spatials } = parsed;
-      if (style || !max || !spatials?.length || encoding.compose.sign(parsed) !== sign) return false;
-      return max.every((bound, axis) => spatials.some(({ coord }) => coord[axis] < bound));
-    })) {
+      const { max, spatials } = parsed;
+      if (!max || !spatials?.length || encoding.compose.sign(parsed) !== sign ||
+          !max.every((bound, axis) => spatials.some(({ coord }) => coord[axis] < bound))) return undefined;
+      // User-supplied style strings stay in the editor. The preview renders the glyphs in the site style.
+      return encoding.compose.sign({ ...parsed, style: undefined });
+    });
+    if (plainSigns.every(sign => sign !== undefined)) {
       // Both component types use font-ttf. Use its SVG for the no-JavaScript fallback.
-      return signs.map(sign => ({ component, sign, svg: svg(sign) }));
+      return plainSigns.map(sign => ({ component, sign, svg: svg(sign) }));
     }
   }
 }

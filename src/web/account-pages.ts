@@ -1,8 +1,8 @@
 import { Router, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
 import { Accounts, canonicalEmail, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
-import type { localizedPlaceOptions } from "./place-options.js";
-import { profileError, profileInput } from "./profile-form.js";
+import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
+import { parseProfileForm, profileError, profileInput } from "./profile-form.js";
 import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
@@ -16,21 +16,24 @@ export function accountPages(locale: string, messages: typeof english, render: R
   origin: string | undefined, sendMail: SendMail) {
   const base = "/" + locale;
   const router = Router();
-  const routes = ["/signup", "/login", "/verify", "/account", "/logout", "/profile"];
+  const routes = ["/signup", "/login", "/verify", "/account", "/logout"];
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     response.send(render({ pagePath: request.path.toLowerCase().replace(/\/$/, ""), csrf: formToken(request, response), ...fields }));
   }
 
-  router.all(routes, (_request, response, next) => {
+  router.all([...routes, "/profile"], (_request, response, next) => {
     response.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     next();
   });
-  router.post(routes, parseForm, (request, response, next) => {
+  const requireFormToken: RequestHandler = (request, response, next) => {
     if (!hasValidFormToken(request)) {
       return page(request, response.status(403), { problem: messages.invalidRequest });
     }
     next();
-  });
+  };
+  router.post(routes, parseForm, requireFormToken);
+  router.post("/profile", parseProfileForm, requireFormToken);
+
   function throttle(action: AccountAction): RequestHandler {
     return async (request, response, next) => {
       if (!await accounts.allowAttempt(action, request.ip ?? "", request.body.email, request.body.token)) {
@@ -89,6 +92,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/login");
   }
 
+  async function profilePlaces(country: string, region: string) {
+    try {
+      return await placeOptions(country, region);
+    } catch {
+      return undefined;
+    }
+  }
+
   router.get("/account", async (request, response) => {
     const current = await currentProfile(request, response);
     if (!current) return;
@@ -97,9 +108,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const shared = sharedProfile(current.profile);
     let location;
     if (shared.country) {
-      const { selectedCountry, subdivisions } = await placeOptions(shared.country, shared.region ?? "");
-      location = [selectedCountry?.name, subdivisions.find(({ code }) => code === shared.region)?.name]
-        .filter(Boolean).join(", ");
+      const options = await profilePlaces(shared.country, shared.region ?? "");
+      const country = options?.selectedCountry?.name ?? shared.country;
+      const region = options?.subdivisions.find(({ code }) => code === shared.region)?.name ?? shared.region;
+      location = [country, region].filter(Boolean).join(", ");
     }
     page(request, response, {
       shared, location, username: current.profile.username,
@@ -108,10 +120,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
   });
 
   function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
-    options: Awaited<ReturnType<typeof placeOptions>>, error?: string) {
+    options: Awaited<ReturnType<typeof profilePlaces>>, error?: string) {
     page(request, response, {
       ...options, fields, onboarding, error,
-      region: options.selection.valid ? options.selection.region : undefined,
+      locationProblem: options ? undefined : messages.locationUnavailable,
+      region: options?.selection.valid ? options.selection.region : undefined,
     });
   }
 
@@ -119,7 +132,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await currentProfile(request, response);
     if (!current) return;
     const { profile } = current;
-    const options = await placeOptions(profile.country ?? "", profile.region ?? "");
+    const options = await profilePlaces(profile.country ?? "", profile.region ?? "");
     editProfile(request, response, profile, !profile.profile_completed, options);
   });
   router.post("/profile", async (request, response) => {
@@ -136,14 +149,25 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!fields || (action !== "save" && action !== "country")) {
       return page(request, response.status(422), { problem: messages.invalidRequest });
     }
-    const options = await placeOptions(fields.country, fields.region);
-    const { selection } = options;
-    if (action === "country" && (selection.valid || selection.field === "region")) {
-      return editProfile(request, response, fields, onboarding, options);
+    const locationSubmitted = Object.hasOwn(request.body, "country") || Object.hasOwn(request.body, "region");
+    const { profile } = current;
+    const country = locationSubmitted ? fields.country : profile.country ?? "";
+    const region = locationSubmitted ? fields.region : profile.region ?? "";
+    const options = await profilePlaces(country, region);
+    const selection = options?.selection;
+    if (!options && (action === "country" || (locationSubmitted && (country || region)))) {
+      return editProfile(request, response.status(503), fields, onboarding, options);
     }
-    let error = selection.valid ? undefined
-      : selection.field === "country" ? messages.invalidCountry : messages.invalidRegion;
-    if (action === "save" && selection.valid) {
+
+    const placeError = selection && placeSelectionError(selection, messages);
+    if (action === "country") {
+      const invalidCountry = selection?.valid === false && selection.field === "country";
+      return editProfile(request, response.status(invalidCountry ? 422 : 200), fields, onboarding, options,
+        invalidCountry ? placeError : undefined);
+    }
+
+    let error = locationSubmitted ? placeError : undefined;
+    if (!error) {
       const invalid = profileError(fields);
       if (invalid) {
         error = messages[invalid];
@@ -152,15 +176,15 @@ export function accountPages(locale: string, messages: typeof english, render: R
         username: fields.username.toLowerCase() || null,
         display_name: fields.display_name || null,
         signwriting_name: fields.signwriting_name || null,
-        country: selection.country ?? null,
-        region: selection.region ?? null,
-      })) {
+        country: country || null,
+        region: region || null,
+      }, locationSubmitted)) {
         return response.redirect(303, base + "/account");
       } else {
         error = messages.handleInUse;
       }
     }
-    editProfile(request, response.status(error ? 422 : 200), fields, onboarding, options, error);
+    editProfile(request, response.status(422), fields, onboarding, options, error);
   });
   router.post("/logout", async (request, response) => {
     const token = browserToken(request, sessionCookie);

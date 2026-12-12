@@ -1,6 +1,10 @@
+import { urlencoded } from "express";
 import { handlePattern, reservedHandles, type ProfileFields } from "../accounts/profiles.js";
 import metadata from "./locales.json" with { type: "json" };
 import { signWritingName } from "./signwriting-name.js";
+
+// Percent encoding can expand otherwise valid multilingual fields past the standard form limit.
+export const parseProfileForm = urlencoded({ extended: false, limit: "12kb" });
 
 export function profileInput(body: Record<string, unknown>) {
   const { username = "", display_name = "", signwriting_name = "", preferred_locale = "",

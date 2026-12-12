@@ -55,7 +55,7 @@ function verificationLink(message: { text: string }) {
 }
 
 test("registration requires matching passwords and mailbox proof in a localized browser without JavaScript", async (t) => {
-  await using fixture = await accountFixture(t, true);
+  await using fixture = await accountFixture(t);
   const { origin, mailbox } = fixture;
   const browser = await chromium.launch();
   try {
@@ -101,6 +101,11 @@ test("registration requires matching passwords and mailbox proof in a localized 
     assert.equal(await page.getByRole("heading").innerText(), "Sua conta");
     await page.getByRole("link", { name: "Editar perfil" }).click();
     assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "");
+    assert.equal(await page.getByLabel("País", { exact: true }).count(), 0);
+    await page.getByLabel("Nome de exibição", { exact: true }).fill("Perfil atualizado");
+    await page.getByRole("button", { name: "Salvar" }).click();
+    await page.getByRole("link", { name: "Editar perfil" }).click();
+    assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "Perfil atualizado");
     await page.getByRole("link", { name: "Sua conta" }).click();
     await page.getByRole("button", { name: "Sair" }).click();
     await page.goto(origin + "/pt-BR/account");
@@ -233,7 +238,11 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     const second = await browser.newPage({ javaScriptEnabled: false });
     const password = "synthetic profile password";
     async function join(page: typeof first, email: string) {
-      assert.equal((await fixture.signup(email, password)).status, 200);
+      await page.goto(origin + "/en/signup");
+      await page.getByLabel("Email").fill(email);
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByLabel("Confirm password").fill(password);
+      await page.getByRole("button", { name: "Create account" }).click();
       const link = verificationLink(mailbox.at(-1)!);
       await page.goto(origin + link.pathname + link.search);
       await page.getByLabel("Password").fill(password);
@@ -260,7 +269,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
       assert.ok(await first.getByRole("alert").isVisible());
     }
 
-    const fswName = "M518x529S10000500x500";
+    const fswName = "M518x529S10000500x500-C";
     const swuName = "𝠃𝤘𝤣񀀁𝤆𝤆";
     await first.getByLabel("Display name", { exact: true }).fill("Same Name");
     await first.getByLabel("SignWriting Name", { exact: true }).fill(fswName);
@@ -307,6 +316,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     }
     assert.equal(await winner.getByLabel("Community Handle").inputValue(), "writer_1");
     assert.equal(await first.getByLabel("Preferred UI language").inputValue(), "pt-BR");
+    assert.equal(await first.getByLabel("SignWriting Name", { exact: true }).inputValue(), fswName);
     assert.equal(await first.getByLabel("Preferred sign languages", { exact: true }).inputValue(), "ASL, Libras");
     assert.equal(await first.getByLabel("Subdivision", { exact: true }).inputValue(), "US-CA");
 
@@ -344,7 +354,57 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
         await context.close();
       }
     }
+
+    await first.getByRole("link", { name: "Edit profile" }).click();
+    const longDisplayName = "署".repeat(80);
+    const longSignName = Array(30).fill(swuName).join(" ");
+    const longSignLanguage = "手".repeat(208);
+    await first.getByLabel("Display name", { exact: true }).fill(longDisplayName);
+    await first.getByLabel("SignWriting Name", { exact: true }).fill(longSignName);
+    await first.getByLabel("Preferred sign languages", { exact: true }).fill(longSignLanguage);
+    await first.getByLabel("Display name", { exact: true }).press("Enter");
+    assert.equal(new URL(first.url()).pathname, "/en/account");
+    await first.getByRole("link", { name: "Edit profile" }).click();
+    assert.equal(await first.getByLabel("Display name", { exact: true }).inputValue(), longDisplayName);
+    assert.equal(await first.getByLabel("SignWriting Name", { exact: true }).inputValue(), longSignName);
+    assert.equal(await first.getByLabel("Preferred sign languages", { exact: true }).inputValue(), longSignLanguage);
   } finally {
     await browser.close();
+  }
+});
+
+test("the profile schema preserves existing Account UUIDs and only offers onboarding to new accounts", async (t) => {
+  const { config } = await testPostgres(t);
+  const pool = new Pool(config);
+  try {
+    await pool.query(`
+      CREATE TABLE global_accounts (
+        account_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        verified_email text NOT NULL UNIQUE,
+        preferred_locale text NOT NULL
+      )
+    `);
+    const { rows: [existing] } = await pool.query(`
+      INSERT INTO global_accounts (verified_email, preferred_locale)
+      VALUES ('existing@example.test', 'ar') RETURNING account_id
+    `);
+    const schema = await readFile("db/accounts.sql", "utf8");
+    await pool.query(schema);
+    const { rows: [fresh] } = await pool.query(`
+      INSERT INTO global_accounts (verified_email, preferred_locale)
+      VALUES ('fresh@example.test', 'pt-BR') RETURNING account_id
+    `);
+    await pool.query(schema);
+    assert.deepEqual((await pool.query(`
+      SELECT account_id, preferred_locale, profile_completed, share_display_name, share_sign_languages, share_location
+      FROM global_accounts ORDER BY verified_email
+    `)).rows, [
+      { ...existing, preferred_locale: "ar", profile_completed: true,
+        share_display_name: false, share_sign_languages: false, share_location: false },
+      { ...fresh, preferred_locale: "pt-BR", profile_completed: false,
+        share_display_name: false, share_sign_languages: false, share_location: false },
+    ]);
+  } finally {
+    await pool.end();
   }
 });
