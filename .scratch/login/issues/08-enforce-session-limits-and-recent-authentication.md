@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: token/session lifetimes, idle/absolute caps, `max_age=900` step-up)
+
 **Recommended model tier:** astra — security-sensitive
 
 **User stories:** [Spec stories 14, 15, 16](../../../docs/spec.md#user-stories)
