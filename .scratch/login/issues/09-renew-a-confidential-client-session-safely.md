@@ -29,3 +29,9 @@ Use synthetic fixtures only. Never read, copy, or derive fixtures from real `sec
 - A restarted issuer renewed from a SHA-256 hash. Fresh partner processes recovered the encrypted token with the key supplied through a mode-600 environment file. The browser traffic and process logs contained neither refresh token.
 - A failed successor insert rolled back consumption. Reusing the spent token revoked its chain while a separate sign-in remained renewable.
 - Controlled-clock checks covered absolute and idle expiry for both session modes, background renewal, and refusal to issue refresh tokens to an unapproved client.
+- Typechecking and all 47 tests passed, with zero skips.
+
+## Review
+
+- Standards review found that an issuer outage during logout discarded the credential needed to retry revocation. Logout now disables local access first and retains the ciphertext until the issuer acknowledges revocation. The review also led to explicit transaction handling for replay and a shared worker startup fixture.
+- Spec review identified the same logout issue and a false sign-out when user activity crossed the issuer's previous idle deadline after a background renewal. The partner now reports the first and latest unreported activity so Login can verify continuity in both session modes.

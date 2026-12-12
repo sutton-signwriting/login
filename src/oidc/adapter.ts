@@ -1,5 +1,6 @@
+import type { Database } from "../database.js";
 import { createHash } from "node:crypto";
-import { tokenDatabase } from "./token-transaction.js";
+import { currentTokenTransaction, tokenDatabase } from "./token-transaction.js";
 import { errors, type Adapter, type AdapterPayload } from "oidc-provider";
 import type { Pool } from "pg";
 import { liveAccountSession } from "../accounts/accounts.js";
@@ -16,8 +17,9 @@ export function postgresAdapter(pool: Pool, model: string): Adapter {
         AND ${liveAccountSession("$3")}
     ))` : "";
     const parameters = model === "Session" ? [model, value, new Date()] : [model, storageId(value)];
-    const db = tokenDatabase(pool);
-    if (db !== pool && field === "id" && (refresh || model === "AccessToken")) {
+    const transaction = currentTokenTransaction();
+    const db: Database = transaction ?? pool;
+    if (transaction && field === "id" && (refresh || model === "AccessToken")) {
       // Serialize all members, including replay of an ancestor during a later rotation.
       await db.query(`SELECT id FROM oidc_objects WHERE model = 'Grant' AND id = (
         SELECT payload->>'grantId' FROM oidc_objects WHERE model = $1 AND id = $2
@@ -52,8 +54,8 @@ export function postgresAdapter(pool: Pool, model: string): Adapter {
     },
     async revokeByGrantId(grantId) {
       const db = tokenDatabase(pool);
-      if ("revoking" in db) db.revoking = true;
       await db.query("DELETE FROM oidc_objects WHERE payload ? 'grantId' AND payload->>'grantId' = $1", [grantId]);
+      currentTokenTransaction()?.recordRevocation();
     },
   };
 }

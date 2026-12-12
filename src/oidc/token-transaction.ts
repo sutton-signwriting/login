@@ -1,19 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type Provider from "oidc-provider";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
-
 import type { Database } from "../database.js";
 
 interface TokenTransaction extends Database {
   active(): boolean;
-  revoking: boolean;
+  recordRevocation(): void;
 }
 
 const transactions = new AsyncLocalStorage<TokenTransaction>();
 
-export function tokenDatabase(pool: Pool): Database & { revoking?: boolean } {
+export function currentTokenTransaction() {
   const transaction = transactions.getStore();
-  return transaction?.active() ? transaction : pool;
+  return transaction?.active() ? transaction : undefined;
+}
+
+export function tokenDatabase(pool: Pool): Database {
+  return currentTokenTransaction() ?? pool;
 }
 
 export function installTokenTransactions(provider: Provider, pool: Pool) {
@@ -21,9 +24,10 @@ export function installTokenTransactions(provider: Provider, pool: Pool) {
     if (ctx.method !== "POST") return next();
     let db: PoolClient | undefined;
     let pending: Promise<unknown> = Promise.resolve();
+    let revoked = false;
     const transaction: TokenTransaction = {
       active: () => ctx.oidc?.route === "token" || ctx.oidc?.route === "revocation",
-      revoking: false,
+      recordRevocation() { revoked = true; },
       query<T extends QueryResultRow>(sql: string, values?: unknown[]) {
         // The native provider runs some adapter calls in parallel. Queue them on
         // one connection, acquired only once the protocol handler needs storage.
@@ -42,7 +46,7 @@ export function installTokenTransactions(provider: Provider, pool: Pool) {
       await transactions.run(transaction, next);
       await pending;
       // Native replay handling deliberately revokes before sending its 400 response.
-      await db?.query(ctx.status < 400 || (transaction.revoking && ctx.status === 400) ? "COMMIT" : "ROLLBACK");
+      await db?.query(ctx.status < 400 || (revoked && ctx.status === 400) ? "COMMIT" : "ROLLBACK");
     } catch (error) {
       await pending;
       await db?.query("ROLLBACK");

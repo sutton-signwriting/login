@@ -1,7 +1,7 @@
 // Synthetic confidential partner. Only opaque transaction and session handles reach the browser.
 import { randomBytes, randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import express, { type Request, type Response as ExpressResponse } from "express";
+import express, { type ErrorRequestHandler, type Request, type Response as ExpressResponse } from "express";
 import { hasRecentAuthentication, recentAuthenticationAge, rememberedLimits, rememberScope, sessionDeadline } from "../../src/oidc/session-policy.js";
 import { request as forward } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -17,6 +17,8 @@ type ContinuedAuthorization = { sessionId: string; purpose: "step-up" | "silent"
 function sessionId(req: Request) {
   return parseCookie(req.headers.cookie ?? "")["__Host-partner"] ?? "";
 }
+
+export const partnerFailure: ErrorRequestHandler = (_error, _req, res, _next) => { res.sendStatus(503); };
 
 export function partnerAccount(sessions: PartnerSessions, configFor: (issuer: string) => oidc.Configuration) {
   return async (req: Request, res: ExpressResponse) => {
@@ -161,6 +163,8 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     }).href);
   });
   app.get("/signed-out", (_req, res) => res.send("Signed out of partner"));
+
+  app.use(partnerFailure);
 
   return { origin, database, key, pool,
     async storedSessions() { return (await pool.query<{ state: PartnerSession }>("SELECT state FROM partner_sessions")).rows.map(row => row.state); },

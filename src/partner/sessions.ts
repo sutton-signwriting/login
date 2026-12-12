@@ -11,6 +11,7 @@ export interface PartnerSession extends ApplicationSession {
   accessToken: string;
   accessExpiresAt: number;
   recentAuthTime?: number;
+  firstUnreportedActivity?: number;
 }
 
 interface SessionRow {
@@ -68,11 +69,12 @@ export class PartnerSessions {
 
   async close(id: string) {
     const { rows: [row] } = await this.pool.query<SessionRow>(
-      "DELETE FROM partner_sessions WHERE id = $1 RETURNING state, refresh_ciphertext", [id]);
+      "UPDATE partner_sessions SET closing = true WHERE id = $1 RETURNING state, refresh_ciphertext", [id]);
     if (row?.refresh_ciphertext) {
       const token = unseal(this.key, binding(id, row.state), row.refresh_ciphertext);
       await oidc.tokenRevocation(this.client(row.state), token, { token_type_hint: "refresh_token" });
     }
+    if (row) await this.pool.query("DELETE FROM partner_sessions WHERE id = $1 AND closing", [id]);
     return row?.state;
   }
 
@@ -86,11 +88,13 @@ export class PartnerSessions {
       const token = unseal(this.key, aad, ciphertext);
       try {
         const result = await oidc.refreshTokenGrant(this.client(state), token, {
+          ...(state.firstUnreportedActivity === undefined ? {} : { first_activity: String(state.firstUnreportedActivity) }),
           last_activity: String(state.lastActivity), user_active: activity === "user" ? "1" : "0",
         });
         if (!result.refresh_token || !result.expires_in || result.claims()?.sub !== state.sub) {
           throw Error("Invalid partner renewal response");
         }
+        delete state.firstUnreportedActivity;
         row.refresh_ciphertext = seal(this.key, aad, result.refresh_token);
         state.accessToken = result.access_token;
         state.accessExpiresAt = now + result.expires_in;
@@ -98,6 +102,8 @@ export class PartnerSessions {
         if (error instanceof oidc.ResponseBodyError && error.error === "invalid_grant") return false;
         throw error;
       }
+    } else if (ciphertext && activity === "user") {
+      state.firstUnreportedActivity ??= now;
     }
     if (activity === "user") state.lastActivity = Math.max(state.lastActivity, now);
     return Math.floor(Date.now() / 1000) < sessionDeadline(state);
@@ -108,7 +114,7 @@ export class PartnerSessions {
     try {
       await db.query("BEGIN");
       const { rows: [row] } = await db.query<SessionRow>(
-        "SELECT state, refresh_ciphertext FROM partner_sessions WHERE id = $1 FOR UPDATE", [id]);
+        "SELECT state, refresh_ciphertext FROM partner_sessions WHERE id = $1 AND NOT closing FOR UPDATE", [id]);
       const live = row && await this.prepare(id, row, activity, update);
       if (live) {
         await db.query("UPDATE partner_sessions SET state = $1, refresh_ciphertext = $2 WHERE id = $3",

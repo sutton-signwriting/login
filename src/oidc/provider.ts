@@ -104,8 +104,8 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
         lastActivity: Number(grant.last_activity ?? token.iiat) };
       // The authenticated partner reports activity since the preceding exchange.
       // It can bridge an idle deadline only with activity inside the live interval.
-      const reported = ctx.oidc.body?.last_activity;
-      if (reported !== undefined) {
+      for (const reported of [ctx.oidc.body?.first_activity, ctx.oidc.body?.last_activity]) {
+        if (reported === undefined) continue;
         const at = Number(reported);
         if (typeof reported !== "string" || !Number.isSafeInteger(at) || at < 0 || at > now ||
             at >= sessionDeadline(session)) throw new errors.InvalidGrant("invalid application session activity");

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fork, spawnSync } from "node:child_process";
+import { fork, spawnSync, type ForkOptions } from "node:child_process";
 import { test, type TestContext } from "node:test";
 import { Pool } from "pg";
 import { request as proxyRequest } from "node:http";
@@ -21,6 +21,15 @@ const subject = "d3c54cd4-ef7c-4b00-9985-bfe66475b0b8";
 const email = "contributor@example.test";
 const password = "synthetic password";
 const secret = () => randomBytes(32).toString("base64url");
+
+async function startWorker(name: "issuer" | "partner", options: ForkOptions, log: (chunk: Buffer) => void) {
+  const child = fork(new URL(`./support/${name}-process.js`, import.meta.url), [], { ...options, silent: true });
+  child.stdout!.on("data", log);
+  child.stderr!.on("data", log);
+  const exited = once(child, "exit");
+  const [port] = await Promise.race([once(child, "message"), exited.then(() => { throw Error(name + " failed to start"); })]);
+  return { child, port: Number(port), async stop() { child.kill(); await exited; } };
+}
 
 async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.example.test", host = "127.0.0.1", clock?: number, allowRenewal = false) {
   let server: Awaited<ReturnType<typeof start>>;
@@ -66,15 +75,10 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
   });
 
   async function start() {
-    const child = fork(new URL("./support/issuer-process.js", import.meta.url), [], {
-      silent: true,
+    const { child, port, stop } = await startWorker("issuer", {
       env: { ...process.env, ...(clock === undefined ? {} : { TEST_CLOCK: String(clock) }), LOGIN_ORIGIN: origin, LOGIN_OIDC_FILE: file,
         PGHOST: config.host, PGPORT: String(config.port), PGDATABASE: config.database, PGUSER: config.user },
-    });
-    child.stdout!.on("data", chunk => { logs += chunk; });
-    child.stderr!.on("data", chunk => { logs += chunk; });
-    const exited = once(child, "exit");
-    const [port] = await Promise.race([once(child, "message"), exited.then(() => { throw Error("Issuer failed to start"); })]);
+    }, chunk => { logs += chunk; });
     upstream = "http://127.0.0.1:" + port;
     return {
       async setTime(now: number) {
@@ -82,7 +86,7 @@ async function issuerFixture(t: TestContext, partnerOrigin = "https://partner.ex
         child.send(now);
         await acknowledged;
       },
-      async stop() { child.kill(); await exited; },
+      stop,
     };
   }
 
@@ -533,8 +537,14 @@ test("a partner account request at token expiry returns fresh UserInfo", async t
   assert.equal((await page.reload())?.status(), 200);
   assert.deepEqual(JSON.parse(await page.locator("body").innerText()).profile, { sub: subject, locale: "en" });
   assert.equal(issued.length, 2);
-  await page.goto(partner.origin + "/logout");
-  await page.getByRole("button", { name: "Sign out of partner" }).click();
+  const fetch = config[oidc.customFetch]!;
+  config[oidc.customFetch] = (url, init) => url === config.serverMetadata().revocation_endpoint
+    ? Promise.resolve(new Response(null, { status: 503 })) : fetch(url, init);
+  const logout = () => page.request.post(partner.origin + "/logout", { headers: { origin: partner.origin }, maxRedirects: 0 });
+  assert.ok((await logout()).status() >= 500);
+  assert.equal((await page.reload())?.status(), 401);
+  config[oidc.customFetch] = fetch;
+  assert.equal((await logout()).status(), 303);
   await assert.rejects(oidc.refreshTokenGrant(config, issued[1]), { error: "invalid_grant" });
 });
 
@@ -559,17 +569,13 @@ test("two partner processes share one renewal and keep tokens out of browser tra
   await writeFile(envFile, "PARTNER_TOKEN_KEY=" + partner.key + "\n", { mode: 0o600 });
   let logs = "";
   for (let n = 0; n < 2; n++) {
-    const child = fork(new URL("./support/partner-process.js", import.meta.url), [], {
-      execArgv: ["--env-file=" + envFile], silent: true, env: { ...process.env,
+    const { port, stop } = await startWorker("partner", {
+      execArgv: ["--env-file=" + envFile], env: { ...process.env, PARTNER_TOKEN_KEY: undefined,
         TEST_ISSUER: issuer.origin, TEST_CLIENT_SECRET: issuer.clientSecret, NODE_EXTRA_CA_CERTS: issuer.certFile,
         TEST_CLOCK: String(start + 600_000), PGHOST: partner.database.host, PGUSER: partner.database.user,
         PGDATABASE: partner.database.database, PGPORT: String(partner.database.port) },
-    });
-    child.stdout!.on("data", chunk => { logs += chunk; });
-    child.stderr!.on("data", chunk => { logs += chunk; });
-    const exit = once(child, "exit");
-    t.after(async () => { child.kill(); await exit; });
-    const [port] = await Promise.race([once(child, "message"), exit.then(() => { throw Error("Partner worker exited"); })]);
+    }, chunk => { logs += chunk; });
+    t.after(stop);
     ports.push(port);
   }
   const tab = await page.context().newPage();
@@ -599,11 +605,36 @@ test("two partner processes share one renewal and keep tokens out of browser tra
   assert.ok(!before.refresh_ciphertext.equals(after.refresh_ciphertext));
   assert.ok(!after.refresh_ciphertext.includes(successor) && !JSON.stringify(after.state).includes(successor));
   await page.context().close();
+  await assert.rejects(oidc.refreshTokenGrant(config, first), { error: "invalid_grant" });
+  await assert.rejects(oidc.refreshTokenGrant(config, successor), { error: "invalid_grant" });
   const traffic = await readFile(har, "utf8");
   for (const token of [first, successor]) {
     assert.ok(!traffic.includes(token) && !issuer.logs().includes(token) && !logs.includes(token));
   }
   assert.ok(!JSON.parse(traffic).log.entries.some((e: { request: { url: string } }) => e.request.url === config.serverMetadata().token_endpoint));
-  await assert.rejects(oidc.refreshTokenGrant(config, first), { error: "invalid_grant" });
-  await assert.rejects(oidc.refreshTokenGrant(config, successor), { error: "invalid_grant" });
 });
+
+for (const remembered of [false, true]) {
+  test(`user activity across the previous ${remembered ? "remembered" : "default"} idle cutoff survives background renewal`, async t => {
+    const { partner, page, advance, issued } = await timedPartner(t, true);
+    await page.goto(partner.origin + "/start/login?renew=yes&device=choose");
+    await enterCredentials(page);
+    await page.getByRole("button", { name: "Skip for now" }).click();
+    if (remembered) {
+      await page.getByRole("button", { name: "This device is not shared" }).click();
+      await page.getByLabel("Remember me on this device").check();
+    }
+    await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+    const idle = (remembered ? 24 : 2) * 3600;
+    async function request(age: number, path: string) {
+      await advance(age);
+      const response = await page.request.post(partner.origin + path, { headers: { origin: partner.origin } });
+      assert.equal(response.status(), 204);
+    }
+    await request(idle - 10, "/background");
+    await request(idle - 5, "/write");
+    await request(idle + 10, "/write");
+    await request(idle + 590, "/background");
+    assert.equal(issued.length, 3);
+  });
+}

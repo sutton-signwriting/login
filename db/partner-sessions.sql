@@ -4,3 +4,5 @@ CREATE TABLE IF NOT EXISTS partner_sessions (
   state jsonb NOT NULL,
   refresh_ciphertext bytea
 );
+-- Keep the encrypted credential until logout revocation succeeds.
+ALTER TABLE partner_sessions ADD COLUMN IF NOT EXISTS closing boolean NOT NULL DEFAULT false;
