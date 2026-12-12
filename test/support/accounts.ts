@@ -6,7 +6,8 @@ import { Pool } from "pg";
 import { startLogin } from "../../src/server.js";
 import { importTestPlaces, testPostgres } from "./postgres.js";
 
-export async function accountFixture(t: TestContext, withPlaces = false) {
+export async function accountFixture(t: TestContext, withPlaces = false,
+  prepareWebRole?: (owner: Pool) => Promise<string>) {
   const { config } = await testPostgres(t);
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
@@ -15,7 +16,8 @@ export async function accountFixture(t: TestContext, withPlaces = false) {
   const delivery = new EventEmitter();
   let mailAvailable = true;
   let time = Date.parse("2026-12-12T12:00:00Z");
-  const server = startLogin(0, config, {
+  const webConfig = prepareWebRole ? { ...config, user: await prepareWebRole(pool) } : config;
+  const server = startLogin(0, webConfig, {
     origin: "https://login.example.test", now: () => new Date(time),
     sendMail: async (message) => {
       if (!mailAvailable) {

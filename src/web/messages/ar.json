@@ -1,6 +1,7 @@
 {
   "connectSignPuddle": "ربط حسابك الحالي في SignPuddle",
   "legacyUsername": "اسم المستخدم في SignPuddle 2.0",
+  "legacyUsernameRequired": "أدخل اسم المستخدم الخاص بك في SignPuddle 2.0.",
   "legacyPassword": "كلمة المرور في SignPuddle 2.0",
   "legacyClaimResult": "تظهر أدناه أسماء المستخدمين التي ربطتها. إذا لم يظهر اسمك، فتحقق من اسم المستخدم وكلمة المرور في SignPuddle وحاول مرة أخرى.",
   "connectedUsernames": "أسماء مستخدمي SignPuddle المرتبطة",

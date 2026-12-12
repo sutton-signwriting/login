@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import type { Pool } from "pg";
 import { test } from "node:test";
 import { accountFixture, verificationLink } from "./support/accounts.js";
 
@@ -25,8 +26,21 @@ async function seed(f: Fixture, username: string, password: string) {
     VALUES ('sp20', $1, $2, 'shared@example.test')`, [username, syntheticHash(password)]);
 }
 
+async function prepareWebRole(pool: Pool) {
+  await pool.query(`
+    CREATE ROLE login_web LOGIN;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON global_accounts, account_passwords, account_sessions,
+      pending_registrations, account_attempts, account_recovery_tokens TO login_web;
+    GRANT SELECT (source, legacy_username, password_md5), UPDATE (password_md5)
+      ON legacy_claim_accounts TO login_web;
+    GRANT SELECT, INSERT ON legacy_identities TO login_web;
+    GRANT SELECT, INSERT, DELETE ON legacy_claim_requests TO login_web;
+  `);
+  return "login_web";
+}
+
 test("a signed-in holder can independently prove two SignPuddle usernames sharing a mailbox", async t => {
-  await using f = await accountFixture(t);
+  await using f = await accountFixture(t, false, prepareWebRole);
   const session = await signIn(f, "holder@example.test");
   await f.post("profile", { action: "skip" }, undefined, session);
   const account = await fetch(f.origin + "/en/account", { headers: { cookie: session } });
@@ -44,6 +58,11 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
   const fields = { legacyUsername: "Synthetic One", password: "Synthetic One password" };
   assert.equal((await f.post(route, fields)).headers.get("location"), "/en/login");
   assert.equal((await f.post(route, { ...fields, csrf: "" }, undefined, session)).status, 403);
+  for (const [field, error] of [["legacyUsername", "Enter your SignPuddle 2.0 username."], ["password", "Enter your password."]]) {
+    const invalid = await f.post(route, { ...fields, [field]: "" }, undefined, session);
+    assert.equal(invalid.status, 422);
+    assert.ok((await invalid.text()).includes(error));
+  }
   for (const name of ["Synthetic One", "Synthetic Two"]) {
     const result = await f.post(route, { legacyUsername: name, password: name + " password" }, undefined, session);
     assert.equal(result.status, 303);

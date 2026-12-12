@@ -80,8 +80,10 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   }
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
-  app.use(createPages(new Places(pool), accounts, profiles, new LegacyClaims(pool), origin, sendMail, notices,
-    issuer && { issuer, grants: new DelegatedGrants(pool, now) }));
+  app.use(createPages(new Places(pool), {
+    accounts, profiles, legacyClaims: new LegacyClaims(pool), origin, sendMail, notices,
+    administration: issuer ? { issuer, grants: new DelegatedGrants(pool, now) } : undefined,
+  }));
 
   if (issuer) app.use(issuer.callback());
 

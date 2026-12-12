@@ -61,7 +61,16 @@ The first sign-in after verification opens the optional profile. Use **Save** or
 
 From the account page, choose **Connect your existing SignPuddle account** to prove an exact SignPuddle 2.0 username with its original password. Each ten-minute window allows five submissions per claimant’s Verified Email, five per historical username and twenty per IP. The private list on the form shows the holder’s connected usernames.
 
-The account schema keeps imported `sp20` records in `legacy_claim_accounts`. A successful proof writes to `legacy_identities` and clears the corresponding `password_md5` in one transaction. An unsuccessful proof for a known username leaves a pending `legacy_claim_requests` row for the review flow in ticket 16. Repeated attempts by the same claimant reuse that request.
+The account schema keeps imported `sp20` records in `legacy_claim_accounts`. A successful proof writes to `legacy_identities` and clears the corresponding `password_md5` in one transaction. An unsuccessful proof for a known username that the claimant does not already own leaves a pending `legacy_claim_requests` row for the review flow in ticket 16. Repeated attempts by the same claimant reuse that request.
+
+When installing or upgrading with a non-owner web role, apply these claim permissions as the schema owner after `db/accounts.sql`. Set the psql variable `web_role` to the service role name.
+
+```sql
+GRANT SELECT (source, legacy_username, password_md5), UPDATE (password_md5)
+  ON legacy_claim_accounts TO :"web_role";
+GRANT SELECT, INSERT ON legacy_identities TO :"web_role";
+GRANT SELECT, INSERT, DELETE ON legacy_claim_requests TO :"web_role";
+```
 
 ## Operator CLI
 

@@ -1,6 +1,7 @@
 {
   "connectSignPuddle": "Connect your existing SignPuddle account",
   "legacyUsername": "SignPuddle 2.0 username",
+  "legacyUsernameRequired": "Enter your SignPuddle 2.0 username.",
   "legacyPassword": "SignPuddle 2.0 password",
   "legacyClaimResult": "Any usernames you have connected appear below. If yours is missing, check the SignPuddle username and password and try again.",
   "connectedUsernames": "Connected SignPuddle usernames",

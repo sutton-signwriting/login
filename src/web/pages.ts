@@ -1,19 +1,12 @@
-import type { LegacyClaims } from "../accounts/legacy-claims.js";
-import type Provider from "oidc-provider";
-import type { DelegatedGrants } from "../delegated-grants.js";
-import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { fileURLToPath } from "node:url";
 import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import metadata from "./locales.json" with { type: "json" };
 import { pageContext, templates } from "./localization.js";
 
 import { Places } from "../places/reference.js";
-import type { Accounts } from "../accounts/accounts.js";
-import type { SendMail } from "../accounts/mail.js";
-import type { Profiles } from "../accounts/profiles.js";
 import { localizedPlaceOptions, placeSelectionError } from "./place-options.js";
 import { signWritingAssets } from "./signwriting-name.js";
-import { accountPages } from "./account-pages.js";
+import { accountPages, type AccountPageServices } from "./account-pages.js";
 import { grantPages } from "./grant-pages.js";
 import { formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 
@@ -30,8 +23,8 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
   };
 }
 
-export function createPages(places: Places, accounts: Accounts, profiles: Profiles, legacyClaims: LegacyClaims, origin: string | undefined,
-  sendMail: SendMail, notices: EmailChangeNotices, administration?: { issuer: Provider; grants: DelegatedGrants }) {
+export function createPages(places: Places, services: AccountPageServices) {
+  const { accounts, administration } = services;
   const pages = Router();
   const issuer = administration?.issuer;
   pages.use("/assets/signwriting", signWritingAssets());
@@ -54,7 +47,7 @@ export function createPages(places: Places, accounts: Accounts, profiles: Profil
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
     if (administration) pages.use(base, grantPages(context, accounts, administration.grants, placeOptions, administration.issuer));
     pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
-      templates.render("account.njk", { ...context, ...fields }), accounts, profiles, legacyClaims, placeOptions, origin, sendMail, notices, administration));
+      templates.render("account.njk", { ...context, ...fields }), placeOptions, services));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };

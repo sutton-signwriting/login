@@ -19,10 +19,19 @@ function validToken(token: unknown) {
   return typeof token === "string" && tokenPattern.test(token) ? token : "";
 }
 
+export interface AccountPageServices {
+  accounts: Accounts;
+  profiles: Profiles;
+  legacyClaims: LegacyClaims;
+  origin: string | undefined;
+  sendMail: SendMail;
+  notices: EmailChangeNotices;
+  administration?: { issuer: Provider; grants: DelegatedGrants };
+}
+
 export function accountPages(locale: string, messages: typeof english, render: Render,
-  accounts: Accounts, profiles: Profiles, legacyClaims: LegacyClaims, placeOptions: ReturnType<typeof localizedPlaceOptions>,
-  origin: string | undefined, sendMail: SendMail, notices: EmailChangeNotices,
-  administration?: { issuer: Provider; grants: DelegatedGrants }) {
+  placeOptions: ReturnType<typeof localizedPlaceOptions>, services: AccountPageServices) {
+  const { accounts, profiles, legacyClaims, origin, sendMail, notices, administration } = services;
   const base = "/" + locale;
   const router = Router();
   const issuer = administration?.issuer;
@@ -171,10 +180,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, username)) {
       return page(request, response.status(429), { problem: messages.tooManyAttempts });
     }
-    if (username && !username.includes("\0") &&
-        typeof password === "string" && password) {
-      await legacyClaims.prove(current.id, username, password);
-    }
+    let error;
+    if (!username || username.includes("\0")) error = messages.legacyUsernameRequired;
+    else if (typeof password !== "string" || !password) error = messages.passwordRequired;
+    if (error) return page(request, response.status(422), { error, identities: await legacyClaims.usernames(current.id) });
+    await legacyClaims.prove(current.id, username, password);
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
 

@@ -31,6 +31,7 @@
       <button>{{ messages.logout }}</button>
     </form>
   {% elif pagePath == "/connect-signpuddle" %}
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% if submitted %}<p role="status">{{ messages.legacyClaimResult }}</p>{% endif %}
     <form method="post" action="{{ base }}{{ pagePath }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
