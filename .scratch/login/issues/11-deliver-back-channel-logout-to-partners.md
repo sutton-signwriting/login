@@ -6,6 +6,8 @@
 
 **Status:** done
 
+**Model used:** `gpt-6.2-astra` (reasoning effort: high, `-p astra` — security-sensitive: OIDC Back-Channel Logout, loopback delivery, retries, audit, sign-in/logout race protection)
+
 **Recommended model tier:** astra — security-sensitive
 
 **User stories:** [Spec stories 13, 17](../../../docs/spec.md#user-stories)
