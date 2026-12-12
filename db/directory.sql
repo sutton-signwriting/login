@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS directory_entries (
   country text NOT NULL CHECK (country COLLATE "C" ~ '^[A-Z]{2}$'),
   region text CHECK (left(region, 2) = country AND region COLLATE "C" ~ '^[A-Z]{2}-[A-Z0-9]{1,3}$'),
   description text NOT NULL CHECK (char_length(description) BETWEEN 1 AND 500),
-  website text CHECK (char_length(website) <= 512 AND website ~ '^https?://'),
+  website text CHECK (char_length(website) <= 512 AND website ~* '^https?://'),
   evidence text CHECK (char_length(evidence) <= 1000)
 );
 

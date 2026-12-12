@@ -78,6 +78,10 @@ test("a contributor submits a pending Directory Entry through localized forms wi
     assert.deepEqual((await pool.query(`
       SELECT status, country, region, website, evidence FROM directory_entries WHERE name = 'Synthetic Antarctic Station'
     `)).rows, [{ status: "pending", country: "AQ", region: null, website: null, evidence: null }]);
+
+    await page.locator("header summary").click();
+    await page.getByRole("link", { name: "English", exact: true }).click();
+    assert.equal(await page.getByRole("status").innerText({ timeout: 3_000 }), "Your submission is pending review.");
   } finally {
     await browser.close();
   }
@@ -123,7 +127,13 @@ test("the submission form rejects unauthenticated, incomplete, and invalid reque
   assert.equal(invalidToken.status, 403);
   assert.equal((await pool.query("SELECT 1 FROM directory_entries")).rowCount, 0);
 
-  const submission = await post(route, { ...fields, evidence: "Synthetic private context" }, undefined, session);
+  const invalidCountryRegion = await post(route, { ...fields, country: "AQ" }, undefined, session);
+  assert.match(await invalidCountryRegion.text(), /Submit again without a subdivision for this country/);
+
+  const unicodeName = "𐀀".repeat(120);
+  const submission = await post(route, {
+    ...fields, name: unicodeName, website: "HTTPS://library.example.test/", evidence: "Synthetic private context",
+  }, undefined, session);
   assert.equal(submission.status, 303);
   const confirmation = origin + submission.headers.get("location");
   assert.equal((await fetch(confirmation, { headers: { cookie: other } })).status, 404);
@@ -137,6 +147,7 @@ test("the submission form rejects unauthenticated, incomplete, and invalid reque
   const directory = await fetch(origin + "/en/directory", { headers: { cookie: session } });
   assert.equal(directory.status, 200);
   const page = await directory.text();
-  assert.match(page, /Synthetic library/);
+  assert.ok(page.includes(unicodeName));
+  assert.match(page, /href="HTTPS:\/\/library\.example\.test\/"/);
   assert.doesNotMatch(page, /Synthetic private context|library-contributor@example.test/);
 });

@@ -10,7 +10,7 @@
     <form method="post" action="{{ base }}{{ pagePath }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button type="submit" hidden></button>
-      <p><label>{{ messages.directoryName }} <input name="name" value="{{ fields.name }}" maxlength="{{ limits.name }}" dir="auto" required></label></p>
+      <p><label>{{ messages.directoryName }} <input name="name" value="{{ fields.name }}" dir="auto" required></label></p>
       <p><label>{{ messages.directoryCategory }}
         <select name="category" required>
           <option value="">{{ messages.noSelection }}</option>
@@ -27,9 +27,9 @@
         <button name="action" value="country" formnovalidate>{{ messages.updateSubdivisions }}</button>
         {% include "location-fields.njk" %}
       </fieldset>
-      <p><label>{{ messages.directoryDescription }} <textarea name="description" maxlength="{{ limits.description }}" dir="auto" required>{{ fields.description }}</textarea></label></p>
-      <p><label>{{ messages.directoryWebsite }} <input name="website" type="url" value="{{ fields.website }}" maxlength="{{ limits.website }}" dir="ltr"></label></p>
-      <p><label>{{ messages.directoryEvidence }} <textarea name="evidence" maxlength="{{ limits.evidence }}" dir="auto">{{ fields.evidence }}</textarea></label></p>
+      <p><label>{{ messages.directoryDescription }} <textarea name="description" dir="auto" required>{{ fields.description }}</textarea></label></p>
+      <p><label>{{ messages.directoryWebsite }} <input name="website" type="url" value="{{ fields.website }}" dir="ltr"></label></p>
+      <p><label>{{ messages.directoryEvidence }} <textarea name="evidence" dir="auto">{{ fields.evidence }}</textarea></label></p>
       <button>{{ messages.directorySubmit }}</button>
     </form>
     {% include "location-sources.njk" %}

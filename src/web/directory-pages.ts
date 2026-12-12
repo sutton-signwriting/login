@@ -13,12 +13,16 @@ function textField(value: unknown) {
   if (typeof value === "string" && !value.includes("\0")) return value.trim();
 }
 
-function publicWebsite(value: string) {
+function exceedsLimit(value: string, limit: number) {
+  return Array.from(value).length > limit;
+}
+
+function validPublicWebsite(value: string) {
   if (!value) return true;
   try {
     const url = new URL(value);
     return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password
-      && /^https?:\/\//.test(value);
+      && /^https?:\/\//i.test(value);
   } catch {
     return false;
   }
@@ -30,11 +34,17 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
   const { base, messages } = context;
   const listingPath = "/directory";
   const submitPath = listingPath + "/submit";
-  const confirmationPath = listingPath + "/submissions/:id";
+  const submissionsPath = listingPath + "/submissions";
+  const confirmationPath = submissionsPath + "/:id";
+  const numberFormat = new Intl.NumberFormat(context.locale.bcp47);
+
+  function withLimit(message: string, limit: number) {
+    return message.replace("{limit}", numberFormat.format(limit));
+  }
 
   function renderSubmission(response: Response, fields: Record<string, unknown>) {
     response.send(templates.render("directory-submission.njk", {
-      ...context, pagePath: submitPath, title: messages.directorySubmit, limits,
+      ...context, pagePath: submitPath, title: messages.directorySubmit,
       categories: directoryCategories, ...fields,
     }));
   }
@@ -81,16 +91,16 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
     }
 
     let error: string | undefined;
-    if (!name || name.length > limits.name) {
-      error = messages.directoryNameInvalid;
+    if (!name || exceedsLimit(name, limits.name)) {
+      error = withLimit(messages.directoryNameInvalid, limits.name);
     } else if (!selectedCategory) {
       error = messages.directoryCategoryInvalid;
-    } else if (!description || description.length > limits.description) {
-      error = messages.directoryDescriptionInvalid;
-    } else if (website === undefined || website.length > limits.website || !publicWebsite(website)) {
-      error = messages.directoryWebsiteInvalid;
-    } else if (evidence === undefined || evidence.length > limits.evidence) {
-      error = messages.directoryEvidenceInvalid;
+    } else if (!description || exceedsLimit(description, limits.description)) {
+      error = withLimit(messages.directoryDescriptionInvalid, limits.description);
+    } else if (website === undefined || exceedsLimit(website, limits.website) || !validPublicWebsite(website)) {
+      error = withLimit(messages.directoryWebsiteInvalid, limits.website);
+    } else if (evidence === undefined || exceedsLimit(evidence, limits.evidence)) {
+      error = withLimit(messages.directoryEvidenceInvalid, limits.evidence);
     } else {
       const regionCode = region === undefined || region === "" ? null : region;
       const id = typeof country === "string" && (regionCode === null || typeof regionCode === "string")
@@ -99,12 +109,19 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
           evidence: evidence || null,
         })
         : undefined;
-      if (id) return response.redirect(303, base + listingPath + "/submissions/" + id);
+      if (id) return response.redirect(303, base + submissionsPath + "/" + id);
     }
 
     const options = await placeOptions(country, region);
+    if (!error) {
+      if (!options.selectedCountry) {
+        error = messages.invalidCountry;
+      } else {
+        error = options.subdivisions.length ? messages.invalidRegion : messages.directoryRegionAbsent;
+      }
+    }
     renderSubmission(response.status(422), {
-      ...options, fields, csrf, error: error ?? (options.selectedCountry ? messages.invalidRegion : messages.invalidCountry),
+      ...options, fields, csrf, error,
       region: options.selection.valid ? options.selection.region : undefined,
     });
   });
@@ -114,7 +131,7 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
     if (!id || !await directory.isPendingFor(id, response.locals.accountId)) {
       return renderSubmission(response.status(404), { problem: messages.directorySubmissionMissing });
     }
-    renderSubmission(response, { pending: true });
+    renderSubmission(response, { pending: true, pagePath: submissionsPath + "/" + id });
   });
 
   const failure: ErrorRequestHandler = (error, request, response, _next) => {
