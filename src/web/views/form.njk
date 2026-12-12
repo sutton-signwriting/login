@@ -2,8 +2,8 @@
 {% set title = messages.tryForm %}
 {% block content %}
   <h1>{{ messages.tryForm }}</h1>
-  {% if invalidRequest %}
-    <p><a href="{{ base }}/form">{{ messages.invalidRequest }}</a></p>
+  {% if retryMessage %}
+    <p><a href="{{ base }}/form">{{ retryMessage }}</a></p>
   {% elif accepted %}
     <p>{{ messages.accepted }}</p>
   {% else %}

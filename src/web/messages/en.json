@@ -8,6 +8,7 @@
   "submit": "Submit",
   "accepted": "The form was submitted successfully.",
   "nameRequired": "Enter a display name.",
-  "nameTooLong": "Enter a display name of 80 characters or fewer.",
+  "nameTooLong": "Enter a display name of {limit} characters or fewer.",
+  "formTooLarge": "The submission is too large. Open the form and try a shorter name.",
   "invalidRequest": "Open the form again and retry your submission."
 }

@@ -69,6 +69,10 @@ test("the Arabic form validates and requires a token bound to the browser cookie
   assert.equal(tooLong.status, 422);
   assert.match(await tooLong.text(), /٨٠ حرفًا/);
 
+  const oversized = await submit([["csrf", token], ["displayName", "x".repeat(5000)]]);
+  assert.equal(oversized.status, 413);
+  assert.match(await oversized.text(), /جرّب اسمًا أقصر/);
+
   const valid = await submit(validFields);
   assert.equal(valid.status, 200);
   assert.match(await valid.text(), /تم إرسال النموذج بنجاح/);

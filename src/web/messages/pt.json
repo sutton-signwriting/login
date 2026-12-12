@@ -7,6 +7,7 @@
   "submit": "Enviar",
   "accepted": "O formulário foi enviado com sucesso.",
   "nameRequired": "Informe um nome de exibição.",
-  "nameTooLong": "Informe um nome de exibição com até 80 caracteres.",
+  "nameTooLong": "Informe um nome de exibição com até {limit} caracteres.",
+  "formTooLarge": "O envio é muito grande. Abra o formulário e tente um nome mais curto.",
   "invalidRequest": "Abra o formulário novamente e tente enviá-lo."
 }

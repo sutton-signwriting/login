@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { Router, urlencoded } from "express";
+import { Router, urlencoded, type ErrorRequestHandler, type Request, type Response } from "express";
 import nunjucks from "nunjucks";
 import metadata from "./locales.json" with { type: "json" };
 import arabic from "./messages/ar.json" with { type: "json" };
@@ -22,6 +22,7 @@ const templates = new nunjucks.Environment(
 );
 
 export const pages = Router();
+const displayNameLimit = 80;
 const parseForm = urlencoded({ extended: false, limit: "4kb" });
 
 pages.get("/", (_request, response) => response.redirect(`/${metadata.defaultLocale}/`));
@@ -42,20 +43,35 @@ for (const locale of metadata.locales) {
     response.send(templates.render("form.njk", { ...formContext, csrf }));
   });
 
-  pages.post(`${base}/form`, parseForm, (request, response) => {
+  const handleFormTooLarge: ErrorRequestHandler = (error, _request, response, next) => {
+    if (error.type !== "entity.too.large") {
+      next(error);
+      return;
+    }
+    response.set("Cache-Control", "no-store");
+    response.status(413).send(templates.render("form.njk", {
+      ...formContext, retryMessage: messages.formTooLarge,
+    }));
+  };
+
+  pages.post(`${base}/form`, parseForm, handleFormTooLarge, (request: Request, response: Response) => {
     response.set("Cache-Control", "no-store");
     if (!hasValidFormToken(request)) {
       response.status(403).send(templates.render("form.njk", {
-        ...formContext, invalidRequest: true,
+        ...formContext, retryMessage: messages.invalidRequest,
       }));
       return;
     }
 
     const submitted: unknown = request.body?.displayName;
     const displayName = typeof submitted === "string" ? submitted.trim() : "";
-    const error = displayName.length === 0 ? messages.nameRequired
-      : Array.from(displayName).length > 80 ? messages.nameTooLong
-      : undefined;
+    let error: string | undefined;
+    if (displayName.length === 0) {
+      error = messages.nameRequired;
+    } else if (Array.from(displayName).length > displayNameLimit) {
+      const limit = new Intl.NumberFormat(locale.bcp47 === "ar" ? "ar-u-nu-arab" : locale.bcp47).format(displayNameLimit);
+      error = messages.nameTooLong.replace("{limit}", limit);
+    }
     if (error) {
       response.status(422).send(templates.render("form.njk", {
         ...formContext, csrf: formToken(request, response), displayName, error,
