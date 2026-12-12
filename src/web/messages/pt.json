@@ -1,4 +1,7 @@
 {
+  "verifyRecoveryMailbox": "Verificar e-mail de recuperação",
+  "recoveryMailboxIntro": "Confirme este endereço de e-mail para o seu pedido de recuperação da conta SignWriting. Um operador analisará o pedido antes de restaurar o acesso.",
+  "recoveryMailboxResult": "Se o link era válido, a confirmação do seu e-mail foi registrada para análise pelo operador.",
   "privateDevice": "Este dispositivo é de uso pessoal",
   "rememberDevice": "Lembrar-me neste dispositivo",
   "signedOut": "Você saiu da conta",

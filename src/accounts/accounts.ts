@@ -1,13 +1,10 @@
-import { createHash, randomBytes } from "node:crypto";
+import { digest, newToken, verificationLifetime } from "./proofs.js";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool, PoolClient } from "pg";
 import { tokenDatabase } from "../oidc/token-transaction.js";
 import { defaultLimits } from "../oidc/session-policy.js";
 
-const digest = (token: string) => createHash("sha256").update(token).digest();
-const newToken = () => randomBytes(32).toString("hex");
 export const sessionLifetime = defaultLimits.absolute * 1000;
-const verificationLifetime = 20 * 60 * 1000;
 // Run the same password check for a missing credential. This digest cannot grant access.
 const dummyHash = "$argon2id$v=19$m=65536,t=3,p=4$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -84,23 +81,20 @@ export class Accounts {
     // Charge a proposed address only after its requester proves the current password.
     if (action === "change-email") return true;
     let email = canonicalEmail(submittedEmail);
-    if (action === "verify") {
-      email = "";
-      if (typeof token === "string") {
-        const pending = await this.pool.query<{ email: string }>(
-          "SELECT email FROM pending_registrations WHERE token_hash = $1 AND purpose = 'registration'",
-          [digest(token)]);
-        email = pending.rows[0]?.email ?? "";
-      }
+    if (action === "verify" || action === "verify-recovery-mailbox") {
+      if (typeof token !== "string") return true;
+      const query = action === "verify"
+        ? "SELECT email AS recipient FROM pending_registrations WHERE token_hash = $1 AND purpose = 'registration'"
+        : "SELECT contact_email AS recipient FROM account_recovery_cases WHERE mailbox_proof_hash = $1";
+      const proof = await this.pool.query<{ recipient: string }>(query, [digest(token)]);
+      email = proof.rows[0]?.recipient ?? "";
     }
     if (action === "reset-password" || action === "verify-email-change") {
-      email = "";
-      if (typeof token === "string") {
-        const proof = await this.pool.query<{ recipient: string }>(
-          "SELECT recipient FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = $2",
-          [digest(token), action]);
-        email = proof.rows[0]?.recipient ?? "";
-      }
+      if (typeof token !== "string") return true;
+      const proof = await this.pool.query<{ recipient: string }>(
+        "SELECT recipient FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = $2",
+        [digest(token), action]);
+      email = proof.rows[0]?.recipient ?? "";
     }
     return !email || this.countAttempt(action, "email", email, now);
   }
@@ -237,7 +231,7 @@ export class Accounts {
   }
 
   async verifyRecoveryMailbox(token: string) {
-    await this.pool.query(`UPDATE account_recovery_cases SET mailbox_verified = true, mailbox_proof_hash = NULL
+    await this.pool.query(`UPDATE account_recovery_cases SET mailbox_verified = true, mailbox_proof_hash = NULL, proof_expires_at = NULL
       WHERE mailbox_proof_hash = $1 AND status = 'awaiting-mailbox' AND proof_expires_at > now()`, [digest(token)]);
   }
 

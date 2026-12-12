@@ -190,5 +190,10 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       ctx.cookies.set(sessionCookie, null, { secure: true, signed: false, path: "/" });
     }
   });
-  return { provider, deliver: () => deliveries.deliver(provider) };
+  return {
+    provider,
+    deliver: () => deliveries.deliver(provider),
+    publishRegisteredSites: () => pool.query(`INSERT INTO oidc_registered_sites (singleton, sites) VALUES (true, $1)
+      ON CONFLICT (singleton) DO UPDATE SET sites = EXCLUDED.sites`, [[...new Set(clients.map(client => client.site))]]),
+  };
 }

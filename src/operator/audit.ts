@@ -5,27 +5,28 @@ import type { Pool, PoolClient } from "pg";
 export interface OperatorAction {
   action: string;
   target: string;
-  site?: string;
   assessment?: string;
   account?: string;
 }
 
-export async function auditOperation(pool: Pool, command: OperatorAction, perform: (db: PoolClient) => Promise<string>) {
+type OperatorResult = { outcome: string; site?: string };
+
+export async function auditOperation(pool: Pool, command: OperatorAction, perform: (db: PoolClient) => Promise<OperatorResult>) {
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
     await db.query("SAVEPOINT operation");
-    let outcome: string;
+    let result: OperatorResult;
     try {
-      outcome = await perform(db);
+      result = await perform(db);
     } catch {
       await db.query("ROLLBACK TO SAVEPOINT operation");
-      outcome = "failed";
+      result = { outcome: "failed" };
     }
     await db.query(`INSERT INTO operator_audit (operator, action, target, site, assessment, assessed_account, outcome)
-      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [userInfo().username, command.action, command.target, command.site, command.assessment, command.account, outcome]);
+      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [userInfo().username, command.action, command.target, result.site, command.assessment, command.account, result.outcome]);
     await db.query("COMMIT");
-    return outcome;
+    return result.outcome;
   } catch (error) {
     await db.query("ROLLBACK");
     throw error;

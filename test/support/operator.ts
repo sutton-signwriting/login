@@ -32,7 +32,7 @@ export async function operatorFixture(t: TestContext, config: PoolConfig) {
     run(...args: string[]) {
       return spawnSync(process.execPath, ["--import", capture, "dist/src/operator.js", ...args], { encoding: "utf8", timeout: 10000,
         env: { ...process.env, PATH: root + ":" + process.env.PATH, TEST_JOURNAL: journal,
-          LOGIN_ORIGIN: "https://login.example.test", LOGIN_MAIL_FROM: "login@example.test",
+          LOGIN_OIDC_FILE: "", LOGIN_ORIGIN: "https://login.example.test", LOGIN_MAIL_FROM: "login@example.test",
           RESEND_API_KEY: "synthetic-mail-key", TEST_MAILBOX: mailbox, DATABASE_URL: "", PGHOST: config.host, PGUSER: config.user, PGDATABASE: config.database,
           PGPORT: String(config.port) } });
     },

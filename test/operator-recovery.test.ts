@@ -75,7 +75,7 @@ test("the web grant writer can edit geographic grants and cannot create, broaden
   const cli = await operatorFixture(t, f.config);
   assert.equal(cli.run("bootstrap", id).status, 0);
   assert.equal(cli.run("bootstrap", id).status, 1);
-  assert.equal(cli.run("appoint", id, site).status, 0);
+  await f.pool.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1, 'global', $2, 'admin')", [id, site]);
   const db = await f.pool.connect();
   try {
     await db.query("CREATE ROLE web_writer");
@@ -95,4 +95,39 @@ test("the web grant writer can edit geographic grants and cannot create, broaden
     await db.query("RESET ROLE");
     db.release();
   }
+});
+
+test("reissued mailbox proofs expire, share a recipient limit, and require the assessed credentials", async t => {
+  await using f = await accountFixture(t, true);
+  for (const file of ["oidc", "site-grants", "operator"]) await f.pool.query(await readFile("db/" + file + ".sql", "utf8"));
+  const cli = await operatorFixture(t, f.config);
+  const email = "owner@example.test";
+  const password = "synthetic password";
+  await f.signup(email, password);
+  await f.post("verify", { password, token: verificationLink(f.mailbox[0]).searchParams.get("token")! });
+  const { account_id: account } = (await f.pool.query("SELECT account_id FROM global_accounts")).rows[0];
+  await f.post("recovery-review", { email, contactEmail: "new@example.test" });
+  const { case_id: id } = (await f.pool.query("SELECT case_id FROM account_recovery_cases")).rows[0];
+  async function issueProof() {
+    assert.equal(cli.run("establish", id, account, "independent-attestation").status, 0);
+    return verificationLink(await cli.lastMail()).searchParams.get("token")!;
+  }
+  const expired = await issueProof();
+  await f.pool.query("UPDATE account_recovery_cases SET proof_expires_at = now() WHERE case_id = $1", [id]);
+  await f.post("verify-recovery-mailbox", { token: expired });
+  assert.equal(cli.run("resolve", id).stdout.trim(), "refused");
+  let token = "";
+  for (let n = 0; n < 5; n++) {
+    token = await issueProof();
+    const verified = await f.post("verify-recovery-mailbox", { token, email: n + "@example.test" }, "192.0.2." + (n + 1));
+    assert.equal(verified.status, n === 4 ? 429 : 200);
+  }
+  assert.equal(cli.run("resolve", id).stdout.trim(), "refused");
+  f.advance(10 * 60_000);
+  assert.equal((await f.post("verify-recovery-mailbox", { token })).status, 200);
+  await f.post("forgot-password", { email });
+  const reset = verificationLink(f.mailbox.at(-1)!).searchParams.get("token")!;
+  await f.post("reset-password", { token: reset, password: "changed", confirmation: "changed" });
+  assert.equal(cli.run("resolve", id).stdout.trim(), "refused");
+  assert.equal((await f.post("login", { email, password: "changed" })).status, 303);
 });

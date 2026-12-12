@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { digest, newToken, verificationLifetime } from "../accounts/proofs.js";
 import type { PoolClient } from "pg";
 import { switchVerifiedEmail } from "../accounts/accounts.js";
 import { sendTransactionalMail } from "../accounts/mail.js";
@@ -10,8 +10,7 @@ export type RecoveryCommand =
   | { action: "resolve"; target: string };
 
 export async function reviewRecovery(db: PoolClient, command: RecoveryCommand) {
-  const { rows: [review] } = await db.query(`SELECT account_id, contact_email, status, assessed_version,
-    mailbox_verified AND proof_expires_at > now() AS verified FROM account_recovery_cases WHERE case_id = $1 FOR UPDATE`, [command.target]);
+  const { rows: [review] } = await db.query(`SELECT account_id, contact_email, status, assessed_version, mailbox_verified FROM account_recovery_cases WHERE case_id = $1 FOR UPDATE`, [command.target]);
   if (!review || !["open", "awaiting-mailbox", "unresolved"].includes(review.status)) return "refused";
   if (command.action === "defer" || command.action === "deny") {
     const status = command.action === "defer" ? "unresolved" : "denied";
@@ -27,17 +26,17 @@ export async function reviewRecovery(db: PoolClient, command: RecoveryCommand) {
   const locale = selectLocale(account.preferred_locale);
   const { messages } = pageContext(locale);
   if (command.action === "establish") {
-    const token = randomBytes(32).toString("hex");
+    const token = newToken();
     const link = new URL("/" + locale.bcp47 + "/verify-recovery-mailbox", process.env.LOGIN_ORIGIN);
     if (link.protocol !== "https:" || link.origin !== process.env.LOGIN_ORIGIN) throw Error("Invalid mail origin");
     link.searchParams.set("token", token);
     await db.query(`UPDATE account_recovery_cases SET status = 'awaiting-mailbox', account_id = $2, assessed_version = $3,
-      mailbox_verified = false, mailbox_proof_hash = $4, proof_expires_at = now() + interval '20 minutes' WHERE case_id = $1`,
-    [command.target, id, account.credential_version, createHash("sha256").update(token).digest()]);
+      mailbox_verified = false, mailbox_proof_hash = $4, proof_expires_at = clock_timestamp() + $5 * interval '1 millisecond' WHERE case_id = $1`,
+    [command.target, id, account.credential_version, digest(token), verificationLifetime]);
     await sendTransactionalMail({ to: review.contact_email, subject: messages.verifyRecoveryMailbox, text: messages.recoveryMailboxIntro + "\n\n" + link.href });
     return "awaiting-mailbox";
   }
-  if (review.status !== "awaiting-mailbox" || !review.verified || account.credential_version !== review.assessed_version) return "refused";
+  if (review.status !== "awaiting-mailbox" || !review.mailbox_verified || account.credential_version !== review.assessed_version) return "refused";
   await switchVerifiedEmail(db, id, account.verified_email, review.contact_email, messages.emailChanged, messages.emailChangedNotice);
   await db.query("DELETE FROM account_passwords WHERE account_id = $1", [id]);
   await db.query("SELECT end_login_account_session(token_hash) FROM account_sessions WHERE account_id = $1", [id]);

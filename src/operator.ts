@@ -17,26 +17,33 @@ function parse(args: string[]): GrantCommand | RecoveryCommand | undefined {
     return { action, target, account: args[2].toLowerCase(), assessment: args[3] };
   }
   if (action !== "bootstrap" && action !== "appoint" && action !== "revoke") return;
-  if (args.length > (action === "bootstrap" ? 2 : 3) || (site !== "*" && !isRegisteredSite(site))) return;
+  if (args.length !== (action === "bootstrap" ? 2 : 3) || (site !== "*" && !isRegisteredSite(site))) return;
   return { action, target, site };
 }
 
 async function changeGrant(db: PoolClient, { action, target, site }: GrantCommand) {
+  if (action === "appoint" && site !== "*") {
+    const registered = await db.query("SELECT 1 FROM oidc_registered_sites WHERE $1 = ANY(sites)", [site]);
+    if (!registered.rowCount) return { outcome: "unregistered-site" };
+  }
   // Serialize the empty-set bootstrap check with every appointment and removal.
   await db.query("LOCK TABLE site_grants IN SHARE ROW EXCLUSIVE MODE");
-  if (!(await db.query("SELECT 1 FROM global_accounts WHERE account_id = $1", [target])).rowCount) return "refused";
+  if (!(await db.query("SELECT 1 FROM global_accounts WHERE account_id = $1", [target])).rowCount) return { outcome: "refused" };
   if (action === "bootstrap" && (await db.query("SELECT 1 FROM site_grants WHERE scope = 'global' AND role = 'admin' LIMIT 1")).rowCount) {
-    return "refused";
+    return { outcome: "refused" };
   }
+  let removed = false;
   if (action === "revoke") {
-    await db.query("DELETE FROM site_grants WHERE account_id = $1 AND site = $2 AND scope = 'global' AND role = 'admin'", [target, site]);
+    const removal = await db.query("DELETE FROM site_grants WHERE account_id = $1 AND site = $2 AND scope = 'global' AND role = 'admin'", [target, site]);
+    removed = removal.rowCount === 1;
   } else {
     await db.query("INSERT INTO site_grants (account_id, site, scope, role) VALUES ($1, $2, 'global', 'admin') ON CONFLICT DO NOTHING", [target, site]);
   }
   const grants = await grantsForSite(db, target, site);
   const assigned = grants.some(grant => grant.scope === "global" && grant.role === "admin" && grant.site === site);
   if (assigned !== (action !== "revoke")) throw Error("Grant verification failed");
-  return assigned ? "granted" : "revoked";
+  if (action === "revoke" && !removed) return { outcome: "unassigned" };
+  return { outcome: assigned ? "granted" : "revoked", site };
 }
 
 async function main(args: string[]) {
@@ -48,14 +55,15 @@ async function main(args: string[]) {
     }
     const command = parse(args);
     if (!command) {
-      console.error("Usage: operator bootstrap ACCOUNT | appoint|revoke ACCOUNT [SITE] | defer|deny CASE ASSESSMENT | establish CASE ACCOUNT ASSESSMENT | resolve CASE | sync-audit");
+      console.error("Usage: operator bootstrap ACCOUNT | appoint|revoke ACCOUNT SITE | defer|deny CASE ASSESSMENT | establish CASE ACCOUNT ASSESSMENT | resolve CASE | sync-audit");
       process.exitCode = 2;
       return;
     }
-    const outcome = await auditOperation(pool, command, db => "site" in command ? changeGrant(db, command) : reviewRecovery(db, command));
+    const outcome = await auditOperation(pool, command, async db =>
+      "site" in command ? changeGrant(db, command) : { outcome: await reviewRecovery(db, command) });
     console.log(outcome);
     await flushJournal(pool);
-    if (["failed", "refused"].includes(outcome)) process.exitCode = 1;
+    if (["failed", "refused", "unregistered-site"].includes(outcome)) process.exitCode = 1;
   } finally {
     await pool.end();
   }

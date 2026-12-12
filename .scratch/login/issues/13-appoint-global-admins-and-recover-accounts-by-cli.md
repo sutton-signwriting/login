@@ -25,6 +25,6 @@ Use synthetic fixtures only. Never read, copy, or derive fixtures from real `sec
 
 ## Verification
 
-- A partner's live UserInfo response reflected CLI bootstrap, named-site appointment and revocation. Authenticated web form submissions could not mutate global grants. The web grant writer could change geographic grants and could not create, broaden to or remove universal or named-site global grants.
+- A partner's live UserInfo response reflected CLI bootstrap, named-site appointment and revocation. Authenticated requests to admin grant URLs were refused, and submitting grant fields on a valid profile form left authority unchanged. Ticket 14 covers the country and region grant forms when they are added. The web grant writer could change geographic grants and could not create, broaden to or remove universal or named-site global grants.
 - Synthetic cases exercised denial, unresolved ownership, a purpose-bound replacement mailbox link and CLI-only resolution. The recovered Account UUID survived the password reset.
-- A local journald smoke test matched the committed PostgreSQL audit event by UUID. The isolated CLI tests captured audit delivery for grants and recovery and checked for credential and token disclosure.
+- A local journald smoke test matched the committed PostgreSQL audit event by UUID, including redelivery after a simulated journal outage. The isolated CLI tests captured audit delivery for grants and recovery and checked for credential and token disclosure.

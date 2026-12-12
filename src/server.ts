@@ -27,6 +27,32 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
 
   const app = express();
   app.set("trust proxy", "127.0.0.1");
+  const accounts = new Accounts(pool, options.now ?? (() => new Date()));
+  const profiles = new Profiles(pool);
+  const oidcFile = process.env.LOGIN_OIDC_FILE;
+  if (oidcFile && !origin) throw Error("LOGIN_ORIGIN is required for OIDC.");
+  const oidc = oidcFile && origin ? createIssuer(origin, oidcFile, pool, accounts, profiles) : undefined;
+  if (oidc) {
+    // Keep health checks available through a startup database outage. Concurrent
+    // requests share the publication, and the next request can retry a failure.
+    let publication: Promise<unknown> | undefined;
+    const publishSites = () => {
+      return publication ??= oidc.publishRegisteredSites().catch(error => {
+        publication = undefined;
+        throw error;
+      });
+    };
+    void publishSites().catch(() => console.error("Could not publish registered OIDC sites."));
+    app.use(async (_request, response, next) => {
+      try {
+        await publishSites();
+      } catch {
+        response.set("Cache-Control", "no-store").status(503).json({ status: "unavailable" });
+        return;
+      }
+      next();
+    });
+  }
   app.get("/healthz", async (_request, response) => {
     response.set("Cache-Control", "no-store");
     try {
@@ -39,11 +65,6 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
     response.json({ status: "ok" });
   });
 
-  const accounts = new Accounts(pool, options.now ?? (() => new Date()));
-  const profiles = new Profiles(pool);
-  const oidcFile = process.env.LOGIN_OIDC_FILE;
-  if (oidcFile && !origin) throw Error("LOGIN_ORIGIN is required for OIDC.");
-  const oidc = oidcFile && origin ? createIssuer(origin, oidcFile, pool, accounts, profiles) : undefined;
   const issuer = oidc?.provider;
   if (issuer) {
     const host = new URL(issuer.issuer).host;

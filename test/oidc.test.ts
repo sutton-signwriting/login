@@ -255,6 +255,12 @@ test("Operator CLI appointments and revocations change live UserInfo and reach b
     if (expected) {
       const form = await page.request.get(issuer.origin + "/en/profile");
       const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
+      // An existing authenticated form accepts only its own operation and fields.
+      const profileSave = await page.request.post(issuer.origin + "/en/profile", {
+        form: { csrf, action: "save", preferred_locale: "en", scope: "global", site: scope, role: "admin", mutation: "remove", account_id: subject },
+        maxRedirects: 0,
+      });
+      assert.equal(profileSave.status(), 303);
       for (const mutation of ["create", "update", "remove"]) {
         const response = await page.request.post(issuer.origin + "/en/admin/grants/" + mutation, {
           form: { csrf, account_id: subject, scope: "global", role: "admin", site: scope },
@@ -272,6 +278,13 @@ test("Operator CLI appointments and revocations change live UserInfo and reach b
   const journal = (await cli.journal()).trim().split("\n").map(line => JSON.parse(line));
   assert.deepEqual(journal, JSON.parse(JSON.stringify(records.rows)));
   assert.ok(journal.every(event => event.operator === "synthetic-operator" && event.recorded_at));
+  assert.equal(cli.run("appoint", subject).status, 2);
+  const unknownSite = "mistyped-partner.example.test";
+  const refused = cli.run("appoint", subject, unknownSite);
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout.trim(), "unregistered-site");
+  assert.deepEqual(await grants(), []);
+  assert.ok(!(await cli.journal()).includes(unknownSite));
 });
 
 test("two isolated issuers give the partner distinct accounts for the same Account UUID", async t => {

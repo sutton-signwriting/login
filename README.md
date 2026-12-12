@@ -68,14 +68,15 @@ Use a separate non-owner PostgreSQL role for the web service. Give it read acces
 ```sql
 REVOKE ALL ON site_grants, web_site_grants, operator_audit FROM :"web_role";
 GRANT SELECT ON site_grants TO :"web_role";
+GRANT SELECT, INSERT, UPDATE ON oidc_registered_sites TO :"web_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON web_site_grants TO :"web_role";
 REVOKE ALL ON account_recovery_cases FROM :"web_role";
 GRANT SELECT ON account_recovery_cases TO :"web_role";
 GRANT INSERT (account_id, claimed_email, contact_email),
-      UPDATE (mailbox_verified, mailbox_proof_hash) ON account_recovery_cases TO :"web_role";
+      UPDATE (mailbox_verified, mailbox_proof_hash, proof_expires_at) ON account_recovery_cases TO :"web_role";
 ```
 
-Bootstrap the first global admin with its Account UUID. Appoint or revoke the exact assignment using a registered partner site or the quoted universal scope. The CLI checks the assignment through the same site-filtered lookup that supplies OIDC UserInfo.
+Bootstrap the first global admin with its Account UUID. Appoint or revoke the exact assignment using a registered partner site or the quoted universal scope. On startup the issuer publishes its configured site IDs to `oidc_registered_sites` before reporting healthy or serving sign-in requests. A named-site revocation can also remove a retired site’s assignment. The CLI checks the assignment through the same site-filtered lookup that supplies OIDC UserInfo.
 
 ```sh
 npm run operator -- bootstrap "$ACCOUNT_ID"
@@ -99,7 +100,7 @@ npm run operator -- establish "$CASE_ID" "$ACCOUNT_ID" corroborated-records
 npm run operator -- resolve "$CASE_ID"
 ```
 
-The other affirmative assessment is `independent-attestation`. The claimant follows the link sent to the case's contact address and confirms the mailbox. Resolve the case within the 20-minute proof lifetime. Repeat `establish` after reassessment to send a fresh link. Resolving switches the Verified Email, retires the previous password and sessions, and queues a notice to the former address. The holder can now use **Request a password reset** at the new address.
+The other affirmative assessment is `independent-attestation`. The claimant follows the link sent to the case's contact address and confirms the mailbox. The link expires after 20 minutes. A completed confirmation remains valid for the assessed account credentials. Repeat `establish` after reassessment if the link expired or the credentials changed. Resolving switches the Verified Email, retires the previous password and sessions, and queues a notice to the former address. The holder can now use **Request a password reset** at the new address.
 
 The CLI commits the outcome and audit event together. Read `operator_audit` and `journalctl -t signwriting-login-operator` and correlate their event UUIDs. A journal outage leaves committed events pending and produces a nonzero exit. Use `npm run operator -- sync-audit` to redeliver them. Repeated deliveries carry the same event UUID.
 
