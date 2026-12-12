@@ -1,6 +1,7 @@
 # 22. Keep authority current when reading review queues
 
-**Status:** open
+**Status:** done
+**Implementation:** `3afba91`, `9c3c3ab`
 **Blocked by:** 16, 18
 **Model note:** Run with `-p astra` (`gpt-6.3-astra` high) because this refactor touches private-evidence authorization and transactional grant rechecks.
 
@@ -16,9 +17,25 @@ Deepen the review authority module so Account Claim review and Directory Entry r
 
 ## Acceptance Criteria
 
-- [ ] Both Account Claim review (reads of private evidence and review decisions) and Directory Entry review share a single transactional authority check for active grants and session freshness.
-- [ ] Account Claim review rechecks authority inside the database transaction that reads private evidence, rejecting concurrently revoked or stale-session admins.
-- [ ] Existing Directory Entry review eligibility and concurrent-revocation behavior remain intact.
-- [ ] A concurrent revocation test covers Account Claim private-evidence reads just like Directory Entry review.
-- [ ] All existing ADRs and `GLOSSARY.md` terms are preserved (update `GLOSSARY.md` only if a genuinely new domain term is introduced).
-- [ ] Typecheck and full test suite pass.
+- [x] Both Account Claim review (reads of private evidence and review decisions) and Directory Entry review share a single transactional authority check for active grants and session freshness.
+- [x] Account Claim review rechecks authority inside the database transaction that reads private evidence, rejecting concurrently revoked or stale-session admins.
+- [x] Existing Directory Entry review eligibility and concurrent-revocation behavior remain intact.
+- [x] A concurrent revocation test covers Account Claim private-evidence reads just like Directory Entry review.
+- [x] All existing ADRs and `GLOSSARY.md` terms are preserved (update `GLOSSARY.md` only if a genuinely new domain term is introduced).
+- [x] Typecheck and full test suite pass.
+
+## Verification
+
+- With JavaScript disabled and a restricted PostgreSQL web role, both queues returned HTTP 403 without private evidence when a concurrent grant revocation committed during the request.
+- When recent authentication expired while the Account Claim evidence query waited, the page asked the reviewer to confirm sign-in and withheld the case details.
+- Typechecking and all 96 tests passed before review. After review, typechecking and the four tests for both queues, delegated administration and Operator CLI grant changes passed again.
+
+## Review
+
+### Standards
+
+The review found no standards violations. The follow-up made the deferred write explicit and shared the queue GET handler and concurrent transaction fixture.
+
+### Spec
+
+Both queues check current grants and recent authentication in the transaction that returns evidence or records a decision. Account Claim review still requires global admin authority covering Login. Directory Entry review still checks the proposed location against the reviewer's jurisdiction.
