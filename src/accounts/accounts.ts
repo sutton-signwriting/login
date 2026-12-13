@@ -14,6 +14,14 @@ export function liveAccountSession(at: "$2" | "$3") {
     ${at}::timestamptz - ${defaultLimits.idle} * interval '1 second'`;
 }
 
+export function hasPassword(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+export function hashPassword(password: string) {
+  return hash(password, { type: argon2id });
+}
+
 export function canonicalEmail(value: unknown) {
   if (typeof value !== "string") return "";
   const email = value.trim().toLowerCase();
@@ -114,7 +122,7 @@ export class Accounts {
 
   async register(email: string, password: string, locale: string) {
     const token = newToken();
-    const passwordHash = await hash(password, { type: argon2id });
+    const passwordHash = await hashPassword(password);
     const expires = new Date(this.now().getTime() + verificationLifetime);
     await this.pool.query(`
       INSERT INTO pending_registrations (token_hash, purpose, email, password_hash, locale, expires_at)
@@ -164,7 +172,7 @@ export class Accounts {
       SELECT 1 FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2
     `, [tokenHash, this.now()]);
     if (!pending.rowCount) return;
-    const passwordHash = await hash(password, { type: argon2id });
+    const passwordHash = await hashPassword(password);
     await this.pool.query(`
       WITH proof AS (
         DELETE FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2

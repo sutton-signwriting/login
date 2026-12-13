@@ -71,7 +71,15 @@ pg_lsclusters
 
 Check the effective users and non-login shells, all three hardening properties, 512 MiB cap, mode-600 files and distinct loopback ports. Match the Node listener PIDs to the unit PIDs. Check that nginx overwrites the forwarded headers and that the deployed app trusts only `127.0.0.1`. Check that staging connects to `login_test` on the isolated cluster using its own role. Compare the two private issuer configurations locally and confirm that no RSA moduli, cookie signing keys or OAuth secrets are shared. Record the result without logging file contents, credentials or tokens.
 
-Register a staging-only confidential partner with ID `nexus-smoke`, site `smoke.example.test` and callback `https://login-test.signwriting.org/__smoke/callback`. Use the registration shape in [Enable OpenID Connect](#enable-openid-connect) with a dedicated loopback logout URI and a staging HTTPS post-logout URI. The smoke browser handles the callback in memory. Create a verified, synthetic `@example.test` Global Account in `login_test`. For direct fixture setup, insert its UUID, email and `preferred_locale` (for example `'en'`) into `global_accounts` and its Argon2id password hash into `account_passwords` in one transaction. Use a randomly generated password and a parameterized local database client.
+Register a staging-only confidential partner with ID `nexus-smoke`, site `smoke.example.test` and callback `https://login-test.signwriting.org/__smoke/callback`. Use the registration shape in [Enable OpenID Connect](#enable-openid-connect) with a dedicated loopback logout URI and a staging HTTPS post-logout URI. The smoke browser handles the callback in memory. Seed a synthetic Global Account for the smoke test with the staging operator connection after building and applying the schemas above. Set `STAGING_ADMIN_PASSWORD` privately to a random staging password.
+
+```sh
+SIGNWRITING_ALLOW_STAGING_SEED=1 npm run --silent seed:staging -- --manifest - <<'JSON'
+{"accounts":[{"email":"admin@example.test","passwordEnv":"STAGING_ADMIN_PASSWORD","displayName":"Staging Admin","username":"staging-admin","preferredLocale":"en","globalAdmin":true,"siteAdmins":["signpuddle.org"]}]}
+JSON
+```
+
+Use `--manifest /private/accounts.json` for a file. Supply exactly one of `passwordEnv`, `passwordFile` (trimmed) or `password` with at least eight characters. Omit both admin fields for a contributor. Each run replaces passwords, marks profiles complete by default and adds grants without removing existing ones. JSON output reports account IDs and resulting admin grants. The CLI refuses the production hostname in `PUBLIC_ORIGIN`, `OIDC_ISSUER` or `LOGIN_ORIGIN` and the database name `login`.
 
 On the operator workstation, install Chromium with `npx playwright install chromium` after `npm ci`, then run `npm run build`. Create a JSON credential file outside the checkout with mode 600 and the following fields, using staging values.
 

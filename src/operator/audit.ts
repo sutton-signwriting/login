@@ -23,8 +23,7 @@ export async function auditOperation(pool: Pool, command: OperatorAction, perfor
       await db.query("ROLLBACK TO SAVEPOINT operation");
       result = { outcome: "failed" };
     }
-    await db.query(`INSERT INTO operator_audit (operator, action, target, site, assessment, assessed_account, outcome)
-      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [userInfo().username, command.action, command.target, result.site, command.assessment, command.account, result.outcome]);
+    await recordOperation(db, command, result);
     await db.query("COMMIT");
     return result.outcome;
   } catch (error) {
@@ -60,4 +59,9 @@ export async function flushJournal(pool: Pool) {
   } finally {
     db.release();
   }
+}
+
+export async function recordOperation(db: PoolClient, command: OperatorAction, result: OperatorResult) {
+  await db.query(`INSERT INTO operator_audit (operator, action, target, site, assessment, assessed_account, outcome)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [userInfo().username, command.action, command.target, result.site, command.assessment, command.account, result.outcome]);
 }

@@ -12,6 +12,7 @@
     "test": "npm run build && node --test dist/test/*.test.js",
     "import:places": "node dist/src/import-places.js",
     "operator": "node dist/src/operator.js",
+    "seed:staging": "node dist/src/seed-staging.js",
     "smoke:staging": "node dist/ops/smoke-staging.js",
     "lint": "oxlint --deny-warnings src test ops",
     "check:ticket": "bash scripts/check-ticket.sh"

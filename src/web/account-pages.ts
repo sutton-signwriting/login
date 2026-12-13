@@ -5,7 +5,7 @@ import type Provider from "oidc-provider";
 import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { Router, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
-import { Accounts, canonicalEmail, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
+import { Accounts, canonicalEmail, hasPassword, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
 import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
 import { parseProfileForm, profileError, profileInput } from "./profile-form.js";
@@ -85,7 +85,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   }
 
   function passwordError(password: unknown, confirmation: unknown) {
-    if (typeof password !== "string" || !password) return messages.passwordRequired;
+    if (!hasPassword(password)) return messages.passwordRequired;
     if (password !== confirmation) return messages.passwordMismatch;
   }
 
