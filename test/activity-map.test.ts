@@ -11,7 +11,7 @@ test("visitors browse public Activity Telemetry shades", async (t) => {
   const { config } = await testPostgres(t);
   importTestPlaces(config);
   const pool = new Pool(config);
-  await using database = { [Symbol.asyncDispose]: () => pool.end() };
+  await using _database = { [Symbol.asyncDispose]: () => pool.end() };
   for (const file of ["accounts", "activity-telemetry"]) {
     await pool.query(await readFile(`db/${file}.sql`, "utf8"));
   }

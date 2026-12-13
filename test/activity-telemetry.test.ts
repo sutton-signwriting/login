@@ -13,7 +13,7 @@ test("partners can resend and correct daily Activity Telemetry through Login", a
   const { config } = await testPostgres(t);
   importTestPlaces(config);
   const pool = new Pool(config);
-  await using database = { [Symbol.asyncDispose]: () => pool.end() };
+  await using _database = { [Symbol.asyncDispose]: () => pool.end() };
   await pool.query(await readFile("db/activity-telemetry.sql", "utf8"));
   await pool.query(`
     CREATE ROLE login_web LOGIN;

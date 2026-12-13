@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-When reading or publishing specs and tickets, use the local Markdown tracker under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+Read the initial platform spec in `docs/spec.md`. Track future specs and tickets under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -14,11 +14,17 @@ When triaging tickets, use the five default labels. See `docs/agents/triage-labe
 
 Before exploring, consult `GLOSSARY.md`, `docs/adr/`, and `docs/agents/domain.md`.
 
+### Testing
+
+See [testing guidance](docs/agents/testing.md) for pre-agreed test seams, focused runs and ticket verification.
+
+### Code review
+
+Use [coding standards](CODING_STANDARDS.md) for the Standards axis of `/code-review`.
+
 ## Rules
 
-- Keep grilling questions short, concrete, and one decision at a time with a recommended default. Do not re-grill platform decisions already settled in `docs/adr/0001` through `0007`.
-- `~/Projects` is read-only. Never edit, move, or delete anything there.
-- Legacy server backups on `imac-linux` (`/mnt/backup/old-server/legacy/...`) are read-only. Never copy real user emails, records, or password hashes from `security.db` into git, `.scratch/`, or test fixtures. Use synthetic test data only.
-- Never edit `~/.codex` or `~/.grok` config. Reading the plugin cache is fine.
-- Commit on `main`; never push without explicit approval.
-- Keep documentation focused: no stray markdown outside `GLOSSARY.md`, `docs/adr/`, `docs/agents/`, `README.md`, and `.scratch/` tickets/specs.
+- Keep grilling questions short, concrete, and one decision at a time with a recommended default. Do not re-grill platform decisions already settled in `docs/adr/0001` through `0015`.
+- Treat legacy backups as read-only. Never copy real user emails, records, or password hashes from `security.db` into git, `.scratch/`, or test fixtures. Use synthetic test data only.
+- Commit on `main`. Never push without explicit approval.
+- Keep Markdown limited to `AGENTS.md`, `CODING_STANDARDS.md`, `GLOSSARY.md`, `README.md`, `docs/spec.md`, `docs/adr/`, `docs/agents/`, and `.scratch/` tickets and specs.

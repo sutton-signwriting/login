@@ -12,7 +12,9 @@
     "test": "npm run build && node --test dist/test/*.test.js",
     "import:places": "node dist/src/import-places.js",
     "operator": "node dist/src/operator.js",
-    "smoke:staging": "node dist/ops/smoke-staging.js"
+    "smoke:staging": "node dist/ops/smoke-staging.js",
+    "lint": "oxlint --deny-warnings src test ops",
+    "check:ticket": "bash scripts/check-ticket.sh"
   },
   "dependencies": {
     "@sutton-signwriting/core": "^2.0.1",
@@ -33,6 +35,7 @@
     "@types/nunjucks": "^3.2.7",
     "@types/oidc-provider": "^9.16.1",
     "@types/pg": "^8.23.1",
+    "oxlint": "1.97.0",
     "playwright": "^1.66.0",
     "typescript": "^7.0.2",
     "undici": "^7.30.5"

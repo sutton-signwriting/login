@@ -2,24 +2,66 @@
 
 ## Accounts and names
 
-- **Global Account** — A person's account at `login.signwriting.org`. Its permanent Account UUID is the OIDC subject (`sub`), and clients identify the account by issuer and subject together (`iss`, `sub`).
-- **Verified Email** — The unique email address whose ownership a **Global Account** holder has verified. It is the primary sign-in identifier in v1 and is private by default.
-- **Community Handle** — An optional username such as `@slevinski`, unique across **Global Accounts** regardless of case. It is distinct from a display name and a legacy username.
-- **SignWriting Name** — An optional, non-unique name written in SignWriting (FSW or SWU) on a person's profile. Different people may use the same written name.
-- **Legacy Account** — A historical SignPuddle 2.0 (`sp20`) record keyed by its original username (`user.name`), with a legacy password hash and an optional recovery email.
-- **Legacy Identity** — A verified association between one **Global Account** and a source-qualified legacy username. One person can link several usernames, but each source and username pair has one owner.
-- **Account Claim** — The one-time process by which an authenticated person proves ownership of a **Legacy Account** and links it to their **Global Account**. An ambiguous recovery goes to audited review.
+**Global Account** — A person's account at `login.signwriting.org`. Its permanent identity preserves history and grants across changes to sign-in details.
+
+_Avoid_: Email identity
+
+**Verified Email** — A unique address the holder has proved they control. It is the primary sign-in identifier and private by default.
+
+_Avoid_: Public email
+
+**Community Handle** — An optional name such as `@slevinski`, unique across Global Accounts regardless of case.
+
+_Avoid_: Display name, legacy username
+
+**SignWriting Name** — An optional profile name written in SignWriting. Several people may use the same name.
+
+_Avoid_: Unique name
+
+**Legacy Account** — A historical SignPuddle 2.0 account identified by its original username. Several accounts may share a recovery address.
+
+_Avoid_: Legacy Identity
+
+**Legacy Identity** — A proven link between a Global Account and a username from a particular source. A person may link several names. Each name has one owner within its source.
+
+_Avoid_: Legacy Account
+
+**Account Claim** — The one-time process of proving ownership of a Legacy Account and linking it to a signed-in person's Global Account. Ambiguous recovery requires audited review.
+
+_Avoid_: Account merge
 
 ## Grants and sessions
 
-- **Site-Scoped Grant** — A login-owned assignment of a role (`view`, `add`, `edit`, `manage`, `admin`) for a geography (global, country or region) that applies to all sites (`*`) or named sites.
-- **Collection Grant** — A SignPuddle-owned permission for a specific collection associated with the account's OIDC subject. SignPuddle enforces access to that collection.
-- **Tiered Grant Caching** — A client policy that permits briefly cached **Site-Scoped Grants** for ordinary reads and requires current grants for privileged actions.
-- **Back-Channel Logout** — An OIDC server-to-server notification through which the issuer ends affected client sessions and the clients discard their cached grants.
-- **Operator CLI** — The audited command-line interface used by a Nexus operator over SSH to grant or revoke global admin authority and perform break-glass recovery.
+**Site Grant** — A role assigned by Login for a region, a country or the world, covering named sites or all sites. It conveys no automatic access to private collections.
+
+_Avoid_: Site-Scoped Grant
+
+**Collection Grant** — Permission that SignPuddle assigns and enforces for a Global Account in a particular collection.
+
+_Avoid_: Site Grant
+
+**Tiered Grant Caching** — Clients may briefly reuse Site Grants for ordinary reads. Privileged actions require fresh confirmation.
+
+_Avoid_: Session-long permissions
+
+**Back-Channel Logout** — Login directly notifies participating sites to end affected sessions and discard cached grants, even after the browser closes.
+
+_Avoid_: Browser logout
+
+**Operator CLI** — The audited command-line tool reserved for Nexus operators to grant or revoke global admin authority and perform emergency recovery.
+
+_Avoid_: Web admin panel
 
 ## Directory, map and languages
 
-- **Directory Entry** — A listing for a school, university, business or place of interest using SignWriting. A signed-in user submits it and an admin covering its location verifies it for publication.
-- **Activity Telemetry** — Daily usage counts supplied by a partner site for a date, place and metric. The public map combines activity over 30 days with bands of registered **Global Accounts** in eligible areas.
-- **Locale Prefix** — A BCP 47 language tag at the start of a UI URL, such as `/en/` or `/pt-BR/`. A regional locale can fall back to its language and then to English.
+**Directory Entry** — A listing for a school, university, business or place of interest using SignWriting. A signed-in person submits it and an admin covering its location approves publication.
+
+_Avoid_: User profile
+
+**Activity Telemetry** — Daily usage totals reported by partner sites by place and metric. The public map combines 30 days of activity with coarse account counts in eligible areas.
+
+_Avoid_: Individual tracking
+
+**Locale Prefix** — The language tag at the start of a page address, such as `/en/` or `/pt-BR/`. A regional locale can fall back to its language and then to English.
+
+_Avoid_: Country code

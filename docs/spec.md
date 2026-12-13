@@ -8,7 +8,7 @@ A SignPuddle contributor needs to keep their work and attribution when an email 
 
 ## Solution
 
-Provide one Global Account with verified-email sign-in at `login.signwriting.org`. After verification, people may describe themselves in a spoken or signed language and connect historical SignPuddle usernames. Participating sites use OpenID Connect (OIDC) for sign-in and current Site-Scoped Grants. Local admins verify Directory Entries in their geography. Visitors can browse these entries and a privacy-preserving map. A Nexus operator controls global administration.
+Provide one Global Account with verified-email sign-in at `login.signwriting.org`. After verification, people may describe themselves in a spoken or signed language and connect historical SignPuddle usernames. Participating sites use OpenID Connect (OIDC) for sign-in and current Site Grants. Local admins verify Directory Entries in their geography. Visitors can browse these entries and a privacy-preserving map. A Nexus operator controls global administration.
 
 ## User Stories
 
@@ -47,7 +47,7 @@ Provide one Global Account with verified-email sign-in at `login.signwriting.org
 - Run one Express/TypeScript service on Node.js LTS with an embedded, maintained `oidc-provider` and a persistent PostgreSQL provider adapter. Use native Debian PostgreSQL locally. Serve behind nginx on loopback or a Unix socket and trust only the `127.0.0.1` proxy. Nexus monitoring uses `/healthz` to check app and database availability. Return a failure status when the database is unavailable and keep secrets out of the response.
 - Deploy `svc-login` and `svc-login-test` under separate non-login service users. Apply systemd `ProtectSystem=strict`, `PrivateTmp=true`, `NoNewPrivileges=true` and a memory cap. Keep systemd environment files, JWKS signing material and cookie secrets outside git with mode 600. Provide a rotation path that accommodates tokens still valid under the outgoing signing key.
 - Give `login-test.signwriting.org` its own issuer, `login_test` database, cookies, signing keys and OAuth secrets. Gate staging with Cloudflare Access or Basic Auth, mark it noindex, and use synthetic accounts. Keep real legacy records, emails, hashes and secrets out of the public repository, tracker, staging and fixtures.
-- Login owns accounts, credentials, provider state, geographic references, Legacy Identities, Site-Scoped Grants, directory submissions and reviews, activity aggregates and its audit records. An Operator CLI change is a login-owned write. Partner services use HTTP/OIDC and stable identifiers. SignPuddle owns its collections, Collection Grants, application sessions and drafts. Independent installations can select another issuer or a local auth adapter.
+- Login owns accounts, credentials, provider state, geographic references, Legacy Identities, Site Grants, directory submissions and reviews, activity aggregates and its audit records. An Operator CLI change is a login-owned write. Partner services use HTTP/OIDC and stable identifiers. SignPuddle owns its collections, Collection Grants, application sessions and drafts. Independent installations can select another issuer or a local auth adapter.
 
 ### Browser experience and locales · ADRs 0005, 0006, 0008
 
@@ -110,7 +110,7 @@ Provide one Global Account with verified-email sign-in at `login.signwriting.org
 
 ## Testing Decisions
 
-Exercise browser forms and protocol exchanges through the public HTTP/OIDC interface. Generate all test accounts, addresses, legacy records and password hashes from synthetic inputs. Tests must never read, copy or derive fixtures from the real `security.db`. Use a real isolated PostgreSQL database, a synthetic confidential client with its own session store, a capturing email adapter and a controllable clock. Invoke the Operator CLI as a second entry point for operator-only behavior. This repository is a documentation scaffold. Use the port-7041 survey as prior art for geographic data and locale behavior. The application test suite will be new.
+Exercise browser forms and protocol exchanges through the public HTTP/OIDC interface. Generate all test accounts, addresses, legacy records and password hashes from synthetic inputs. Tests must never read, copy or derive fixtures from the real `security.db`. Use a real isolated PostgreSQL database, a synthetic confidential client with its own session store, a capturing email adapter and a controllable clock. Invoke the Operator CLI as a second entry point for operator-only behavior. Run the application suite with `npm test`.
 
 | Exercise | Observable acceptance |
 | --- | --- |
