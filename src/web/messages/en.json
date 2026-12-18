@@ -50,6 +50,7 @@
   "privateDevice": "This device is not shared",
   "rememberDevice": "Remember me on this device",
   "signedOut": "You have signed out",
+  "logoutEffect": "You’ll sign out of SignWriting Login and participating sites on this device. Other devices will stay signed in.",
   "staySignedIn": "Stay signed in",
   "siteName": "SignWriting Login",
   "language": "Language",

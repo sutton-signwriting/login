@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: medium, default)
+
 **User stories:** [Spec stories 12](../spec.md#user-stories)
 
 **Execution profile:** `default`

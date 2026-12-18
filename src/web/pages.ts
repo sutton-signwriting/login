@@ -30,7 +30,6 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
 export function createPages(places: Places, directory: Directory, activityMap: ActivityMap, services: AccountPageServices) {
   const { accounts, administration } = services;
   const pages = Router();
-  const issuer = administration?.issuer;
   pages.use("/assets/orbit", serveStatic(fileURLToPath(new URL("./views/orbit/", import.meta.url))));
   pages.use("/assets/signwriting", signWritingAssets());
 
@@ -44,7 +43,7 @@ export function createPages(places: Places, directory: Directory, activityMap: A
     const base = `/${locale.bcp47}`;
     const context = pageContext(locale);
     const { messages } = context;
-    if (issuer) pages.get(base + "/signed-out", (_req, res) => {
+    pages.get(base + "/signed-out", (_req, res) => {
       res.send(templates.render("provider-logout.njk", { ...context, pagePath: "/signed-out", title: messages.signedOut }));
     });
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
@@ -56,7 +55,8 @@ export function createPages(places: Places, directory: Directory, activityMap: A
     const adminLinks = adminPages.map(({ link, shortcut }) => ({ ...link, shortcut }));
     pages.use(base, accountPages(locale.bcp47, messages, fields => {
       const home = fields.pagePath === "/account" && !fields.problem;
-      const template = fields.directLogin ? "login.njk" : home ? "shortcuts.njk" : "account.njk";
+      const logout = fields.pagePath === "/logout" && !fields.problem;
+      const template = logout ? "provider-logout.njk" : fields.directLogin ? "login.njk" : home ? "shortcuts.njk" : "account.njk";
       return templates.render(template, { ...context, ...fields });
     }, placeOptions, services, adminLinks));
 

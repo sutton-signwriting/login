@@ -208,12 +208,16 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   app.get("/logout", (_req, res) => res.send('<form method="post"><button>Sign out of partner</button></form>'));
   app.post("/logout", async (req, res) => {
     if (req.get("origin") !== origin) return res.sendStatus(403);
-    const id = sessionId(req);
-    const session = await sessions.close(id);
+    const session = await sessions.withLiveSession(sessionId(req), async (_db, state) => state);
     if (!session) return res.sendStatus(401);
-    res.clearCookie("__Host-partner", cookie).redirect(303, oidc.buildEndSessionUrl(configs.get(session.issuer)!, {
+    res.redirect(303, oidc.buildEndSessionUrl(configs.get(session.issuer)!, {
       client_id: session.clientId, post_logout_redirect_uri: origin + "/signed-out",
     }).href);
+  });
+  app.post("/logout-local", async (req, res) => {
+    if (req.get("origin") !== origin) return res.sendStatus(403);
+    if (!await sessions.close(sessionId(req))) return res.sendStatus(401);
+    res.clearCookie("__Host-partner", cookie).redirect(303, "/signed-out");
   });
   app.get("/signed-out", (_req, res) => res.send("Signed out of partner"));
 

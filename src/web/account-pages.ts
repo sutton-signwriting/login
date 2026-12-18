@@ -434,11 +434,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     editProfile(request, response.status(422), fields, onboarding, options, error);
   });
+  router.get("/logout", async (request, response) => {
+    if (await currentProfile(request, response)) page(request, response);
+  });
   router.post("/logout", async (request, response) => {
     const token = browserToken(request, sessionCookie);
     if (token) await accounts.signOut(token, !!issuer);
     response.clearCookie(sessionCookie, { path: "/", secure: true });
-    response.redirect(303, base + "/login");
+    response.redirect(303, base + "/signed-out");
   });
   const failure: ErrorRequestHandler = (error, request, response, _next) => {
     if (error.type === "entity.too.large") {

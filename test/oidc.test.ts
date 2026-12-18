@@ -233,14 +233,27 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   assert.deepEqual(JSON.parse(await page.locator("body").innerText()), {
     ...account, profile: { sub: subject, locale: "pt-BR", site_grants: [] },
   });
-  await page.goto(partner.origin + "/logout");
-  await page.getByRole("button", { name: "Sign out of partner" }).click();
+  await page.goto(partner.origin + "/grants");
+  const [before] = await partner.storedSessions();
+  assert.ok(before.grantCache);
+  async function startLogout() {
+    await page.goto(partner.origin + "/logout");
+    await page.getByRole("button", { name: "Sign out of partner" }).click();
+  }
+  await startLogout();
+  assert.match(await page.locator("main").innerText(), /participating sites on this device/);
+  await page.getByRole("link", { name: "Stay signed in" }).click();
+  assert.equal(page.url(), issuer.origin + "/en/account");
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 200);
+  assert.deepEqual((await partner.storedSessions())[0].grantCache, before.grantCache);
+  await startLogout();
   await page.locator("summary").click();
   await page.getByRole("link", { name: "العربية" }).click();
   assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
   await page.getByRole("button", { name: "تسجيل الخروج", exact: true }).click();
   assert.equal(page.url(), partner.origin + "/signed-out");
   assert.equal(await page.locator("body").innerText(), "Signed out of partner");
+  await until(async () => (await partner.storedSessions()).length === 0);
   assert.equal((await page.goto(partner.origin + "/account"))?.status(), 401);
   await page.goto(issuer.origin + "/en/profile");
   assert.equal(new URL(page.url()).pathname, "/en/login");
@@ -495,8 +508,7 @@ test("an administrator delegates country and region grants with JavaScript disab
   assert.deepEqual(JSON.parse(await contributor.locator("body").innerText()).profile.site_grants, []);
 
   // Grant management authenticates the browser without creating a partner session.
-  await page.goto(issuer.origin + "/en/account");
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await confirmDirectLogout(page, issuer.origin);
   const { rows: logoutTargets } = await db.query(`SELECT client_id FROM oidc_logout_deliveries
     UNION SELECT client_id FROM oidc_logout_audit`);
   assert.deepEqual(logoutTargets, []);
@@ -789,8 +801,7 @@ test("a draft is private to its issuer and subject even among collection editors
   assert.equal((await update("Owner draft")).status(), 204);
 
   const signOutOfFirstIssuer = async () => {
-    await page.goto(issuer.origin + "/en/account");
-    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await confirmDirectLogout(page, issuer.origin);
   };
   await signOutOfFirstIssuer();
   await until(async () => (await page.request.get(draft)).status() === 401);
@@ -1013,7 +1024,7 @@ test("a delayed UserInfo response cannot outlive the read deadline or local logo
     return response;
   };
   assert.equal((await page.request.get(partner.origin + "/grants")).status(), 503);
-  beforeReturn = async () => { assert.equal((await post("/logout")).status(), 303); };
+  beforeReturn = async () => { assert.equal((await post("/logout-local")).status(), 303); };
   assert.equal((await post("/review-decision/california")).status(), 401);
   const entry = await page.request.get(partner.origin + "/entries/california");
   assert.equal((await entry.json()).revisions, 0);
@@ -1203,7 +1214,7 @@ test("a partner account request at token expiry returns fresh UserInfo", async t
   const fetch = config[oidc.customFetch]!;
   config[oidc.customFetch] = (url, init) => url === config.serverMetadata().revocation_endpoint
     ? Promise.resolve(new Response(null, { status: 503 })) : fetch(url, init);
-  const logout = () => page.request.post(partner.origin + "/logout", { headers: { origin: partner.origin }, maxRedirects: 0 });
+  const logout = () => page.request.post(partner.origin + "/logout-local", { headers: { origin: partner.origin }, maxRedirects: 0 });
   assert.ok((await logout()).status() >= 500);
   assert.equal((await page.reload())?.status(), 401);
   config[oidc.customFetch] = fetch;
@@ -1341,6 +1352,63 @@ async function until(check: () => Promise<boolean>, message = "Expected observab
   assert.fail(message);
 }
 
+test("logout rejects unsafe returns and preserves other devices and their cached grants", async t => {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner);
+  const config = await partner.register("login", issuer);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  await page.goto(partner.origin + "/grants");
+  const [first] = await partner.storedSessions();
+  assert.ok(first.grantCache);
+
+  const endpoint = config.serverMetadata().end_session_endpoint!;
+  const unsafe = new URL(endpoint);
+  unsafe.searchParams.set("client_id", "partner");
+  unsafe.searchParams.set("post_logout_redirect_uri", partner.origin + "/unregistered");
+  assert.equal((await page.request.get(unsafe.href, { maxRedirects: 0 })).status(), 400);
+  await page.goto(issuer.origin + "/en/logout");
+  assert.equal((await page.request.post(page.url(), { maxRedirects: 0 })).status(), 403);
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "Português (Brasil)" }).click();
+  await page.getByRole("link", { name: "Continuar conectado" }).press("Enter");
+  assert.equal(page.url(), issuer.origin + "/pt-BR/account");
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 200);
+  assert.deepEqual((await partner.storedSessions())[0].grantCache, first.grantCache);
+
+  const other = await browser.newPage({ ignoreHTTPSErrors: true });
+  await other.goto(partner.origin + "/start/login");
+  await enterCredentials(other);
+  await other.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  await other.goto(partner.origin + "/grants");
+  const second = (await partner.storedSessions()).find(session => session.sid !== first.sid)!;
+  assert.ok(second.grantCache);
+
+  await page.goto(endpoint + "?ui_locales=pt-BR");
+  const confirm = await page.locator("form").getAttribute("action");
+  assert.equal((await page.request.post(confirm!, { form: { logout: "yes", xsrf: "invalid" } })).status(), 400);
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 200);
+  await page.getByRole("button", { name: "Sair" }).press("Enter");
+  assert.equal(page.url(), issuer.origin + "/pt-BR/signed-out");
+  await until(async () => (await partner.storedSessions()).length === 1);
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 401);
+  assert.deepEqual((await partner.storedSessions())[0].grantCache, second.grantCache);
+  assert.equal((await other.request.get(partner.origin + "/account")).status(), 200);
+  await confirmDirectLogout(other, issuer.origin);
+  await until(async () => (await partner.storedSessions()).length === 0);
+});
+
+async function confirmDirectLogout(page: Page, origin: string) {
+  await page.goto(origin + "/en/account");
+  const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+  await signOut.click();
+  await signOut.click();
+  assert.equal(page.url(), origin + "/en/signed-out");
+}
+
 for (const entry of ["account", "OIDC"]) {
   test(entry + " logout reaches the partner after the browser closes and revokes renewable credentials", async t => {
     const { partner, issuer, config, page, issued } = await timedPartner(t, true);
@@ -1352,6 +1420,7 @@ for (const entry of ["account", "OIDC"]) {
     const uri = entry === "account" ? issuer.origin + "/en/account" : config.serverMetadata().end_session_endpoint!;
     await page.goto(uri);
     const button = page.getByRole("button", { name: "Sign out", exact: true });
+    if (entry === "account") await button.click();
     const action = await button.evaluate((b: HTMLButtonElement) => ({
       url: b.form!.action, data: Array.from(new FormData(b.form!, b).entries()) as string[][],
     }));
@@ -1426,8 +1495,7 @@ for (const recovers of [true, false]) {
       if (attempt === 1) { await held; return 503; }
       if (!recovers) return "disconnect";
     };
-    await page.goto(issuer.origin + "/en/account");
-    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await confirmDirectLogout(page, issuer.origin);
     await page.context().close();
     await until(async () => first.logoutRequests.length === 1 && (await second.storedSessions()).length === 0);
     assert.equal((await issuer.request("/me", { headers: { authorization: "Bearer " + session.accessToken } })).status, 401);
@@ -1565,8 +1633,7 @@ test("a remembered partner session accepts fresh authentication after the issuer
   await enterCredentials(page);
   await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
   assert.equal(page.url(), partner.origin + "/account");
-  await page.goto(issuer.origin + "/en/account");
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await confirmDirectLogout(page, issuer.origin);
   await until(async () => (await partner.storedSessions()).length === 0);
 });
 

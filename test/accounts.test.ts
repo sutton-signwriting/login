@@ -75,6 +75,14 @@ test("registration requires matching passwords and mailbox proof in a localized 
     assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "Perfil atualizado");
     await page.getByRole("link", { name: "Sua conta" }).click();
     await page.getByRole("button", { name: "Sair" }).click();
+    assert.match(await page.locator("main").innerText(), /neste dispositivo/);
+    await page.getByRole("link", { name: "Continuar conectado" }).click();
+    assert.match(await page.locator("main").innerText(), /Perfil atualizado/);
+    await page.getByRole("button", { name: "Sair" }).click();
+    await page.getByRole("button", { name: "Sair" }).click();
+    assert.equal(await page.getByRole("heading").innerText(), "Você saiu da conta");
+    await page.getByRole("link", { name: "Entrar" }).click();
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/login");
     await page.goto(origin + "/pt-BR/account");
     assert.equal(new URL(page.url()).pathname, "/pt-BR/login");
   } finally {

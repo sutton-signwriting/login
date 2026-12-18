@@ -35,3 +35,4 @@ nav a { padding: 10px 0 }
   h1 + p { font-size: 15px }
   form { margin-top: 23px }
 }
+main > button[type=submit] { width: 100% }

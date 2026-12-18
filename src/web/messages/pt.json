@@ -50,6 +50,7 @@
   "privateDevice": "Este dispositivo é de uso pessoal",
   "rememberDevice": "Lembrar-me neste dispositivo",
   "signedOut": "Você saiu da conta",
+  "logoutEffect": "Você sairá do SignWriting Login e dos sites participantes neste dispositivo. Nos outros dispositivos, você continuará conectado.",
   "staySignedIn": "Continuar conectado",
   "partnerRenewal": "Este site pode manter a sua sessão iniciada até que a sessão da aplicação expire.",
   "partnerContinue": "Continuar para {site}",

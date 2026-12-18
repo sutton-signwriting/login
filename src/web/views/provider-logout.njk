@@ -1,11 +1,24 @@
-{% extends "layout.njk" %}
-{% block content %}
-  <h1>{{ title }}</h1>
-  {% if form %}
-    {{ form | safe }}
-    <button type="submit" form="op.logoutForm" name="logout" value="yes">{{ messages.logout }}</button>
-    <button type="submit" form="op.logoutForm">{{ messages.staySignedIn }}</button>
-  {% else %}
-    <a href="{{ base }}/login">{{ messages.login }}</a>
-  {% endif %}
+{% extends "orbit.njk" %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+{% endblock %}
+{% block card %}
+  <main>
+    <h1>{{ title }}</h1>
+    {% if pagePath == "/signed-out" %}
+      <nav><a href="{{ base }}/login">{{ messages.login }}</a></nav>
+    {% else %}
+      <p>{{ messages.logoutEffect }}</p>
+      {% if form %}
+        {{ form | safe }}
+        <button type="submit" form="op.logoutForm" name="logout" value="yes">{{ messages.logout }}</button>
+      {% else %}
+        <form method="post" action="{{ base }}/logout">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit">{{ messages.logout }}</button>
+        </form>
+      {% endif %}
+      <nav><a href="{{ base }}/account">{{ messages.staySignedIn }}</a></nav>
+    {% endif %}
+  </main>
 {% endblock %}
