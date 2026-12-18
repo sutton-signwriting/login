@@ -241,6 +241,7 @@
   "grantNone": "No visible grants for this account.",
   "grantSelf": "Ask another authorized administrator to change your grants.",
   "grantFilter": "Filter results",
+  "grantSearchInvalid": "Enter a name, Community Handle or Account UUID of up to 80 characters.",
   "grantFind": "Find grants",
   "grantAccountRequired": "Enter a valid Account UUID.",
   "grantForbidden": "Your current authority does not cover this grant.",

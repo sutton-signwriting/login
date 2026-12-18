@@ -418,6 +418,10 @@ test("Site privileges inspection limits a regional administrator to current assi
   await enterCredentials(page);
   const path = issuer.origin + "/pt-BR/admin/grants";
   await page.goto(path);
+  const longName = "a".repeat(81);
+  assert.equal((await page.goto(path + "?search=" + longName))?.status(), 422);
+  assert.match(await page.getByRole("alert").innerText(), /80 caracteres/);
+  assert.equal(await page.locator("#target").inputValue(), longName);
   await page.locator("#target").fill("river");
   await page.getByRole("button", { name: "Buscar permissões" }).click();
   assert.deepEqual(await page.locator('main a[href*="?target="]').allTextContents()
@@ -425,7 +429,7 @@ test("Site privileges inspection limits a regional administrator to current assi
   [`River @river_ink ${other}`, `River @river_admin ${subject}`]);
   assert.doesNotMatch(await page.content(), /@example\.test/);
   await page.getByRole("link", { name: new RegExp(other) }).click();
-  assert.equal(await page.getByText("Nenhuma permissão visível para esta conta.").innerText(), "Nenhuma permissão visível para esta conta.");
+  assert.match(await page.locator("main").innerText(), /Nenhuma permissão visível para esta conta\./);
   await page.locator("#target").fill("@RIVER_INK");
   await page.getByRole("button", { name: "Buscar permissões" }).click();
   assert.equal(await page.locator('main a[href*="?target="]').count(), 1);
@@ -461,6 +465,9 @@ test("Site privileges inspection limits a regional administrator to current assi
   const html = await page.content();
   assert.doesNotMatch(html, /US-TX|second.example.test|@example\.test|País inteiro|Todos os sites/);
   assert.match(html, /Nenhuma permissão visível/);
+  const wrongSite = await page.request.get(inspect + "&site=second.example.test");
+  assert.equal(wrongSite.status(), 403);
+  assert.doesNotMatch(await wrongSite.text(), /river_ink|second.example.test|@example\.test/);
   for (const { grant_id } of hidden) {
     assert.ok(!html.includes(grant_id));
     const denied = await page.request.get(inspect + "&grant=" + grant_id);
@@ -470,6 +477,7 @@ test("Site privileges inspection limits a regional administrator to current assi
   await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES
     ($1,'region','second.example.test','admin','US','US-TX')`, [subject]);
   await page.goto(inspect + "&site=partner.example.test");
+  assert.equal(await page.locator("#site").inputValue(), "partner.example.test");
   assert.deepEqual(await page.locator("#region option").evaluateAll(options => options.map(o => o.getAttribute("value"))), ["", "US-CA"]);
   await page.goto(inspect);
   await page.getByRole("button", { name: "second.example.test" }).click();
@@ -481,6 +489,24 @@ test("Site privileges inspection limits a regional administrator to current assi
   assert.deepEqual(await enhanced.locator('main a:visible').evaluateAll(links =>
     links.map(link => link.getAttribute("href")).filter(href => href?.includes("target="))),
   ["/pt-BR/admin/grants?target=" + other]);
+  await db.query("UPDATE global_accounts SET display_name = $1 WHERE account_id = $2", [other, subject]);
+  await page.goto(path + "?search=" + other);
+  assert.equal(await page.locator("#grant-matches a").count(), 2);
+  await page.getByRole("link", { name: /river_ink/ }).click();
+  assert.equal(new URL(page.url()).searchParams.get("target"), other);
+  const loginSite = new URL(path).hostname;
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES
+    ($1,'country','second.example.test','admin','CA',NULL),
+    ($1,'country',$2,'admin','CA',NULL),
+    ($3,'region','partner.example.test','view','US','US-CA')`, [subject, loginSite, other]);
+  await page.goto(inspect);
+  await page.getByRole("link", { name: /Editar permissão US-CA/ }).click();
+  await page.locator("#country").selectOption("CA");
+  await page.locator('form:has(#country) button').click();
+  assert.equal(await page.getByRole("button", { name: loginSite }).count(), 1);
+  await page.getByRole("button", { name: "second.example.test" }).click();
+  assert.equal(await page.locator("#site").inputValue(), "second.example.test");
+  assert.equal(await page.locator('button[value=update]').count(), 1);
   const revoked = await readBlockedQueue(db, page, inspect,
     lock => lock.query("LOCK TABLE global_accounts IN ACCESS EXCLUSIVE MODE"),
     async () => { await db.query("DELETE FROM site_grants WHERE account_id = $1", [subject]); });
@@ -489,6 +515,16 @@ test("Site privileges inspection limits a regional administrator to current assi
   const forbidden = await page.request.get(path + "?search=River");
   assert.equal(forbidden.status(), 403);
   assert.doesNotMatch(await forbidden.text(), /river_ink|river_admin/);
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country)
+    VALUES ($1,'country','retired.example.test','admin','US')`, [subject]);
+  const retired = await page.request.get(path + "?search=River");
+  assert.equal(retired.status(), 403);
+  assert.doesNotMatch(await retired.text(), /river_ink|river_admin/);
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country)
+    VALUES ($1,'country','*','admin','US')`, [subject]);
+  await page.goto(own);
+  assert.match(await page.locator("main").innerText(), /Todos os sites/);
+  assert.doesNotMatch(await page.content(), /retired.example.test/);
 });
 
 test("an administrator delegates country and region grants with JavaScript disabled", async t => {

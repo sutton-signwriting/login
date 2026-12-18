@@ -20,6 +20,7 @@
   {% else %}
     {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
     <form method="get" action="{{ path }}">
+      {% if searchError %}<p role="alert">{{ searchError }}</p>{% endif %}
       <label for="target">{{ messages.grantSearch }}</label>
       <input id="target" name="search" value="{{ search }}" maxlength="160" dir="auto" required>
       <button class="primary">{{ messages.grantFind }}</button>

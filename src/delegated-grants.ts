@@ -19,6 +19,10 @@ export function coversSite(grant: SiteGrant, site: string) {
   return grant.site === "*" || grant.site === site;
 }
 
+export function canInspectGrants(admins: SiteGrant[]) {
+  return admins.length > 0;
+}
+
 export function canDelegate(admins: SiteGrant[], grant: LocalGrant) {
   return admins.some(admin => coversSite(admin, grant.site) && covers(admin, "admin", grant));
 }
@@ -28,7 +32,8 @@ export class DelegatedGrants {
 
   async adminGrants(account: string, db: Pick<Pool, "query"> = this.pool) {
     const { rows } = await db.query<SiteGrant>(`SELECT scope, site, role, country, region FROM site_grants
-      WHERE account_id = $1 AND role = 'admin'`, [account]);
+      WHERE account_id = $1 AND role = 'admin'
+        AND (site = '*' OR site IN (SELECT unnest(sites) FROM oidc_registered_sites WHERE singleton))`, [account]);
     return rows;
   }
 
@@ -41,13 +46,14 @@ export class DelegatedGrants {
   async inspect(session: ActingSession, search: string, accountId?: string) {
     const { rows } = await this.pool.query<{ account_id: string; display_name: string | null; username: string | null }>(
       `SELECT account_id, display_name, username FROM global_accounts
-       WHERE account_id = $1 OR ($1 IS NULL AND (lower(display_name) = lower($2) OR username = $3))
-       ORDER BY account_id`, [accountId, search, search.replace(/^@/, "").toLowerCase()]);
+       WHERE account_id = $1 OR lower(display_name) = lower($2) OR username = $3
+       ORDER BY account_id`, [accountId, search || null, search.replace(/^@/, "").toLowerCase()]);
     // Recheck authority after the account lookup, before releasing even a list of names.
-    return this.review(session, admins => admins.length > 0, async (db, admins) => {
-      const assignments = accountId ? (await db.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
-        FROM web_site_grants WHERE account_id = $1 ORDER BY country, region, site, role`, [accountId])).rows : [];
+    return this.review(session, canInspectGrants, async (db, admins) => {
       const sites = accountId ? await this.registeredSites(db) : [];
+      const assignments = accountId ? (await db.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
+        FROM web_site_grants WHERE account_id = $1 AND (site = '*' OR site = ANY($2))
+        ORDER BY country, region, site, role`, [accountId, sites])).rows : [];
       return [{ matches: rows, admins, sites, assignments: assignments.filter(grant => canDelegate(admins, grant)) }];
     });
   }

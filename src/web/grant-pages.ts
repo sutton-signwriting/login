@@ -1,4 +1,4 @@
-import { canDelegate, coversSite } from "../delegated-grants.js";
+import { canDelegate, canInspectGrants, coversSite } from "../delegated-grants.js";
 import type { AdminPageContext } from "./admin-destinations.js";
 import { isSiteGrant, roles, type SiteGrant } from "../site-grants.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
@@ -16,22 +16,29 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
   const { placeOptions, grants } = services;
   const { messages } = context;
   const { link, router, render, path, authorize, failure } = adminPage(context, services,
-    "grants.njk", messages.manageGrants, admins => admins.length > 0);
+    "grants.njk", messages.manageGrants, canInspectGrants);
 
   router.get(pagePath, async (request, response) => {
     const { session } = response.locals.admin;
-    const search = typeof request.query.search === "string" ? request.query.search.trim() : "";
-    const target = uuid(request.query.target ?? search);
-    if (request.query.target !== undefined && !target || !target && request.query.search !== undefined &&
-        (!search || search.includes("\0") || Array.from(search).length > 80)) {
+    const { target: requested, search: query } = request.query;
+    if (requested === undefined && query === undefined) return render(request, response, 200, {});
+    if (requested !== undefined && !uuid(requested)) {
       return render(request, response, 422, { problem: messages.grantAccountRequired });
     }
-    if (!target && !search) return render(request, response, 200, {});
+    const search = requested === undefined && typeof query === "string" ? query.trim() : "";
+    if (requested === undefined && (!search || search.includes("\0") || Array.from(search).length > 80)) {
+      return render(request, response, 422, {
+        search: search.includes("\0") ? "" : search, searchError: messages.grantSearchInvalid,
+      });
+    }
+    const target = uuid(requested ?? search);
     const result = await grants.inspect(session, search, target);
     if (result === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
     if (result === "reauthenticate") return render(request, response, 200, { authorize });
     const [{ matches, admins, sites: registered, assignments }] = result;
-    if (!target || !matches.length) return render(request, response, 200, { matches, search: search || target });
+    if (!target || matches.length !== 1 || matches[0].account_id !== target) {
+      return render(request, response, 200, { matches, search: search || target });
+    }
     const person = matches[0];
     if (target === session.accountId) {
       return render(request, response, 200, { person, target, assignments, self: true });
@@ -54,7 +61,7 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
       admins.some(admin => coversSite(admin, site) && (!selectedCountry || includesCountry(admin, selectedCountry.code))));
     // Different sites can cover different regions of the same country.
     const chooseSite = selectedCountry && destinations.length > 1 && admins.some(admin => admin.site !== "*");
-    const site = request.query.site ?? (chooseSite ? selected?.site : undefined);
+    const site = request.query.site ?? (chooseSite && selected && destinations.includes(selected.site) ? selected.site : undefined);
     if (site !== undefined && (typeof site !== "string" || !destinations.includes(site))) {
       return render(request, response, 403, { target, problem: messages.grantForbidden });
     }

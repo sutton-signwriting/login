@@ -240,6 +240,7 @@
   "grantNone": "Nenhuma permissão visível para esta conta.",
   "grantSelf": "Peça a outro administrador autorizado para alterar suas permissões.",
   "grantFilter": "Filtrar resultados",
+  "grantSearchInvalid": "Informe um nome, identificador ou UUID da conta com até 80 caracteres.",
   "grantFind": "Buscar permissões",
   "grantAccountRequired": "Informe um UUID de conta válido.",
   "grantForbidden": "Sua autoridade atual não abrange esta permissão.",
