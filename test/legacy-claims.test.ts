@@ -1191,3 +1191,28 @@ test("the exchanged mailbox proof cannot move between two sessions of one Global
   const review = await reviewMatches(f, first, { choice1: "link" }, lake);
   assert.equal((await review.decide()).status, 200);
 });
+
+test("large signup reviews and receipts switch language within the ordinary form limit", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  await f.pool.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+    SELECT 'sp20', 'Writer' || n, 'shared@example.test' FROM generate_series(1, 1500) n`);
+  const { code, submit } = await f.startRegistration("shared@example.test");
+  const verified = await submit({ code });
+  const cookie = verified.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  const path = route + "?signup=link";
+  const choices = await fetch(f.origin + "/en/" + path, { headers: { cookie } });
+  const version = matchField(await choices.text(), "version");
+  const post = (fields: Record<string, string>) => f.post(path, fields, undefined, cookie);
+  const review = await (await post({ action: "reviewMatches", version, choice1: "link" })).text();
+  async function translated(html: string) {
+    const response = await post({ action: "language", reference: matchField(html, "reference") });
+    assert.equal(response.status, 200);
+    return response.text();
+  }
+  const summary = await translated(review);
+  assert.equal(summary.match(/<bdi>Writer/g)?.length, 1500);
+  const receipt = await (await post({ action: "confirmMatches", selection: matchField(summary, "selection") })).text();
+  const result = await translated(receipt);
+  assert.match(result, /Linked <bdi>Writer1</);
+  assert.equal(result.match(/Still unclaimed <bdi>Writer/g)?.length, 1499);
+});

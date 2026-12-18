@@ -115,11 +115,10 @@
     {% elif not signupLinking and not matchCount %}
       <nav><a href="{{ base }}/account">{{ messages.account }}</a></nav>
     {% endif %}
-    {% if snapshot %}
+    {% if choiceReference %}
       <form id="translate-choices" method="post" hidden>
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="snapshot" value="{{ snapshot }}">
-        <input type="hidden" name="signature" value="{{ signature }}">
+        <input type="hidden" name="reference" value="{{ choiceReference }}">
       </form>
     {% endif %}
   </main>

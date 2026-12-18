@@ -198,7 +198,18 @@ export class LegacyClaims {
       [digest(token), digest(selection)]);
   }
 
-  async confirmMatches({ id, token }: AccountSession, selection: string) {
+  async signupChoices({ token }: AccountSession, selection: string) {
+    const { rows: [view] } = await this.pool.query<{ summary: EmailChoice[] | null; receipt: unknown }>(`
+      SELECT p.choices AS summary, s.signup_receipt->'items' AS receipt
+      FROM account_sessions s
+      LEFT JOIN legacy_email_selections p ON p.session_hash = s.token_hash AND p.selection_hash = $2
+        AND p.expires_at > $3 AND p.recovery_hash IS NULL
+      WHERE s.token_hash = $1 AND (p.selection_hash IS NOT NULL OR s.signup_receipt->>'reference' = encode($2, 'hex'))
+    `, [digest(token), digest(selection), this.now()]);
+    if (view) return view.summary ? { selection, summary: view.summary } : { receipt: view.receipt };
+  }
+
+  async confirmMatches({ id, token }: AccountSession, selection: string, signup = false) {
     const key = [digest(token), digest(selection)];
     return inTransaction(this.pool, async db => {
       const { rows: [pending] } = await db.query<{ choices: EmailChoice[]; mailbox: string; recovery_hash: Buffer | null }>(
@@ -246,10 +257,15 @@ export class LegacyClaims {
         results.push({ username, status: declined ? "matchPrevious" : "matchOutstanding" });
       }
       const rights = new Map((await linkedHandles(db, id)).map(choice => [choice.spelling, choice]));
-      return results.map(({ username, status }) => {
+      const receipt = results.map(({ username, status }) => {
         const protection = rights.get(username);
         return { username, protection, status: protection && status === "matchConflict" ? "matchAlready" : status };
       });
+      if (signup) {
+        await db.query("UPDATE account_sessions SET signup_receipt = $2 WHERE token_hash = $1",
+          [key[0], { reference: key[1].toString("hex"), items: receipt }]);
+      }
+      return receipt;
     });
   }
 

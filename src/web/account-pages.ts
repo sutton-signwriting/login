@@ -1,4 +1,3 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, resetLifetime, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
 import type { AdminShortcut } from "./admin-destinations.js";
@@ -19,7 +18,6 @@ import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
 import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern, uuid } from "./form-protection.js";
 
-const displayKey = randomBytes(32);
 const linkingCookie = "__Host-login-linking";
 const registrationCookie = "__Host-login-registration";
 const legacyProofCookie = "__Host-login-legacy-proof";
@@ -328,23 +326,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await linkingProfile(request, response);
     if (!current) return;
     const { legacyUsername, password, proof, action } = request.body;
-    // Translate the displayed result without replaying a claim. Only the stored
-    // selection can authorize confirmation, never this copy of the page.
-    const signature = (snapshot: string) =>
-      createHmac("sha256", displayKey).update(current.token).update(snapshot).digest();
-    const showChoices = (fields: Record<string, unknown>) => {
-      if (current.signup !== "link") return page(request, response, fields);
-      const snapshot = Buffer.from(JSON.stringify(fields)).toString("base64url");
-      return page(request, response, { ...fields, snapshot, signature: signature(snapshot).toString("hex") });
-    };
-    if (current.signup === "link" && action === "language") {
-      const { snapshot } = request.body;
-      const submitted = validToken(request.body.signature);
-      if (typeof snapshot !== "string" || !submitted || !timingSafeEqual(signature(snapshot), Buffer.from(submitted, "hex"))) {
-        return page(request, response.status(409), { problem: messages.legacyProofStale });
-      }
-      const { selection, summary, receipt } = JSON.parse(Buffer.from(snapshot, "base64url").toString());
-      return showChoices({ selection, summary, receipt });
+    const signup = current.signup === "link";
+    if (signup && action === "language") {
+      const reference = validToken(request.body.reference);
+      const view = reference && await legacyClaims.signupChoices(current, reference);
+      if (!view) return page(request, response.status(409), { problem: messages.legacyProofStale });
+      return page(request, response, { ...view, choiceReference: reference });
     }
     if ((action === "reviewMatches" || action === "confirmMatches") &&
       !await accounts.allowLegacyAttempt(request.ip ?? "", current.id, "", action)) {
@@ -365,12 +352,13 @@ export function accountPages(locale: string, messages: typeof english, render: R
       if ("invalid" in review) return page(request, response.status(422), {
         ...review, matchError: messages.matchRequired, identities: await legacyClaims.usernames(current.id),
       });
-      return showChoices(review);
+      return page(request, response, { ...review, choiceReference: signup && review.selection });
     }
     if (action === "confirmMatches") {
-      const receipt = await legacyClaims.confirmMatches(current, validToken(request.body.selection));
+      const selection = validToken(request.body.selection);
+      const receipt = await legacyClaims.confirmMatches(current, selection, signup);
       if (!receipt) return page(request, response.status(409), { problem: messages.legacyProofStale });
-      return showChoices({ receipt });
+      return page(request, response, { receipt, choiceReference: signup && selection });
     }
     if (action === "cancelMatches") {
       await legacyClaims.cancelMatches(current, validToken(request.body.selection));

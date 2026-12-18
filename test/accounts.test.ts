@@ -959,7 +959,7 @@ test("direct signup keeps linking and profile choices independent in Portuguese"
       const translation = page.locator("#translate-choices");
       const tampered = await page.request.post(page.url(), { form: {
         csrf: await translation.locator("[name=csrf]").inputValue(), action: "language",
-        snapshot: "altered", signature: await translation.locator("[name=signature]").inputValue(),
+        reference: "0".repeat(64),
       } });
       assert.equal(tampered.status(), 409);
       assert.doesNotMatch(await tampered.text(), /Lago|Rio|Vale/);
