@@ -1,4 +1,4 @@
-<details>
+<details{% if pagePath == "/profile" %} open{% endif %}>
   <summary>{{ messages.sharingPreview }}</summary>
   <section aria-label="{{ messages.sharingPreview }}">
     {% if shared.displayName or shared.signLanguages.length or location %}

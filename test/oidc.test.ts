@@ -227,6 +227,9 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   await page.reload();
   assert.deepEqual(JSON.parse(await page.locator("body").innerText()), account);
   await page.goto(issuer.origin + "/en/profile");
+  await page.getByRole("link", { name: "Edit profile" }).click();
+  await page.getByLabel("Display name", { exact: true }).fill("Shared name");
+  await page.getByLabel("Share display name").check();
   await page.getByLabel("Preferred UI language").selectOption("pt-BR");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.goto(partner.origin + "/account");

@@ -1,6 +1,6 @@
 {% if onboarding %}<p>{{ messages.optionalProfile }}</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="{{ base }}/profile{% if resume %}?resume={{ resume }}{% endif %}">
+<form id="choose-country" data-picker="{{ base }}/location" method="post" action="{{ base }}/profile{% if resume %}?resume={{ resume }}{% endif %}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {# Make Save the default when a text field is submitted with Enter. #}
   <button type="submit" name="action" value="save" hidden></button>
@@ -25,7 +25,8 @@
     {% else %}
       {% include "country-field.njk" %}
       <button name="action" value="country">{{ messages.updateSubdivisions }}</button>
-      {% include "location-fields.njk" %}
+      <div id="regions" aria-live="polite">{% include "location-fields.njk" %}</div>
+      <script type="module" src="/assets/location-picker.js"></script>
     {% endif %}
   </fieldset>
   <fieldset>
@@ -35,13 +36,24 @@
     <p><label><input type="checkbox" name="share_sign_languages" value="yes"{% if fields.share_sign_languages %} checked{% endif %}> {{ messages.shareSignLanguages }}</label></p>
     <p><label><input type="checkbox" name="share_location" value="yes"{% if fields.share_location %} checked{% endif %}> {{ messages.shareLocation }}</label></p>
   </fieldset>
+  {% if shared %}{% include "profile-summary.njk" %}{% endif %}
   <p>
+    <button name="action" value="preview">{{ messages.sharingPreview }}</button>
     <button name="action" value="save">{{ messages.saveProfile }}</button>
     {% if onboarding %}
       <button name="action" value="skip">{{ messages.skipProfile }}</button>
     {% else %}
-      <a href="{{ base }}/account">{{ messages.account }}</a>
+      <button type="button" popovertarget="discard">{{ messages.cancelProfile }}</button>
     {% endif %}
   </p>
 </form>
+{% if not onboarding %}
+  <section popover id="discard" aria-labelledby="discard-title">
+    <h2 id="discard-title">{{ messages.confirmDiscard }}</h2>
+    <nav>
+      <button class="primary" popovertarget="discard" popovertargetaction="hide" autofocus>{{ messages.keepEditing }}</button>
+      <a href="{{ base }}/profile">{{ messages.discardChanges }}</a>
+    </nav>
+  </section>
+{% endif %}
 {% if not locationProblem %}{% include "location-sources.njk" %}{% endif %}

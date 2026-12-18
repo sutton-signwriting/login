@@ -1,0 +1,8 @@
+{% if signs.length %}
+  <div dir="ltr" role="img" aria-label="{{ messages.signName }}">
+    {% for sign in signs %}
+      <{{ sign.component }} sign="{{ sign.sign }}">{{ sign.svg | safe }}</{{ sign.component }}>
+    {% endfor %}
+  </div>
+  <script type="module" src="/assets/signwriting/sgnw-components/sgnw-components.esm.js"></script>
+{% endif %}

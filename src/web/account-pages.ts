@@ -418,10 +418,17 @@ export function accountPages(locale: string, messages: typeof english, render: R
 
   async function profilePlaces(country: string, region: string) {
     try {
-      return await placeOptions(country, region);
+      const options = await placeOptions(country, region);
+      return options.countries.length ? options : undefined;
     } catch {
       return undefined;
     }
+  }
+
+  function locationName(fields: ProfileFields, options: Awaited<ReturnType<typeof profilePlaces>>) {
+    const country = options?.selectedCountry?.name ?? fields.country;
+    const region = options?.subdivisions.find(({ code }) => code === fields.region)?.name ?? fields.region;
+    return [country, region].filter(Boolean).join(", ");
   }
 
   async function adminShortcuts(accountId: string) {
@@ -447,13 +454,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const { username, display_name, verified_email } = current.profile;
     const displayName = display_name ?? (username ? null : verified_email);
     const initials = (displayName ?? username ?? "").split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
-    let location;
-    if (shared.country) {
-      const options = await profilePlaces(shared.country, shared.region ?? "");
-      const country = options?.selectedCountry?.name ?? shared.country;
-      const region = options?.subdivisions.find(({ code }) => code === shared.region)?.name ?? shared.region;
-      location = [country, region].filter(Boolean).join(", ");
-    }
+    const location = shared.country && locationName(current.profile,
+      await profilePlaces(shared.country, shared.region ?? ""));
     page(request, response, {
       shared, location, initials, username, displayName,
       accountId: current.id, adminLinks: await adminShortcuts(current.id),
@@ -470,8 +472,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
     return uid && issuer ? issuer.pathFor("resume", { uid }) : base + "/account";
   }
   function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
-    options: Awaited<ReturnType<typeof profilePlaces>>, error?: string) {
+    options: Awaited<ReturnType<typeof profilePlaces>>, error?: string, preview = false) {
     page(request, response, {
+      shared: preview && sharedProfile(fields),
+      location: preview && fields.share_location && locationName(fields, options),
       ...options, fields, onboarding, error, resume: resumeInteraction(request),
       locationProblem: options ? undefined : messages.locationUnavailable,
       region: options?.selection.valid ? options.selection.region : undefined,
@@ -483,6 +487,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!current) return;
     const { profile } = current;
     const options = await profilePlaces(profile.country ?? "", profile.region ?? "");
+    if (profile.profile_completed && request.query.edit !== "1") {
+      const savedLocation = locationName(profile, options);
+      return page(request, response, {
+        title: messages.profileLanguages, summary: true, saved: request.query.saved === "1", fields: profile, savedLocation,
+        shared: sharedProfile(profile), location: profile.share_location && savedLocation,
+        signs: profile.signwriting_name && signWritingName(profile.signwriting_name),
+      });
+    }
     editProfile(request, response, profile, !profile.profile_completed, options);
   });
   router.post("/profile", async (request, response) => {
@@ -496,7 +508,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
 
     const fields = profileInput(request.body);
-    if (!fields || (action !== "save" && action !== "country")) {
+    if (!fields || (action !== "save" && action !== "country" && action !== "preview")) {
       return page(request, response.status(422), { problem: messages.invalidRequest });
     }
     const locationSubmitted = Object.hasOwn(request.body, "country") || Object.hasOwn(request.body, "region");
@@ -521,6 +533,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
       const invalid = profileError(fields);
       if (invalid) {
         error = messages[invalid];
+      } else if (action === "preview") {
+        const place = options ? { country, region } : { country: profile.country, region: profile.region };
+        return editProfile(request, response, { ...fields, ...place }, onboarding, options, undefined, true);
       } else if (await profiles.save(current.id, {
         ...fields,
         username: fields.username.toLowerCase() || null,
@@ -528,8 +543,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
         signwriting_name: fields.signwriting_name || null,
         country: country || null,
         region: region || null,
-      }, locationSubmitted)) {
-        return response.redirect(303, afterProfile(request));
+      }, locationSubmitted && !!options)) {
+        return response.redirect(303, onboarding || resumeInteraction(request) ? afterProfile(request) : base + "/profile?saved=1");
       } else {
         error = messages.handleInUse;
       }

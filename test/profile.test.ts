@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chromium } from "playwright";
+import { accountFixture } from "./support/accounts.js";
+
+test("Profile and languages opens the saved profile before editing", async t => {
+  await using f = await accountFixture(t, true);
+  const session = await f.register("profile@example.test", "synthetic profile password");
+  await f.post("profile", { action: "skip" }, undefined, session);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+  const [name, value] = session.split("=");
+  await page.context().addCookies([{ name, value, url: f.origin.replace("http:", "https:") }]);
+  await page.goto(f.origin + "/pt-BR/account");
+  await page.getByRole("link", { name: "Perfil e idiomas" }).click();
+  const edit = page.getByRole("link", { name: "Editar perfil" });
+  assert.ok(await edit.isVisible());
+  await edit.click();
+  const display = page.getByLabel("Nome de exibição", { exact: true });
+  await display.fill("Sol");
+  await page.getByLabel("Compartilhar nome de exibição").check();
+  const preview = page.getByRole("button", { name: "Prévia do compartilhamento" });
+  assert.ok(await preview.isVisible());
+  await preview.click();
+  const shared = page.getByRole("region", { name: "Prévia do compartilhamento" });
+  const draft = await shared.innerText();
+  assert.match(draft, /Sol/);
+  assert.doesNotMatch(draft, /profile@example|Português|English/);
+  await page.getByRole("button", { name: "Salvar", exact: true }).click();
+  assert.match(await page.getByRole("status").innerText(), /Perfil salvo/);
+  await page.goto(f.origin + "/pt-BR/profile");
+  assert.equal(await shared.innerText(), draft);
+  await edit.click();
+  await display.fill("Lua");
+  const cancel = page.getByRole("button", { name: "Cancelar" });
+  assert.ok(await cancel.isVisible());
+  await cancel.click();
+  await page.getByRole("button", { name: "Continuar editando" }).click();
+  assert.equal(await display.inputValue(), "Lua");
+  await cancel.click();
+  await page.getByRole("link", { name: "Descartar alterações" }).click();
+  assert.equal(await shared.innerText(), draft);
+  assert.doesNotMatch(await page.locator("main").innerText(), /Lua/);
+});
+
+test("a reference outage leaves the saved location intact even on blank submissions", async t => {
+  await using f = await accountFixture(t, true);
+  const session = await f.register("places@example.test", "synthetic profile password");
+  const save = (fields: Record<string, string>) => f.post("profile", {
+    action: "save", preferred_locale: "en", share_location: "yes", ...fields,
+  }, undefined, session);
+  const read = async () => (await fetch(f.origin + "/en/profile", { headers: { cookie: session } })).text();
+  assert.equal((await save({ country: "US", region: "US-CA" })).status, 303);
+  await f.pool.query("ALTER TABLE place_countries RENAME TO unavailable_countries");
+  assert.equal((await save({ country: "BR" })).status, 503);
+  assert.equal((await save({ country: "", region: "", display_name: "Updated" })).status, 303);
+  const summary = await read();
+  assert.match(summary, /Updated/);
+  assert.ok(summary.includes("US, US-CA"));
+  await f.pool.query("ALTER TABLE unavailable_countries RENAME TO place_countries");
+  assert.match(await read(), /United States, California/);
+  assert.equal((await save({ country: "", region: "" })).status, 303);
+  assert.doesNotMatch(await read(), /California/);
+});
+
+test("enhanced profile refreshes subdivisions without losing edits", async t => {
+  await using f = await accountFixture(t, true);
+  const session = await f.register("enhanced@example.test", "synthetic profile password");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const [name, value] = session.split("=");
+  await page.context().addCookies([{ name, value, url: f.origin.replace("http:", "https:") }]);
+  await page.goto(f.origin + "/pt-BR/profile");
+  const display = page.getByLabel("Nome de exibição", { exact: true });
+  await display.fill("Sol");
+  const country = page.getByLabel("País", { exact: true });
+  const region = page.getByLabel("Subdivisão", { exact: true });
+  await country.selectOption("BR");
+  await region.selectOption("BR-SP", { timeout: 3000 });
+  await country.selectOption("US");
+  await region.locator('option[value="US-CA"]').waitFor({ state: "attached", timeout: 3000 });
+  assert.equal(await region.inputValue(), "");
+  assert.equal(await display.inputValue(), "Sol");
+});
+
+test("only complete SignWriting Names save and repeated names render for each holder", async t => {
+  await using f = await accountFixture(t);
+  const sessions = await Promise.all(["first", "second"].map(name =>
+    f.register(name + "@example.test", "synthetic profile password")));
+  const fsw = "M518x529S10000500x500";
+  const swu = "𝠃𝤘𝤣񀀁𝤆𝤆";
+  for (const cookie of sessions) {
+    const save = (sign: string) => f.post("profile", {
+      action: "save", preferred_locale: "en", signwriting_name: sign, display_name: "Same name",
+    }, undefined, cookie);
+    const read = async () => (await fetch(f.origin + "/en/profile", { headers: { cookie } })).text();
+    for (const [sign, tag] of [[fsw, "fsw-sign"], [swu, "sgnw-sign"]]) {
+      assert.equal((await save(sign + " " + sign)).status, 303);
+      const rejected = await save(sign + " " + sign.slice(0, -2));
+      assert.equal(rejected.status, 422);
+      assert.match(await rejected.text(), /role="alert".*FSW or SWU/);
+      const summary = await read();
+      assert.equal(summary.split("<" + tag + " ").length - 1, 2);
+      assert.match(summary, /Same name/);
+      assert.match(summary, /No details are shared/);
+    }
+  }
+});

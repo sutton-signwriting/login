@@ -520,7 +520,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
       }
     }
     await Promise.all([first, second].map(page => page.getByRole("button", { name: "Save", exact: true }).click()));
-    const winner = [first, second].find(page => new URL(page.url()).pathname === "/en/account")!;
+    const winner = [first, second].find(page => page.url().endsWith("/account") || page.url().endsWith("/profile?saved=1"))!;
     const other = winner === first ? second : first;
     assert.ok(winner);
     assert.match(await other.getByRole("alert").innerText(), /handle.*in use/i);
@@ -528,6 +528,10 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await other.getByRole("button", { name: "Save", exact: true }).click();
 
     for (const [page, component] of [[first, "fsw-sign"], [second, "sgnw-sign"]] as const) {
+      if (page === second) {
+        assert.ok(await page.locator(component + " svg .sym-line").isVisible());
+        await page.getByRole("link", { name: "My account" }).click();
+      }
       assert.equal(new URL(page.url()).pathname, "/en/account");
       const identityLink = page.getByRole("link", { name: /Edit profile.*Same Name/ });
       assert.equal(await identityLink.count(), 1);
@@ -551,14 +555,12 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await first.getByLabel("Share preferred sign languages").check();
     await first.getByLabel("Share location").check();
     await save.click();
-    await first.getByText("Sharing preview", { exact: true }).click();
     const sharing = first.getByRole("region", { name: "Sharing preview" });
     assert.match(await sharing.innerText(), /Same Name[\s\S]*ASL, Libras[\s\S]*United States.*California/);
     assert.doesNotMatch(await sharing.innerText(), /@example\.test|pt-BR/);
     await first.getByRole("link", { name: "Edit profile" }).click();
     await first.getByLabel("Share location").uncheck();
     await save.click();
-    await first.getByText("Sharing preview", { exact: true }).click();
     assert.doesNotMatch(await sharing.innerText(), /California/);
     assert.deepEqual((await pool.query(
       "SELECT account_id, preferred_locale FROM global_accounts WHERE verified_email = 'first@example.test'")).rows,
@@ -592,7 +594,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await first.getByLabel("SignWriting Name", { exact: true }).fill(longSignName);
     await first.getByLabel("Preferred sign languages", { exact: true }).fill(longSignLanguage);
     await first.getByLabel("Display name", { exact: true }).press("Enter");
-    assert.equal(new URL(first.url()).pathname, "/en/account");
+    assert.equal(new URL(first.url()).pathname, "/en/profile");
     await first.getByRole("link", { name: "Edit profile" }).click();
     assert.equal(await first.getByLabel("Display name", { exact: true }).inputValue(), longDisplayName);
     assert.equal(await first.getByLabel("SignWriting Name", { exact: true }).inputValue(), longSignName);

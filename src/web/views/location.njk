@@ -31,7 +31,7 @@
           <fieldset>
             <legend>{{ selectedCountry.name or messages.noSelection }}</legend>
             <input type="hidden" name="country" value="{{ selectedCountry.code }}">
-            {% include "location-fields.njk" %}
+            <div id="regions">{% include "location-fields.njk" %}</div>
             <button type="submit">{{ messages.confirmLocation }}</button>
           </fieldset>
         </form>

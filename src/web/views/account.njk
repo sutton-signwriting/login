@@ -8,8 +8,6 @@
     <p role="status">{{ notice }}</p>
     <p><a href="{{ base }}/login">{{ messages.login }}</a></p>
     <p><a href="{{ base }}/signup">{{ messages.signup }}</a></p>
-  {% elif pagePath == "/profile" %}
-    {% include "profile-form.njk" %}
   {% elif pagePath == "/connect-signpuddle" %}
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% if submitted %}<p role="status">{{ messages.legacyClaimResult }}</p>{% endif %}

@@ -1,0 +1,35 @@
+{% extends "orbit.njk" %}
+{% if resume %}{% set localeQuery = "?resume=" + resume %}
+{% elif not summary %}{% set localeQuery = "?edit=1" %}{% endif %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/profile.css">
+  {% include "sign-assets.njk" %}
+{% endblock %}
+{% block card %}
+<main>
+  <h1>{{ title }}</h1>
+  {% if problem %}
+    <p role="alert">{{ problem }}</p>
+  {% elif summary %}
+    {% if saved %}<p role="status">{{ messages.profileSaved }}</p>{% endif %}
+    <dl>
+      <dt>{{ messages.displayName }}</dt><dd><bdi>{{ fields.display_name or messages.noSelection }}</bdi></dd>
+      <dt>{{ messages.communityHandle }}</dt>
+      <dd>{% if fields.username %}<bdi dir="ltr">@{{ fields.username }}</bdi>{% else %}{{ messages.noSelection }}{% endif %}</dd>
+      <dt>{{ messages.signName }}</dt>
+      <dd>{% if signs.length %}{% include "sign-name.njk" %}{% else %}{{ messages.noSelection }}{% endif %}</dd>
+      <dt>{{ messages.preferredLocale }}</dt>
+      <dd>{% for option in locales %}{% if option.bcp47 == fields.preferred_locale %}<bdi>{{ option.native }}</bdi>{% endif %}{% endfor %}</dd>
+      <dt>{{ messages.preferredSignLanguages }}</dt><dd><bdi>{{ fields.preferred_sign_languages | join(", ") or messages.noSelection }}</bdi></dd>
+      <dt>{{ messages.location }}</dt><dd>{{ savedLocation or messages.noSelection }}</dd>
+    </dl>
+    {% include "profile-summary.njk" %}
+    <nav>
+      <a class="primary" href="{{ base }}/profile?edit=1">{{ messages.profile }}</a>
+      <a href="{{ base }}/account">{{ messages.account }}</a>
+    </nav>
+  {% else %}
+    {% include "profile-form.njk" %}
+  {% endif %}
+</main>
+{% endblock %}

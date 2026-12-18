@@ -1,6 +1,8 @@
 const countryForm = document.querySelector<HTMLFormElement>("#choose-country");
 const country = countryForm?.querySelector<HTMLSelectElement>("#country");
-const selection = document.querySelector("#location-selection");
+const picker = countryForm?.dataset.picker;
+const target = picker ? "#regions" : "#location-selection";
+const selection = document.querySelector(target);
 
 if (countryForm && country && selection) {
   countryForm.hidden = false;
@@ -11,23 +13,27 @@ if (countryForm && country && selection) {
     const request = new AbortController();
     pending = request;
 
-    const url = new URL(countryForm.action);
+    const url = new URL(picker ?? countryForm.action, document.baseURI);
     url.searchParams.set("country", country.value);
     selection.setAttribute("aria-busy", "true");
+    if (picker) selection.replaceChildren();
     selection.querySelector("fieldset")?.setAttribute("disabled", "");
 
     try {
       const response = await fetch(url, { signal: request.signal });
       if (!response.ok) throw new Error("Could not load subdivisions.");
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
-      const updated = page.querySelector("#location-selection");
-      if (!updated) throw new Error("Missing location selection.");
+      const updated = page.querySelector(target);
+      if (!updated && !(picker && !country.value)) throw new Error("Missing location selection.");
       if (!request.signal.aborted) {
-        selection.replaceChildren(...Array.from(updated.children));
+        selection.replaceChildren(...Array.from(updated?.children ?? []));
         selection.removeAttribute("aria-busy");
       }
     } catch {
-      if (!request.signal.aborted) window.location.assign(url);
+      if (request.signal.aborted) return;
+      if (!picker) return window.location.assign(url);
+      selection.removeAttribute("aria-busy");
+      countryForm.querySelector<HTMLButtonElement>('button[value="country"]')?.focus();
     }
   });
 }

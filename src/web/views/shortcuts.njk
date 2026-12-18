@@ -1,19 +1,13 @@
 {% extends "orbit.njk" %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/shortcuts.css">
-  {% if signs.length %}
-    <style id="SgnwFontCss">
-      @font-face { font-family: SuttonSignWritingLine; src: url("/assets/signwriting/SuttonSignWritingLine.ttf"); }
-      @font-face { font-family: SuttonSignWritingFill; src: url("/assets/signwriting/SuttonSignWritingFill.ttf"); }
-      fsw-sign svg, sgnw-sign svg { max-width: 100%; height: auto; }
-    </style>
-  {% endif %}
+  {% include "sign-assets.njk" %}
 {% endblock %}
 {% block card %}
 <main>
   <div class="rail">
     <h1>{{ title }}</h1>
-    <a class="identity" href="{{ base }}/profile">
+    <a class="identity" href="{{ base }}/profile?edit=1">
       <span class="visually-hidden">{{ messages.profile }}</span>
       <span class="avatar" aria-hidden="true">{{ initials }}</span>
       <span>
@@ -21,15 +15,8 @@
         {% if username %}<bdi dir="ltr">@{{ username }}</bdi>{% endif %}
       </span>
     </a>
-    {% if signs.length %}
-      <p>{{ messages.signName }}</p>
-      <div dir="ltr" role="img" aria-label="{{ messages.signName }}">
-        {% for sign in signs %}
-          <{{ sign.component }} sign="{{ sign.sign }}">{{ sign.svg | safe }}</{{ sign.component }}>
-        {% endfor %}
-      </div>
-      <script type="module" src="/assets/signwriting/sgnw-components/sgnw-components.esm.js"></script>
-    {% endif %}
+    {% if signs.length %}<p>{{ messages.signName }}</p>{% endif %}
+    {% include "sign-name.njk" %}
     <form method="get" action="{{ base }}/logout">
       <button>
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/></svg>
