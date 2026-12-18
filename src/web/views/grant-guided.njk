@@ -24,7 +24,7 @@
     <form method="get" action="{{ path }}">
       {{ grantTarget() }}
       {% if selectedCountry %}<input type="hidden" name="country" value="{{ selectedCountry.code }}">{% endif %}
-      {% if region %}
+      {% if region or wholeCountry %}
         <input type="hidden" name="region" value="{{ region }}">
         <input type="hidden" name="step" value="place">
       {% endif %}

@@ -745,8 +745,8 @@ test("a delayed revocation rolls back with its audit and requires fresh review a
 
 test("an edit needs both scopes and the same live session after waiting for other writers", async t => {
   const { db, administrator, page, management, grants, secondGrants } = await grantFixture(t);
-  await db.query(`INSERT INTO site_grants (account_id, site, scope, role, country)
-    VALUES ($1, 'partner.example.test', 'country', 'manage', 'US')`, [subject]);
+  await db.query(`INSERT INTO site_grants (account_id, site, scope, role, country, region)
+    VALUES ($1, 'partner.example.test', 'region', 'manage', 'US', 'US-CA')`, [subject]);
   await page.goto(management + "?target=" + subject);
   await page.getByRole("link", { name: /Edit grant US/ }).click();
   await page.getByRole("button", { name: "second.example.test" }).click();
@@ -758,7 +758,7 @@ test("an edit needs both scopes and the same live session after waiting for othe
   await page.getByRole("button", { name: "Review change" }).click();
   const form = await confirmationForm(page);
   async function unchanged() {
-    assert.deepEqual(await grants(), [{ scope: "country", country: "US", role: "manage", site: "partner.example.test" }]);
+    assert.deepEqual(await grants(), [{ scope: "region", country: "US", region: "US-CA", role: "manage", site: "partner.example.test" }]);
     assert.deepEqual(await secondGrants(), []);
     assert.equal((await db.query("SELECT FROM site_grant_audit")).rowCount, 0);
   }
@@ -788,6 +788,20 @@ test("an edit needs both scopes and the same live session after waiting for othe
   assert.match(choices, new RegExp('name="grant" value="' + grant + '".*name="role" value="add".*name="site"', "s"));
   assert.match(choices, /name="country" value="US".*name="region" value="US-CA"/s);
   assert.doesNotMatch(choices, /second.example.test|name="review"/);
+  await db.query("UPDATE oidc_registered_sites SET sites = array_append(sites, 'second.example.test')");
+  await unchanged();
+  // An explicit whole-country choice must survive replacing a retired site.
+  await page.getByRole("link", { name: /Edit grant US-CA/ }).click();
+  await page.getByRole("button", { name: "second.example.test" }).click();
+  await page.locator("#country").selectOption("US");
+  await page.getByRole("button", { name: "Use this country" }).click();
+  await page.locator("#region").selectOption("");
+  await page.getByRole("button", { name: "Choose role" }).click();
+  await page.getByRole("button", { name: "Review change" }).click();
+  await db.query("UPDATE oidc_registered_sites SET sites = array_remove(sites, 'second.example.test')");
+  await page.getByRole("button", { name: "Confirm change" }).click();
+  await page.getByRole("button", { name: "partner.example.test" }).click();
+  assert.equal(await page.locator("#region").inputValue(), "");
   await db.query("UPDATE oidc_registered_sites SET sites = array_append(sites, 'second.example.test')");
   await unchanged();
   const retired = await readBlockedQueue(db, page, management, async lock => {
