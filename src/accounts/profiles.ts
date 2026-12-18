@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
-import type { Database } from "../database.js";
+import { lockLegacyMembership } from "./legacy-claims.js";
+import { inTransaction, type Database } from "../database.js";
 
 export const handlePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$/;
 export const reservedHandles = new Set([
@@ -57,26 +58,30 @@ export class Profiles {
 
   async save(accountId: string, fields: ProfileFields, updateLocation: boolean) {
     try {
-      const { rows: [result] } = await this.pool.query<{ ready: boolean; saved: boolean }>(`
-        WITH readiness AS (SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready),
-        saved AS (
+      return await inTransaction(this.pool, async db => {
+        if (fields.username) {
+          const { rows: [current] } = await db.query("SELECT username FROM global_accounts WHERE account_id = $1 FOR UPDATE", [accountId]);
+          if (fields.username !== current.username) {
+            await lockLegacyMembership(db);
+            const { rows: [selection] } = await db.query(`
+              SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready,
+                EXISTS (SELECT FROM historical_handle_names WHERE folded = $1) AS reserved
+            `, [fields.username]);
+            if (!selection.ready) return "handlesClosed";
+            if (selection.reserved) return "historicalHandle";
+          }
+        }
+        await db.query(`
           UPDATE global_accounts SET username = $2, display_name = $3, signwriting_name = $4,
             preferred_locale = $5, preferred_sign_languages = $6,
             country = CASE WHEN $12 THEN $7 ELSE country END,
             region = CASE WHEN $12 THEN $8 ELSE region END,
             share_display_name = $9, share_sign_languages = $10, share_location = $11, profile_completed = true
-          WHERE account_id = $1 AND ($2::text IS NULL OR username = $2 OR (
-            (SELECT ready FROM readiness) AND NOT EXISTS (
-              SELECT FROM legacy_claim_accounts WHERE source = 'sp20' AND lower(legacy_username) = $2
-            )
-          ))
-          RETURNING account_id
-        )
-        SELECT ready, EXISTS (SELECT FROM saved) AS saved FROM readiness
-      `, [accountId, fields.username, fields.display_name, fields.signwriting_name,
-        fields.preferred_locale, fields.preferred_sign_languages, fields.country, fields.region,
-        fields.share_display_name, fields.share_sign_languages, fields.share_location, updateLocation]);
-      if (!result.saved) return result.ready ? "historicalHandle" : "handlesClosed";
+          WHERE account_id = $1
+        `, [accountId, fields.username, fields.display_name, fields.signwriting_name,
+          fields.preferred_locale, fields.preferred_sign_languages, fields.country, fields.region,
+          fields.share_display_name, fields.share_sign_languages, fields.share_location, updateLocation]);
+      });
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "23505" &&
           "constraint" in error && error.constraint === "global_accounts_username_unique") return "handleInUse";

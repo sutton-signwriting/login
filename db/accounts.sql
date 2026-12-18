@@ -133,10 +133,13 @@ CREATE TABLE IF NOT EXISTS legacy_claim_accounts (
 CREATE INDEX IF NOT EXISTS historical_handle_lookup
   ON legacy_claim_accounts (lower(legacy_username)) WHERE source = 'sp20';
 
+CREATE OR REPLACE VIEW historical_handle_names AS
+  SELECT legacy_username, lower(legacy_username) AS folded
+  FROM legacy_claim_accounts WHERE source = 'sp20';
+
 CREATE OR REPLACE VIEW historical_handle_collisions AS
   SELECT a.account_id, a.username, h.legacy_username
-  FROM global_accounts a JOIN legacy_claim_accounts h ON a.username = lower(h.legacy_username)
-  WHERE h.source = 'sp20';
+  FROM global_accounts a JOIN historical_handle_names h ON a.username = h.folded;
 
 CREATE TABLE IF NOT EXISTS handle_reconciliation (
   ready boolean PRIMARY KEY CHECK (ready)
@@ -146,11 +149,11 @@ CREATE TABLE IF NOT EXISTS handle_reconciliation (
 -- including incompatible names and case variants before opening selection.
 CREATE OR REPLACE FUNCTION reconcile_handles(expected text[]) RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
-  LOCK TABLE legacy_claim_accounts IN SHARE ROW EXCLUSIVE MODE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('legacy_claim_accounts.recovery_mailbox', 0));
   DELETE FROM handle_reconciliation;
   IF (SELECT array_agg(name ORDER BY name COLLATE "C") FROM unnest(expected) AS name) COLLATE "C"
       = (SELECT array_agg(legacy_username ORDER BY legacy_username)
-         FROM legacy_claim_accounts WHERE source = 'sp20') THEN
+         FROM historical_handle_names) THEN
     INSERT INTO handle_reconciliation VALUES (true);
     RETURN true;
   END IF;
@@ -161,12 +164,20 @@ REVOKE EXECUTE ON FUNCTION reconcile_handles(text[]) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION invalidate_handle_reconciliation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  DELETE FROM handle_reconciliation;
+  IF TG_OP = 'TRUNCATE' OR (
+    (OLD.source = 'sp20' OR NEW.source = 'sp20') AND
+    (OLD.source, OLD.legacy_username) IS DISTINCT FROM (NEW.source, NEW.legacy_username)
+  ) THEN
+    DELETE FROM handle_reconciliation;
+  END IF;
   RETURN NULL;
 END
 $$;
 CREATE OR REPLACE TRIGGER historical_names_changed
-  AFTER INSERT OR DELETE OR TRUNCATE OR UPDATE OF source, legacy_username ON legacy_claim_accounts
+  AFTER INSERT OR DELETE OR UPDATE OF source, legacy_username ON legacy_claim_accounts
+  FOR EACH ROW EXECUTE FUNCTION invalidate_handle_reconciliation();
+CREATE OR REPLACE TRIGGER historical_names_truncated
+  AFTER TRUNCATE ON legacy_claim_accounts
   FOR EACH STATEMENT EXECUTE FUNCTION invalidate_handle_reconciliation();
 
 CREATE TABLE IF NOT EXISTS legacy_identities (

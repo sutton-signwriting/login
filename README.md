@@ -140,7 +140,7 @@ On the account page, **Review SignPuddle claims** opens pending requests for a g
 When installing or upgrading with a non-owner web role, apply these claim permissions as the schema owner after `db/accounts.sql`. Set the psql variable `web_role` to the service role name.
 
 ```sql
-GRANT SELECT ON handle_reconciliation TO :"web_role";
+GRANT SELECT ON handle_reconciliation, historical_handle_names TO :"web_role";
 GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
   ON legacy_claim_accounts TO :"web_role";
 GRANT SELECT, INSERT ON legacy_identities TO :"web_role";

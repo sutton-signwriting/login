@@ -58,7 +58,7 @@ async function queueMailboxClaimants(db: PoolClient, username: string, now: Date
     ${mergeReviewEvidence}`, [username, now]);
 }
 
-async function lockMailboxMembership(db: PoolClient) {
+export async function lockLegacyMembership(db: PoolClient) {
   // Take the import trigger's shared lock before locking any individual username.
   await db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('legacy_claim_accounts.recovery_mailbox', 0))");
 }
@@ -106,7 +106,7 @@ export class LegacyClaims {
 
   async requestRecovery(accountId: string, username: string, review: boolean, evidence: string) {
     return inTransaction(this.pool, async db => {
-      await lockMailboxMembership(db);
+      await lockLegacyMembership(db);
       const candidate = await lockLegacyAccount(db, username);
       if (!candidate) return;
       const mailbox = candidate.recovery_mailbox;
@@ -137,7 +137,7 @@ export class LegacyClaims {
         WHERE token_hash = $1 AND account_id = $2 AND source = 'sp20'`, key);
       if (!proof) return;
       const username = proof.legacy_username;
-      await lockMailboxMembership(db);
+      await lockLegacyMembership(db);
       const candidate = await lockLegacyAccount(db, username);
       const { rows: [spent] } = await db.query<{ recipient: string; evidence: string }>(`DELETE FROM legacy_recovery_tokens
         WHERE token_hash = $1 AND account_id = $2 AND expires_at > $3 RETURNING recipient, evidence`, [...key, this.now()]);

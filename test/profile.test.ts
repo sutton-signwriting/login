@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { chromium } from "playwright";
-import { accountFixture } from "./support/accounts.js";
+import { accountFixture, prepareLegacyWebRole } from "./support/accounts.js";
 
 async function profileBrowser(t: TestContext, origin: string, session: string, javaScriptEnabled: boolean) {
   const browser = await chromium.launch();
@@ -226,7 +226,7 @@ test("older sign language names require explicit replacement or removal", async 
 });
 
 test("historical reservations block forged handle selection while registration and other edits stay open", async t => {
-  await using f = await accountFixture(t);
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
   const cookie = await f.register("writer@example.test", "synthetic profile password");
   const save = (username: string, display_name: string) => f.post("profile", {
     action: "save", preferred_locale: "en", username, display_name,
@@ -240,14 +240,27 @@ test("historical reservations block forged handle selection while registration a
   assert.match(await read(), /<bdi>River<\/bdi>/);
   const names = ["River", "RIVER", " two ", "Kelvin", "@writer", "Admin"];
   await f.pool.query("INSERT INTO legacy_claim_accounts (source, legacy_username) SELECT 'sp20', unnest($1::text[])", [names]);
-  const reconcile = (expected: string[]) => f.pool.query("SELECT reconcile_handles($1)", [expected]);
-  await reconcile(names.slice(1));
+  async function reconcile(expected: string[]) {
+    const { rows: [result] } = await f.pool.query("SELECT reconcile_handles($1) AS ready", [expected]);
+    return result.ready;
+  }
+  assert.equal(await reconcile(names.slice(1)), false);
   assert.equal((await save("NewWriter", "Rejected")).status, 422);
-  await reconcile(["river", ...names.slice(1)]);
-  assert.equal((await save("NewWriter", "Rejected")).status, 422);
-  await reconcile(names);
+  assert.doesNotMatch(await read(), /Rejected/);
+  assert.equal(await reconcile(names), true);
+  await f.pool.query(`
+    INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'River') ON CONFLICT DO NOTHING;
+    DELETE FROM legacy_claim_accounts WHERE legacy_username = 'Absent';
+    INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('other', 'NewWriter');
+  `);
   assert.equal((await save("NewWriter", "River")).status, 303);
   assert.match(await read(), /@newwriter/);
+  assert.equal(await reconcile(["river", ...names.slice(1)]), false);
+  assert.equal((await save("OtherName", "Rejected")).status, 422);
+  const unchanged = await read();
+  assert.match(unchanged, /@newwriter/);
+  assert.doesNotMatch(unchanged, /Rejected/);
+  assert.equal(await reconcile(names), true);
   const denied = await save("rIvEr", "Rejected");
   assert.equal(denied.status, 422);
   const alert = await denied.text();
@@ -284,4 +297,36 @@ test("historical reservations flag exact collisions for administrators without r
   assert.match(await summary.text(), /Existing writer[\s\S]*@river/);
   await f.pool.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'NewName')");
   assert.equal((await save("unrelated")).status, 422);
+  const unchanged = await fetch(f.origin + "/en/profile", { headers: { cookie } });
+  assert.match(await unchanged.text(), /@river/);
+});
+
+test("historical reservations are rechecked after a concurrent import releases a waiting profile save", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await f.register("waiting@example.test", "synthetic profile password");
+  await f.pool.query(`
+    INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'Existing');
+    SELECT reconcile_handles(ARRAY['Existing']);
+  `);
+  const importer = await f.pool.connect();
+  try {
+    await importer.query("BEGIN");
+    await importer.query("SELECT account_id FROM global_accounts FOR UPDATE");
+    const pending = f.post("profile", {
+      action: "save", preferred_locale: "en", username: "Incoming", display_name: "Rejected",
+    }, undefined, cookie);
+    const deadline = Date.now() + 5000;
+    while (!(await importer.query("SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))")).rowCount) {
+      assert.ok(Date.now() < deadline, "Profile save did not wait for the account lock");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await importer.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'INCOMING')");
+    await importer.query("COMMIT");
+    assert.equal((await pending).status, 422);
+    const profile = await fetch(f.origin + "/en/profile", { headers: { cookie } });
+    assert.doesNotMatch(await profile.text(), /Rejected|incoming/i);
+  } finally {
+    await importer.query("ROLLBACK");
+    importer.release();
+  }
 });

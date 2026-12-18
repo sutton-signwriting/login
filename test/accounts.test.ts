@@ -488,7 +488,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     assert.equal(await first.getByLabel("Preferred UI language").inputValue(), "en");
     const handle = first.getByLabel("Community Handle");
     const save = first.getByRole("button", { name: "Save", exact: true });
-    for (const invalid of ["Admin", "@writer", "ab", " writer", "Kelvin", "two words", "_writer"]) {
+    for (const invalid of ["HiStoRiCal", "Admin", "@writer", "ab", " writer", "Kelvin", "two words", "_writer"]) {
       await handle.fill(invalid);
       const [response] = await Promise.all([first.waitForNavigation(), save.click()]);
       assert.equal(response?.status(), 422, invalid);

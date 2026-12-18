@@ -83,9 +83,20 @@ export function verificationLink(message: { text: string }) {
   return new URL(message.text.match(/https:\/\/\S+/)![0]);
 }
 
+export async function prepareLegacyWebRole(pool: Pool) {
+  await pool.query(`
+    CREATE ROLE login_web LOGIN;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON global_accounts, account_passwords, account_sessions,
+      pending_registrations, account_attempts, account_recovery_tokens TO login_web;
+  `);
+  await grantLegacyPermissions(pool);
+  return "login_web";
+}
+
 // Exercise the column-level privileges documented for a non-owner runtime role.
 export async function grantLegacyPermissions(owner: Pool) {
   await owner.query(`
+    GRANT SELECT ON handle_reconciliation, historical_handle_names TO login_web;
     REVOKE ALL ON legacy_claim_accounts, legacy_recovery_tokens, legacy_identities,
       legacy_claim_requests, legacy_review_audit FROM login_web;
     GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
