@@ -77,7 +77,7 @@ export async function switchVerifiedEmail(client: PoolClient, accountId: string,
   return result.rows[0].notice_id;
 }
 
-type LegacyAction = "legacy-password" | "legacy-recovery" | "legacy-redeem";
+type LegacyAction = "legacy-password" | "legacy-recovery" | "legacy-redeem" | "reviewMatches" | "confirmMatches";
 
 export async function countAttempt(db: Pick<Pool, "query">, action: AccountAction | LegacyAction,
   dimension: "ip" | "email" | "claimant" | "legacy-username" | "recipient", key: string, now: Date) {
@@ -111,7 +111,8 @@ export class Accounts {
     if (now.getTime() < this.nextCleanup) return;
     this.nextCleanup = now.getTime() + 60_000;
     await this.pool.query("DELETE FROM pending_registrations WHERE expires_at <= $1", [registrationCutoff(now)]);
-    for (const table of ["account_attempts", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens", "legacy_password_proofs"]) {
+    for (const table of ["account_attempts", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens",
+      "legacy_password_proofs", "legacy_email_selections"]) {
       await this.pool.query(`DELETE FROM ${table} WHERE expires_at <= $1`, [now]);
     }
   }

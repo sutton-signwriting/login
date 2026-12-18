@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { lockLiveSession, type AccountSession } from "./accounts.js";
-import { handleError, lockHandle } from "./handles.js";
+import { linkedHandles, lockHandles, needsHandleReview, type HandleOwnership } from "./handles.js";
 import { lockLegacyMembership } from "./legacy-claims.js";
 import { inTransaction, type Database } from "../database.js";
 
@@ -34,16 +34,6 @@ export function sharedProfile(profile: ProfileFields) {
 // Earlier forms accepted arbitrary names. Leave uncertain matches for the holder to resolve.
 const previousNames = new Map([["ASL", "ase"], ["Libras", "bzs"]]);
 
-interface HandleOwnership {
-  collision: boolean;
-  linked: boolean;
-  owner: string | null;
-}
-
-function needsHandleReview({ collision, linked, owner }: HandleOwnership) {
-  return collision || (linked && !owner);
-}
-
 export class Profiles {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -60,23 +50,7 @@ export class Profiles {
   }
 
   async handleChoices(accountId: string) {
-    const { rows } = await this.pool.query<{
-      legacy_username: string; protected_handle: string | null; owner: string | null; collision: boolean;
-    }>(`
-      SELECT i.legacy_username, i.protected_handle, winner.account_id AS owner,
-        EXISTS (SELECT FROM historical_handle_collisions WHERE username = lower(i.legacy_username)) AS collision
-      FROM legacy_identities i LEFT JOIN legacy_identities winner ON winner.protected_handle = lower(i.legacy_username)
-      WHERE i.source = 'sp20' AND i.account_id = $1 ORDER BY i.legacy_username
-    `, [accountId]);
-    const handleChoices = rows.map(({ legacy_username, protected_handle, owner, collision }) => {
-      const error = handleError(legacy_username);
-      let reason;
-      if (error === "invalidHandle") reason = "incompatibleName";
-      else if (error) reason = error;
-      else if (needsHandleReview({ collision, owner, linked: true })) reason = "handleCollision";
-      else if (!protected_handle) reason = owner === accountId ? "sameHandle" : "caseConflict";
-      return { spelling: legacy_username, handle: protected_handle, reason };
-    });
+    const handleChoices = await linkedHandles(this.pool, accountId);
     const active = await this.pool.query("SELECT FROM historical_handle_collisions WHERE account_id = $1 LIMIT 1", [accountId]);
     return { handleChoices, activeCollision: !!active.rowCount };
   }
@@ -94,9 +68,7 @@ export class Profiles {
         const selecting = fields.username && fields.username !== current.username;
         if (selecting) await lockLegacyMembership(db);
         // Lock both ends of a switch in a stable order, including a handle being cleared.
-        for (const handle of [...new Set([current.username, fields.username])].sort()) {
-          if (handle) await lockHandle(db, handle);
-        }
+        await lockHandles(db, [current.username, fields.username]);
         if (!await lockLiveSession(db, token, accountId, this.now)) return "stale";
         if (selecting) {
           const { rows: [selection] } = await db.query<HandleOwnership & {

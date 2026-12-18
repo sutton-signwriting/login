@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { inTransaction, type Database } from "../database.js";
 import { canonicalEmail, countAttempt, lockLiveSession, type AccountSession } from "./accounts.js";
-import { handleError, lockHandle } from "./handles.js";
+import { handleError, linkedHandles, lockHandles } from "./handles.js";
 import { digest, newToken, verificationLifetime } from "./proofs.js";
 
 type EmailChoice = { username: string; action: "link" | "decline" | "later" };
@@ -16,19 +16,22 @@ async function lockLegacyAccounts(db: PoolClient, names: string[], hash?: string
   return rows;
 }
 
+async function lockClaimant(db: PoolClient, id: string) {
+  const { rows: [account] } = await db.query<{ verified_email: string }>(
+    "SELECT verified_email FROM global_accounts WHERE account_id = $1 FOR NO KEY UPDATE", [id]);
+  return account;
+}
+
 // All claim paths lock the holder, exact names, then folded handles in the same
 // order as profile saves. Recheck authority after these waits.
 async function lockClaims(db: PoolClient, names: string[], claimant: string, hash?: string) {
-  const { rows: [account] } = await db.query<{ verified_email: string }>(
-    "SELECT verified_email FROM global_accounts WHERE account_id = $1 FOR NO KEY UPDATE", [claimant]);
+  const account = await lockClaimant(db, claimant);
   if (!account) return;
   const candidates = await lockLegacyAccounts(db, names, hash);
   const claims = candidates.map(candidate => ({
     ...candidate, claimant, handle: handleError(candidate.username) ? null : candidate.username.toLowerCase(),
   }));
-  for (const handle of [...new Set(claims.map(claim => claim.handle))].sort()) {
-    if (handle) await lockHandle(db, handle);
-  }
+  await lockHandles(db, claims.map(claim => claim.handle));
   return { mailbox: account.verified_email, claims };
 }
 
@@ -69,6 +72,10 @@ async function queueRequest(db: PoolClient, username: string, claimant: string, 
     SELECT 'sp20', $1, $2, $3 WHERE NOT EXISTS (
       SELECT 1 FROM legacy_identities WHERE source = 'sp20' AND legacy_username = $1 AND account_id = $2
     ) ${mergeReviewEvidence}`, [username, claimant, evidence]);
+}
+
+function validMailbox(mailbox: string | null): mailbox is string {
+  return !!mailbox && canonicalEmail(mailbox) === mailbox;
 }
 
 async function competingClaims(db: PoolClient, username: string, accountId: string, now: Date) {
@@ -128,27 +135,34 @@ export class LegacyClaims {
     return rows.map(row => row.legacy_username);
   }
 
-  async emailMatches({ id, token }: AccountSession) {
-    const rows = await unclaimedMatches(this.pool, id);
+  async emailMatches({ id, token }: AccountSession, db: Database = this.pool) {
+    const rows = await unclaimedMatches(db, id);
     // Row numbers must continue to mean the exact names displayed, even across imports.
     const version = createHmac("sha256", token).update(JSON.stringify(rows)).digest("hex");
     return { matches: rows, version };
   }
 
-  async reviewMatches(session: AccountSession, version: string, choices: Map<number, "link" | "decline">) {
-    const view = await this.emailMatches(session);
-    if (!view.matches.length || version !== view.version) return;
-    const summary = view.matches.map(({ username }, index) => ({
-      username, action: choices.get(index + 1) ?? "later",
-    }));
-    if (!choices.size || choices.size !== summary.filter(item => item.action !== "later").length) return { ...view, invalid: true };
+  async reviewMatches(session: AccountSession, version: string, choices: Map<number, EmailChoice["action"]>) {
     return inTransaction(this.pool, async db => {
+      const account = await lockClaimant(db, session.id);
+      if (!account) return;
+      await lockLegacyMembership(db);
+      await db.query(`SELECT FROM legacy_claim_accounts WHERE source = 'sp20' AND recovery_mailbox = $1
+        ORDER BY legacy_username FOR UPDATE`, [account.verified_email]);
       if (!await lockLiveSession(db, session.token, session.id, this.now)) return;
+      const view = await this.emailMatches(session, db);
+      if (!view.matches.length || version !== view.version) return;
+      const matches = view.matches.map((row, index) => ({ ...row, choice: choices.get(index + 1) }));
+      if ([...choices.keys()].some(index => index > matches.length) ||
+        !matches.some(row => row.choice === "link" || row.choice === "decline")) {
+        return { version, matches, invalid: true };
+      }
+      const summary: EmailChoice[] = matches.map(({ username, choice }) => ({ username, action: choice ?? "later" }));
       const selection = newToken();
       const sessionHash = digest(session.token);
       await db.query("DELETE FROM legacy_email_selections WHERE session_hash = $1", [sessionHash]);
       await db.query(`INSERT INTO legacy_email_selections (session_hash, selection_hash, mailbox, choices, expires_at)
-        VALUES ($1, $2, $3, $4, $5)`, [sessionHash, digest(selection), view.matches[0].mailbox,
+        VALUES ($1, $2, $3, $4, $5)`, [sessionHash, digest(selection), account.verified_email,
         JSON.stringify(summary), new Date(this.now().getTime() + verificationLifetime)]);
       return { selection, summary };
     });
@@ -167,11 +181,15 @@ export class LegacyClaims {
       if (!pending) return;
       const names = pending.choices.map(item => item.username);
       const locked = await lockClaims(db, names, id);
-      if (!locked || locked.mailbox !== pending.mailbox || !await lockLiveSession(db, token, id, this.now)) return;
+      if (!locked || locked.mailbox !== pending.mailbox) return;
+      // Take the session before its dependent selection, as in review and logout.
+      // The delete can wait for cancellation, so check both deadlines afterward.
+      await db.query("SELECT FROM account_sessions WHERE token_hash = $1 FOR UPDATE", [key[0]]);
+      const { rows: [consumed] } = await db.query<{ expires_at: Date }>(`DELETE FROM legacy_email_selections
+        WHERE session_hash = $1 AND selection_hash = $2 RETURNING expires_at`, key);
+      if (!consumed || !await lockLiveSession(db, token, id, this.now)) return;
       const now = this.now();
-      const consumed = await db.query(`DELETE FROM legacy_email_selections
-        WHERE session_hash = $1 AND selection_hash = $2 AND expires_at > $3`, [...key, now]);
-      if (!consumed.rowCount) return;
+      if (consumed.expires_at <= now) return;
 
       // A new snapshot sees any winner we waited for. Newly imported names
       // belong on the receipt, but were never part of the reviewed actions.
@@ -196,7 +214,11 @@ export class LegacyClaims {
       for (const { username, declined } of remaining.values()) {
         results.push({ username, status: declined ? "matchPrevious" : "matchOutstanding" });
       }
-      return results;
+      const rights = new Map((await linkedHandles(db, id)).map(choice => [choice.spelling, choice]));
+      return results.map(({ username, status }) => {
+        const protection = rights.get(username);
+        return { username, protection, status: protection && status === "matchConflict" ? "matchAlready" : status };
+      });
     });
   }
 
@@ -243,7 +265,7 @@ export class LegacyClaims {
       const mailbox = candidate.recovery_mailbox;
       const owner = await db.query("SELECT 1 FROM legacy_identities WHERE source = 'sp20' AND legacy_username = $1", [username]);
       const now = this.now();
-      if (review || owner.rowCount || !mailbox || canonicalEmail(mailbox) !== mailbox
+      if (review || owner.rowCount || !validMailbox(mailbox)
         || await competingClaims(db, username, accountId, now)) {
         await queueMailboxClaimants(db, username, now);
         await queueRequest(db, username, accountId, evidence);
@@ -278,7 +300,7 @@ export class LegacyClaims {
       const now = this.now();
       if (current.expires_at <= now) return;
       // Both outcomes consume the locked proof, retaining evidence only for non-owners.
-      if (candidate.recovery_mailbox !== current.recipient || !current.recipient || canonicalEmail(current.recipient) !== current.recipient
+      if (candidate.recovery_mailbox !== current.recipient || !validMailbox(current.recipient)
         || await competingClaims(db, username, accountId, now) || !await linkLegacyIdentity(db, candidate, now)) {
         await queueMailboxClaimants(db, username, now);
       }

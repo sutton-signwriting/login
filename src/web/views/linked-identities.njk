@@ -71,10 +71,10 @@
           {% for match in matches %}
             <fieldset>
               <legend><bdi>{{ match.username }}</bdi>{% if match.declined %} · {{ messages.matchPrevious }}{% endif %}</legend>
-              <label><input type="radio" name="choice{{ loop.index }}" value="link">{{ messages.matchLink if matches.length == 1 else messages.matchMine }}</label>
-              <label><input type="radio" name="choice{{ loop.index }}" value="decline">{{ messages.matchDecline }}</label>
+              <label><input type="radio" name="choice{{ loop.index }}" value="link"{% if match.choice == "link" %} checked{% endif %}>{{ messages.matchLink if matches.length == 1 else messages.matchMine }}</label>
+              <label><input type="radio" name="choice{{ loop.index }}" value="decline"{% if match.choice == "decline" %} checked{% endif %}>{{ messages.matchDecline }}</label>
               {% if matches.length > 1 %}
-                <label><input type="radio" name="choice{{ loop.index }}" value="later">{{ messages.matchLater }}</label>
+                <label><input type="radio" name="choice{{ loop.index }}" value="later"{% if match.choice == "later" %} checked{% endif %}>{{ messages.matchLater }}</label>
               {% endif %}
             </fieldset>
           {% endfor %}

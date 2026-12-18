@@ -71,7 +71,10 @@ export async function accountFixture(t: TestContext, withPlaces = false,
       while (mailbox.length < count) await once(delivery, "mail", { signal });
     },
     async [Symbol.asyncDispose]() {
-      await server[Symbol.asyncDispose]();
+      // Chromium can leave an unused preconnection open until browser teardown.
+      const closing = server[Symbol.asyncDispose]();
+      server.closeAllConnections();
+      await closing;
       await pool.end();
     },
   };

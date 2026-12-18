@@ -633,27 +633,15 @@ test("mailbox redemption after a concurrent import links only the requested name
   await f.post("recover-signpuddle", { legacyUsername: "Existing" }, undefined, session);
   await f.waitForMail(2);
   const token = verificationLink(f.mailbox[1]).searchParams.get("token")!;
-  const importer = await f.pool.connect();
-  try {
-    await importer.query("BEGIN");
-    await importer.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
-      VALUES ('sp20', 'Concurrent import', 'shared@example.test')`);
-    let finished = false;
-    const redemption = f.post("verify-signpuddle", { token }, undefined, session).finally(() => { finished = true; });
-    const deadline = Date.now() + 3000;
-    while (!finished && Date.now() < deadline) {
-      const blocked = await importer.query("SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))");
-      if (blocked.rowCount) break;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
+  await withBarrier(f, `INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+    VALUES ('sp20', 'Concurrent import', 'shared@example.test')`, async importer => {
+    const redemption = f.post("verify-signpuddle", { token }, undefined, session);
+    await waitForBlockedWrites(importer, 1);
     await importer.query("COMMIT");
     assert.equal((await redemption).status, 303);
     assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_identities")).rows, [{ legacy_username: "Existing" }]);
     assert.equal((await f.pool.query("SELECT * FROM legacy_claim_requests")).rowCount, 0);
-  } finally {
-    await importer.query("ROLLBACK");
-    importer.release();
-  }
+  });
 });
 
 test("Linked identities starts empty even before completing a profile", async t => {
@@ -951,12 +939,13 @@ test("email confirmation requires the same Verified Email and live session after
   assert.equal(denied.status, 409);
   assert.doesNotMatch(await denied.text() + await identities(f, session), /River/);
   await f.pool.query("UPDATE global_accounts SET verified_email = 'shared@example.test'");
-  for (const reason of ["expired", "revoked"]) {
+  for (const reason of ["expired", "selection wait", "revoked"]) {
     const { decide } = await review();
-    await withBarrier(f, "SELECT FROM legacy_claim_accounts FOR UPDATE", async barrier => {
+    const table = reason === "selection wait" ? "legacy_email_selections" : "legacy_claim_accounts";
+    await withBarrier(f, `SELECT FROM ${table} FOR UPDATE`, async barrier => {
       const submit = decide();
       await waitForBlockedWrites(barrier, 1);
-      if (reason === "expired") f.advance(20 * 60_000);
+      if (reason !== "revoked") f.advance(20 * 60_000);
       else await barrier.query("DELETE FROM account_sessions");
       await barrier.query("COMMIT");
       assert.equal((await submit).status, 409);
@@ -985,8 +974,10 @@ test("Portuguese email matches support skipping, review and live choice counts o
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const group = (name: string) => page.getByRole("group", { name });
     if (!javaScriptEnabled) {
+      await group("Lago").getByLabel("Decidir depois").check();
       await button("Revisar escolhas").click();
       assert.match(await page.getByRole("alert").innerText(), /Escolha pelo menos/);
+      assert.ok(await group("Lago").getByLabel("Decidir depois").isChecked());
       await group("Lago").getByLabel("É minha", { exact: true }).check();
       await page.getByRole("link", { name: "Pular por agora" }).click();
       await page.goto(url);
@@ -1005,4 +996,93 @@ test("Portuguese email matches support skipping, review and live choice counts o
     assert.match(await page.locator("main").innerText(), javaScriptEnabled ? /Nome vinculado Lago/ : /Nome vinculado Rio  Azul/);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   }
+});
+
+test("a claim completed by this holder during review is already linked, not a dispute", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  await seed(f, "River", "synthetic password");
+  const { decide } = await reviewMatches(f, session, { choice1: "link" });
+  const confirm = await prepareConfirmation(f, session, "River");
+  assert.equal((await confirm()).status, 200);
+  const receipt = await (await decide()).text();
+  assert.match(receipt, /Already linked <bdi>River[\s\S]*@river/);
+  assert.doesNotMatch(receipt, /No longer available/);
+});
+
+test("failure to read handle rights cannot leave a claim committed behind an error", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  for (const name of ["Lake", "River"]) await seed(f, name, "old");
+  const { decide } = await reviewMatches(f, session, { choice1: "decline", choice2: "link" });
+  await f.pool.query("REVOKE SELECT ON historical_handle_collisions FROM login_web");
+  assert.equal((await decide()).status, 503);
+  const page = await identities(f, session);
+  assert.match(page, /No SignPuddle 2 accounts linked yet/);
+  assert.doesNotMatch(page, /Previously declined/);
+  await f.pool.query("GRANT SELECT ON historical_handle_collisions TO login_web");
+  assert.match(await (await decide()).text(), /Declined <bdi>Lake[\s\S]*Linked <bdi>River/);
+});
+
+test("review waits for mailbox changes and replaces only the previous review in this session", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  await seed(f, "River", "old");
+  const version = matchField(await identities(f, session), "version");
+  await withBarrier(f, "UPDATE legacy_claim_accounts SET recovery_email = 'other@example.test'", async barrier => {
+    const submit = f.post(route, { action: "reviewMatches", version, choice1: "link" }, undefined, session);
+    await waitForBlockedWrites(barrier, 1);
+    await barrier.query("COMMIT");
+    assert.equal((await submit).status, 409);
+  });
+  await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = 'shared@example.test'");
+  const previous = await reviewMatches(f, session, { choice1: "link" });
+  const current = await reviewMatches(f, session, { choice1: "decline" });
+  assert.equal((await previous.decide()).status, 409);
+  assert.match(await (await current.decide()).text(), /Declined <bdi>River/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+});
+
+test("email match reviews and confirmations each throttle per holder and IP without linking", async t => {
+  await using f = await accountFixture(t);
+  const session = await registerHolder(f, "shared@example.test");
+  await seed(f, "River", "old");
+  const others = [];
+  for (let i = 0; i < 4; i++) others.push(await registerHolder(f, "holder" + i + "@example.test"));
+  const { decide } = await reviewMatches(f, session, { choice1: "link" });
+  for (const action of ["reviewMatches", "confirmMatches"]) {
+    const stale = (cookie: string, ip: string) => f.post(route, { action }, ip, cookie);
+    for (let i = 0; i < 5; i++) {
+      for (const other of others) assert.equal((await stale(other, "192.0.2.2")).status, 409);
+    }
+    assert.equal((await stale(session, "192.0.2.2")).status, 429);
+    for (let i = action === "reviewMatches" ? 1 : 0; i < 5; i++) {
+      assert.equal((await stale(session, "192.0.2." + (10 + i))).status, 409);
+    }
+    assert.equal((await stale(session, "192.0.2.99")).status, 429);
+  }
+  assert.equal((await decide()).status, 429);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+  f.advance(10 * 60_000);
+  assert.match(await (await decide()).text(), /Linked <bdi>River/);
+});
+
+test("the deployed web role can review every choice on a large shared mailbox", async t => {
+  await using f = await accountFixture(t, true, async owner => {
+    await owner.query("CREATE ROLE login_web LOGIN");
+    for (const schema of ["oidc", "site-grants", "operator", "directory", "activity-telemetry"]) {
+      await owner.query(await readFile(`db/${schema}.sql`, "utf8"));
+    }
+    return "login_web";
+  });
+  f.psql(["-v", "web_role=login_web", "-f", "db/web-role.sql"]);
+  const session = await registerHolder(f, "shared@example.test");
+  await f.pool.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+    SELECT 'sp20', 'Name' || n, 'shared@example.test' FROM generate_series(100, 399) n`);
+  const choices = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ["choice" + (i + 1), i ? "decline" : "link"]));
+  const { decide } = await reviewMatches(f, session, choices);
+  const receipt = await (await decide()).text();
+  assert.match(receipt, /Linked <bdi>Name100/);
+  assert.equal(receipt.match(/Declined <bdi>Name/g)?.length, 299);
+  assert.match(await identities(f, session), /Name399<\/bdi>[^<]*Previously declined/);
 });

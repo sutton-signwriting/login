@@ -60,6 +60,7 @@
   "matchOutstanding": "Still unclaimed",
   "matchConflict": "No longer available",
   "matchResults": "Results",
+  "matchAlready": "Already linked",
   "legacyProofStale": "This confirmation is no longer available. Check your linked identities or try again.",
   "legacyProofFailed": "We couldn’t verify that username and password. Try again or request assistance.",
   "legacyClaimResult": "Any usernames you have connected appear below. If yours is missing, check the SignPuddle username and password and try again.",

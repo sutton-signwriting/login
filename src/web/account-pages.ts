@@ -7,7 +7,7 @@ import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import type Provider from "oidc-provider";
 import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
-import { Router, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
+import { Router, urlencoded, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
 import { Accounts, canonicalEmail, hasPassword, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
 import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
@@ -118,7 +118,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   });
-  router.post(routes.filter(path => path !== "/profile"), parseForm, requireFormToken);
+  router.post(routes.filter(path => path !== "/profile" && path !== "/connect-signpuddle"), parseForm, requireFormToken);
+  // A shared mailbox can submit hundreds of independent radio groups.
+  router.post("/connect-signpuddle", urlencoded({ extended: false, limit: "64kb", parameterLimit: 4096 }), requireFormToken);
   router.post("/profile", parseProfileForm, requireFormToken);
 
   function throttle(action: AccountAction): RequestHandler {
@@ -289,14 +291,18 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await currentProfile(request, response);
     if (!current) return;
     const { legacyUsername, password, proof, action } = request.body;
+    if ((action === "reviewMatches" || action === "confirmMatches") &&
+      !await accounts.allowLegacyAttempt(request.ip ?? "", current.id, "", action)) {
+      return page(request, response.status(429), { problem: messages.tooManyAttempts });
+    }
     if (action === "reviewMatches") {
-      const choices = new Map<number, "link" | "decline">();
+      const choices = new Map<number, "link" | "decline" | "later">();
       for (const [key, value] of Object.entries(request.body)) {
         if (!key.startsWith("choice")) continue;
         if (!/^choice[1-9][0-9]*$/.test(key) || (value !== "link" && value !== "decline" && value !== "later")) {
           return page(request, response.status(422), { problem: messages.invalidRequest });
         }
-        if (value !== "later") choices.set(Number(key.slice(6)), value);
+        choices.set(Number(key.slice(6)), value);
       }
       const review = await legacyClaims.reviewMatches(current, validToken(request.body.version), choices);
       if (!review) return page(request, response.status(409), { problem: messages.legacyProofStale });
@@ -306,13 +312,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
       return page(request, response, review);
     }
     if (action === "confirmMatches") {
-      const results = await legacyClaims.confirmMatches(current, validToken(request.body.selection));
-      if (!results) return page(request, response.status(409), { problem: messages.legacyProofStale });
-      const { handleChoices } = await profiles.handleChoices(current.id);
-      const rights = new Map(handleChoices.map(choice => [choice.spelling, choice]));
-      return page(request, response, {
-        receipt: results.map(result => ({ ...result, protection: rights.get(result.username) })),
-      });
+      const receipt = await legacyClaims.confirmMatches(current, validToken(request.body.selection));
+      if (!receipt) return page(request, response.status(409), { problem: messages.legacyProofStale });
+      return page(request, response, { receipt });
     }
     if (action === "cancelMatches") {
       await legacyClaims.cancelMatches(current, validToken(request.body.selection));
@@ -677,7 +679,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/signed-out");
   });
   const failure: ErrorRequestHandler = (error, request, response, _next) => {
-    if (error.type === "entity.too.large") {
+    if (error.type === "entity.too.large" || error.type === "parameters.too.many") {
       return page(request, response.status(413), { problem: messages.accountFormTooLarge });
     }
     page(request, response.status(503), { problem: messages.accountUnavailable });

@@ -276,6 +276,8 @@ CREATE TABLE IF NOT EXISTS legacy_email_selections (
   expires_at timestamptz NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS legacy_selection_expiry ON legacy_email_selections (expires_at);
+
 CREATE TABLE IF NOT EXISTS legacy_password_proofs (
   token_hash bytea PRIMARY KEY,
   source text NOT NULL,
