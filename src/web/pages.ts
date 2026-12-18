@@ -58,6 +58,7 @@ export function createPages(places: Places, directory: Directory, activityMap: A
       const logout = fields.pagePath === "/logout" && !fields.problem;
       const recovery = fields.pagePath === "/recovery-review" || fields.pagePath === "/verify-recovery-mailbox";
       const template = fields.credentials ? "login.njk"
+        : fields.pagePath === "/change-password" ? "change-password.njk"
         : fields.pagePath === "/forgot-password" ? "forgot-password.njk"
         : fields.pagePath === "/verify" ? "verify.njk"
         : recovery ? "lost-mailbox.njk"

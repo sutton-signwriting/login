@@ -4,19 +4,7 @@
 {% elif switching %}{% set localeQuery = "?switch=1" %}{% endif %}
 {% set signup = pagePath == "/signup" %}
 {% set reset = pagePath == "/reset-password" %}
-{% macro passwordField(name, label, show, hide) %}
-  <div class="field">
-    <label for="{{ name }}">{{ label }}</label>
-    <input id="{{ name }}" type="password" name="{{ name }}" dir="ltr" required
-           {% if signup or reset %}autocomplete="new-password" minlength="{{ passwordMinimum }}"{% else %}autocomplete="current-password"{% endif %}>
-    <button type="button" hidden aria-controls="{{ name }}" data-show="{{ show }}" data-hide="{{ hide }}">
-      <svg aria-hidden="true" viewBox="0 0 24 24">
-        <path d="M2 12Q6 5 12 5t10 7q-4 7-10 7T2 12Z"/><circle cx="12" cy="12" r="3.2"/>
-        <path class="slash" d="M3 3l18 18"/>
-      </svg>
-    </button>
-  </div>
-{% endmacro %}
+{% from "password-field.njk" import passwordField %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
   <script defer src="/assets/orbit/password.js"></script>
@@ -52,9 +40,9 @@
             <input id="email" type="email" name="email" value="{{ email }}" dir="ltr" autocomplete="username" spellcheck="false" required>
           </div>
         {% endif %}
-        {{ passwordField("password", messages.newPassword if reset else messages.password, messages.showPassword, messages.hidePassword) }}
+        {{ passwordField("password", messages.newPassword if reset else messages.password, messages.showPassword, messages.hidePassword, passwordMinimum if signup or reset else 0) }}
         {% if signup or reset %}
-          {{ passwordField("confirmation", messages.confirmation, messages.showConfirmation, messages.hideConfirmation) }}
+          {{ passwordField("confirmation", messages.confirmation, messages.showConfirmation, messages.hideConfirmation, passwordMinimum) }}
         {% endif %}
         <button type="submit">{{ title }}</button>
       </form>

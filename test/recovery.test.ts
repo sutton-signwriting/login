@@ -446,3 +446,104 @@ test("an in-flight sign-in checks for credential changes before creating the ses
   assert.equal((await pending).status, 401);
   assert.equal((await login(f, owner, "replacement password")).status, 303);
 });
+
+test("password change opens from Security and replaces only the current credential", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const headers = { cookie: session };
+  await f.post("profile", { action: "skip" }, undefined, session);
+  const home = await fetch(f.origin + "/en/account", { headers });
+  assert.match(await home.text(), /href="\/en\/change-password">Change password/);
+  assert.equal((await login(f, owner)).status, 303);
+  assert.equal((await login(f, owner, replacement)).status, 401);
+  const proof = await changeForm(f, session);
+  const result = await f.post("change-password", { ...change, proof }, undefined, session);
+  assert.equal(result.status, 200);
+  assert.match(await result.text(), /role="status"[^>]*>Your password has been changed/);
+  assert.equal((await login(f, owner)).status, 401);
+  assert.equal((await login(f, owner, replacement)).status, 303);
+});
+
+const replacement = "1234567890ab";
+const change = { currentPassword: original, password: replacement, confirmation: replacement };
+
+async function changeForm(f: Fixture, session: string) {
+  const form = await fetch(f.origin + "/en/change-password", { headers: { cookie: session } });
+  assert.equal(form.status, 200);
+  assert.equal(form.headers.get("cache-control"), "private, no-store");
+  return (await form.text()).match(/name="proof" value="([^"]+)"/)![1];
+}
+
+test("password change rejects forged, invalid and expired forms without returning secrets", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const proof = await changeForm(f, session);
+  const submit = (fields: Record<string, string>, cookie = session) =>
+    f.post("change-password", { ...change, proof, ...fields }, undefined, cookie);
+  const denied = async (response: Response, status: number) => {
+    assert.equal(response.status, status);
+    const body = await response.text();
+    assert.match(body, /role="alert"/);
+    assert.doesNotMatch(body, /synthetic original|1234567890ab|incorrect secret|wrong confirmation/);
+  };
+  assert.equal((await submit({}, "")).headers.get("location"), "/en/login?task=change-password");
+  await denied(await submit({ csrf: "" }), 403);
+  await denied(await submit({}, (await login(f, owner)).headers.getSetCookie()[0].split(";")[0]), 403);
+  await denied(await submit({ currentPassword: "" }), 422);
+  await denied(await submit({ confirmation: "wrong confirmation" }), 422);
+  const short = "1234567890😀";
+  await denied(await submit({ password: short, confirmation: short }), 422);
+  await denied(await submit({ currentPassword: "incorrect secret" }), 401);
+  await denied(await submit({ password: replacement.repeat(500) }), 413);
+  f.advance(2 * 60 * 60_000);
+  assert.equal((await submit({})).headers.get("location"), "/en/login?task=change-password");
+  assert.equal((await login(f, owner)).status, 303);
+});
+
+test("password change throttles current password guesses across IPs", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const proof = await changeForm(f, session);
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    const result = await f.post("change-password", { ...change, proof, currentPassword: "wrong" }, "192.0.2." + attempt, session);
+    assert.equal(result.status, attempt <= 5 ? 401 : 429);
+  }
+  assert.equal((await login(f, owner)).status, 303);
+});
+
+test("only one password change wins and earlier forms and reset links expire", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const proof = await changeForm(f, session);
+  await f.post("forgot-password", { email: owner });
+  const token = lastProof(f);
+  const submit = (currentPassword: string) => f.post("change-password", { ...change, currentPassword, proof }, undefined, session);
+  const results = await Promise.all([submit(original), submit(original)]);
+  assert.equal(results.filter(r => r.status === 200).length, 1);
+  assert.equal(results.filter(r => r.status === 401 || r.status === 403).length, 1);
+  assert.equal((await submit(replacement)).status, 403);
+  assert.equal((await f.post("reset-password", { token, password: original, confirmation: original })).status, 422);
+  assert.equal((await login(f, owner, replacement)).status, 303);
+});
+
+test("a password change waiting on a credential lock rechecks session expiry", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const proof = await changeForm(f, session);
+  const lock = await f.pool.connect();
+  let pending: Promise<Response>;
+  try {
+    await lock.query("BEGIN");
+    await lock.query("SELECT 1 FROM account_passwords FOR UPDATE");
+    pending = f.post("change-password", { ...change, proof }, undefined, session);
+    await waitUntil(async () => (await f.pool.query(`
+      SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%account_passwords%'
+    `)).rowCount === 1);
+    f.advance(2 * 60 * 60_000);
+  } finally {
+    await lock.query("ROLLBACK");
+    lock.release();
+  }
+  assert.equal((await pending).status, 403);
+  assert.equal((await login(f, owner)).status, 303);
+});

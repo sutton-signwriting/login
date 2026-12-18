@@ -54,6 +54,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     "/recovery-review": messages.recoveryReview, "/verify-recovery-mailbox": messages.verifyRecoveryMailbox,
   };
   const titles: Record<string, string> = {
+    "/change-password": messages.changePassword,
     "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
     "/connect-signpuddle": messages.connectSignPuddle, "/recover-signpuddle": messages.recoverSignPuddle,
@@ -92,7 +93,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   };
-  router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password"], (request, response, next) => {
+  router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password"], (request, response, next) => {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
@@ -335,6 +336,23 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (token) await legacyClaims.redeem(current.id, token);
     if (confirmed) response.clearCookie(legacyProofCookie, { path: "/", secure: true });
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
+  });
+
+  router.all("/change-password", async (request, response) => {
+    const session = browserToken(request, sessionCookie);
+    const form = session && await accounts.passwordForm(session);
+    if (!session || !form) return response.redirect(303, signInPath(base, request.path));
+    const { id, proof } = form;
+    if (request.method !== "POST") return page(request, response, { proof });
+    if (request.body.proof !== proof) return page(request, response.status(403), { problem: messages.invalidRequest });
+    const { currentPassword, password, confirmation } = request.body;
+    const error = hasPassword(currentPassword) ? passwordError(password, confirmation) : messages.checkCurrentPassword;
+    if (error) return page(request, response.status(422), { proof, error });
+    const result = await accounts.changePassword(session, id, proof, currentPassword, password);
+    if (result === "limited") return page(request, response.status(429), { proof, error: messages.tooManyAttempts });
+    if (result === "denied") return page(request, response.status(401), { proof, error: messages.checkCurrentPassword });
+    if (result !== "changed") return page(request, response.status(403), { problem: messages.invalidRequest });
+    page(request, response, { notice: messages.passwordChanged });
   });
 
   router.get("/change-email", async (request, response) => {

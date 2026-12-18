@@ -82,6 +82,10 @@ function registrationCutoff(now: Date) {
   return new Date(now.getTime() - (registrationLifetime - verificationLifetime));
 }
 
+function passwordProof(session: string, version: string) {
+  return digest(`change-password:${session}:${version}`).toString("hex");
+}
+
 export class Accounts {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -250,7 +254,7 @@ export class Accounts {
     return result.rowCount === 1;
   }
 
-  async requestEmailChange(accountId: string, recipient: string, password: string) {
+  private async reauthenticate(accountId: string, password: string) {
     const { rows: [account] } = await this.pool.query<{
       verified_email: string; password_hash: string; credential_version: string;
     }>(`
@@ -262,6 +266,43 @@ export class Accounts {
       return { status: "limited" } as const;
     }
     if (!await matchingCredential(account, password)) return { status: "denied" } as const;
+    return { status: "verified", version: account.credential_version } as const;
+  }
+
+  async passwordForm(session: string) {
+    const id = await this.session(session);
+    if (!id) return;
+    const { rows: [account] } = await this.pool.query<{ credential_version: string }>(
+      "SELECT credential_version FROM global_accounts WHERE account_id = $1", [id]);
+    if (account) return { id, proof: passwordProof(session, account.credential_version) };
+  }
+
+  async changePassword(session: string, id: string, proof: string, current: string, password: string) {
+    const auth = await this.reauthenticate(id, current);
+    if (auth.status !== "verified") return auth.status;
+    if (passwordProof(session, auth.version) !== proof) return "stale";
+    const passwordHash = await hashPassword(password);
+    return inTransaction(this.pool, async db => {
+      const account = await db.query(
+        "SELECT 1 FROM global_accounts WHERE account_id = $1 AND credential_version = $2 FOR UPDATE", [id, auth.version]);
+      if (!account.rowCount) return "stale";
+      const credential = await db.query("SELECT 1 FROM account_passwords WHERE account_id = $1 FOR UPDATE", [id]);
+      if (!credential.rowCount) return "stale";
+      const token = digest(session);
+      await db.query("SELECT 1 FROM account_sessions WHERE token_hash = $1 FOR UPDATE", [token]);
+      const live = await db.query(`
+        SELECT 1 FROM account_sessions WHERE token_hash = $1 AND account_id = $3 AND ${liveAccountSession("$2")}
+      `, [token, this.now(), id]);
+      if (!live.rowCount) return "stale";
+      await db.query("UPDATE global_accounts SET credential_version = credential_version + 1 WHERE account_id = $1", [id]);
+      await db.query("UPDATE account_passwords SET password_hash = $2 WHERE account_id = $1", [id, passwordHash]);
+      return "changed";
+    });
+  }
+
+  async requestEmailChange(accountId: string, recipient: string, password: string) {
+    const auth = await this.reauthenticate(accountId, password);
+    if (auth.status !== "verified") return auth;
     if (!await countAttempt(this.pool, "change-email", "email", recipient, this.now())) {
       return { status: "limited" } as const;
     }
@@ -273,7 +314,7 @@ export class Accounts {
       WHERE account_id = $4 AND credential_version = $5 AND NOT EXISTS (
         SELECT 1 FROM global_accounts WHERE verified_email = $2
       )
-    `, [digest(token), recipient, expires, accountId, account.credential_version]);
+    `, [digest(token), recipient, expires, accountId, auth.version]);
     return { status: "accepted", token: proof.rowCount ? token : undefined } as const;
   }
 

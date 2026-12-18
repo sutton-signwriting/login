@@ -1942,3 +1942,53 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   await publicListing(/Corrected Synthetic School[\s\S]*AQ[\s\S]*Updated synthetic classroom use/,
     /<h2 dir="auto">Synthetic School|Moved Synthetic School/);
 });
+
+test("a localized password change keeps the partner identity, Site Grants and Legacy Identities", async t => {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner, { restrictedWebRole: true });
+  await partner.register("login", issuer);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global','*','view')", [subject]);
+  await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20','Synthetic Writer')");
+  await db.query("INSERT INTO legacy_identities VALUES ('sp20','Synthetic Writer',$1)", [subject]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(6000);
+  await page.goto(partner.origin + "/start/login");
+  await signInAndConsent(page);
+  const before = JSON.parse(await page.locator("body").innerText());
+  assert.equal(before.iss, issuer.origin);
+  assert.equal(before.profile.sub, subject);
+  assert.deepEqual(before.profile.site_grants, [{ scope: "global", site: "*", role: "view" }]);
+  await page.goto(issuer.origin + "/pt-BR/account");
+  await page.getByRole("link", { name: "Alterar senha" }).click();
+  const next = "new synthetic password";
+  for (const confirmation of ["different synthetic password", next]) {
+    await page.getByLabel("Senha atual", { exact: true }).fill(password);
+    await page.getByLabel("Nova senha").fill(next);
+    await page.getByLabel("Confirmar senha").fill(confirmation);
+    await page.getByRole("button", { name: "Alterar senha" }).click();
+    if (confirmation !== next) assert.equal(await page.getByRole("alert").innerText(), "As senhas devem ser iguais.");
+  }
+  assert.equal(await page.getByRole("status").innerText(), "Sua senha foi alterada.");
+  await page.goto(issuer.origin + "/en/connect-signpuddle");
+  assert.match(await page.locator("main").innerText(), /Synthetic Writer/);
+
+  const fresh = await browser.newPage({ ignoreHTTPSErrors: true });
+  fresh.setDefaultTimeout(6000);
+  await fresh.goto(partner.origin + "/start/login");
+  await fresh.getByLabel("Email", { exact: true }).fill(email);
+  await fresh.getByLabel("Password", { exact: true }).fill(next);
+  await fresh.getByRole("button", { name: "Sign in" }).click();
+  await fresh.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  const after = JSON.parse(await fresh.locator("body").innerText());
+  assert.equal(after.iss, before.iss);
+  assert.deepEqual(after.profile, before.profile);
+  await fresh.goto(issuer.origin + "/pt-BR/change-password");
+  for (const label of ["Mostrar senha atual", "Mostrar senha", "Mostrar confirmação"]) {
+    await fresh.getByRole("button", { name: label, exact: true }).click();
+  }
+  assert.equal(await fresh.locator('input[type="text"]').count(), 3);
+});
