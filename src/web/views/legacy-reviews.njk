@@ -1,32 +1,64 @@
-{% extends "layout.njk" %}
-{% block content %}
+{% extends "orbit.njk" %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+  <script defer src="/assets/orbit/reviews.js"></script>
+{% endblock %}
+{% block card %}
+<main class="reviews">
   <h1>{{ title }}</h1>
+  {% if problem %}<p role="alert" tabindex="-1" autofocus>{{ problem }}</p>{% endif %}
   {% if authorize %}
     <p>{{ messages.grantRecentAuthentication }}</p>
-    <p><a href="{{ authorize }}">{{ messages.grantAuthenticate }}</a></p>
-  {% elif problem %}
-    <p role="alert">{{ problem }}</p>
-    <p><a href="{{ path }}">{{ title }}</a></p>
-  {% else %}
-    {% if recorded %}<p role="status">{{ messages.legacyDecisionRecorded }}</p>{% endif %}
+    <nav><a class="primary" href="{{ authorize }}">{{ messages.grantAuthenticate }}</a></nav>
+  {% elif receipt %}
+    <h2 role="status">{{ messages.legacyDecisionRecorded }}</h2>
+    <p><bdi>{{ receipt.username }}</bdi> · {{ messages.reviewOutcomes[receipt.outcome] }}</p>
+    <p>{{ messages.reviewRequester }} <bdi>{{ receipt.claimant }}</bdi></p>
+  {% elif cases %}
+    {% if not preview %}<p>{{ cases.length }} {{ messages.pendingCount }}</p>{% endif %}
     {% for case in cases %}
       <form method="post" action="{{ path }}">
-        <fieldset>
-          <legend><bdi>{{ case.legacy_username }}</bdi></legend>
-          <p>{{ messages.accountUuid }} <bdi>{{ case.account_id }}</bdi></p>
-          {% if case.owner %}<p>{{ messages.legacyExistingOwner }} <bdi>{{ case.owner }}</bdi></p>{% endif %}
-          {% if case.evidence %}<blockquote>{{ case.evidence }}</blockquote>{% endif %}
-          {% if case.last_assessment %}<p>{{ messages.legacyPreviousAssessment }}</p><blockquote>{{ case.last_assessment }}</blockquote>{% endif %}
+        <section>
+          <h2><bdi>{{ case.legacy_username }}</bdi></h2>
+          <h3>{{ messages.reviewRequester }}</h3>
+          <bdi>{{ case.account_id }}</bdi>
+          <h3>{{ messages.reviewChecks }}</h3>
+          <p>{{ messages.reviewUnclaimed }}</p>
+          <p>{{ messages.reviewMatch if case.mailbox_match else messages.reviewNoMatch }}</p>
+          <h3>{{ messages.reviewEvidence }}</h3>
+          <p dir="auto">{{ case.evidence or messages.reviewMissing }}</p>
+          {% if case.last_assessment %}
+            <h3>{{ messages.legacyPreviousAssessment }}</h3>
+            <p dir="auto">{{ case.last_assessment }}</p>
+          {% endif %}
+        </section>
+        <section>
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="caseId" value="{{ case.case_id }}">
-          <input type="hidden" name="revision" value="{{ case.revision }}">
-          <p><label>{{ messages.legacyAssessment }} <textarea name="assessment" maxlength="1000" required></textarea></label></p>
-          <button name="outcome" value="unresolved">{{ messages.legacyUnresolved }}</button>
-          <button name="outcome" value="denied">{{ messages.legacyDeny }}</button>
-          <button name="outcome" value="approved">{{ messages.legacyApprove }}</button>
-        </fieldset>
+          {% if preview %}
+            <input type="hidden" name="reference" value="{{ preview.reference }}">
+            <h2>{{ messages.reviewOutcomes[preview.outcome] }}</h2>
+            <p>{{ messages.reviewEffects[preview.outcome] }}</p>
+            <h3>{{ messages.legacyAssessment }}</h3>
+            <p dir="auto">{{ preview.assessment }}</p>
+            <button type="submit" name="action" value="confirm">{{ messages.reviewConfirm }}</button>
+            <button name="action" value="cancel">{{ messages.cancelLegacy }}</button>
+          {% else %}
+            <input type="hidden" name="caseId" value="{{ case.case_id }}">
+            <input type="hidden" name="revision" value="{{ case.revision }}">
+            <label for="assessment-{{ case.case_id }}">{{ messages.legacyAssessment }}</label>
+            <textarea id="assessment-{{ case.case_id }}" name="assessment" maxlength="1000" rows="5" dir="auto" required>{% if invalid.caseId == case.case_id %}{{ invalid.assessment }}{% endif %}</textarea>
+            <p>{{ messages.reviewPrivate }} <output></output></p>
+            {% for outcome in ["unresolved", "denied", "approved"] %}
+              <button name="outcome" value="{{ outcome }}"{% if outcome == "approved" %} type="submit"{% endif %}{% if invalid.caseId == case.case_id and invalid.outcome == outcome %} aria-current="true"{% endif %}>{{ messages.reviewOutcomes[outcome] }}</button>
+            {% endfor %}
+          {% endif %}
+        </section>
       </form>
     {% else %}<p>{{ messages.legacyNoCases }}</p>{% endfor %}
   {% endif %}
-  <p><a href="{{ base }}/account">{{ messages.account }}</a></p>
+  <nav>
+    {% if problem or receipt %}<a href="{{ path }}">{{ title }}</a>{% endif %}
+    <a href="{{ base }}/account">{{ messages.account }}</a>
+  </nav>
+</main>
 {% endblock %}

@@ -56,6 +56,7 @@ ALTER TABLE account_sessions ADD COLUMN IF NOT EXISTS device text;
 -- Only the last signup receipt, for translating results without replaying the claim.
 ALTER TABLE account_sessions ADD COLUMN IF NOT EXISTS signup_receipt jsonb;
 ALTER TABLE account_sessions ADD COLUMN IF NOT EXISTS assistance_draft jsonb;
+ALTER TABLE account_sessions ADD COLUMN IF NOT EXISTS assistance_review jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS session_reference ON account_sessions (reference);
 CREATE INDEX IF NOT EXISTS holder_sessions ON account_sessions (account_id);
 CREATE INDEX IF NOT EXISTS session_expiry ON account_sessions (expires_at);

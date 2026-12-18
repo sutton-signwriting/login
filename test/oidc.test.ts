@@ -1768,13 +1768,13 @@ test("a remembered partner session accepts fresh authentication after the issuer
 });
 
 async function readBlockedQueue(db: Pool, page: Page, url: string,
-  block: (lock: PoolClient) => Promise<unknown>, whileBlocked?: () => Promise<void>) {
+  block: (lock: PoolClient) => Promise<unknown>, whileBlocked?: () => Promise<void>, form?: Record<string, string>) {
   const lock = await db.connect();
   try {
     await lock.query("BEGIN");
     await block(lock);
     const { rows: [{ pid }] } = await lock.query("SELECT pg_backend_pid() AS pid");
-    const queued = page.request.get(url);
+    const queued = form ? page.request.post(url, { form }) : page.request.get(url);
     await until(async () => {
       const { rows: [{ waiting }] } = await db.query(`SELECT EXISTS (
         SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
@@ -1827,6 +1827,7 @@ test("legacy reviews require recent authentication and current global Login auth
   assert.equal(new URL(page.url()).pathname, new URL(url).pathname);
   assert.equal(new URL(page.url()).searchParams.has("error"), false);
   const form = (name: string) => page.locator("form").filter({ hasText: name });
+  assert.equal(await form("Claimed elsewhere").count(), 0);
   const first = form("ApproveMe");
   const fields = {
     csrf: await first.locator("[name=csrf]").inputValue(),
@@ -1859,11 +1860,34 @@ test("legacy reviews require recent authentication and current global Login auth
   await page.goto(url);
   await page.getByRole("link", { name: "Confirm sign-in" }).click();
   await enterCredentials(page, reviewerEmail);
-  async function decide(name: string, outcome: string, assessment: string) {
+  async function preview(name: string, outcome: string, assessment: string) {
     await form(name).getByLabel("Evidence assessment").fill(assessment);
     await form(name).locator('button[value="' + outcome + '"]').click();
   }
+  async function decide(name: string, outcome: string, assessment: string) {
+    await preview(name, outcome, assessment);
+    assert.equal(await page.locator("[value=confirm]").count(), 1);
+    await page.locator("[value=confirm]").click();
+    if (await page.locator("[role=alert]").count()) return;
+    assert.match(await page.locator("main").innerText(), /Review decision recorded/);
+    assert.ok((await page.locator("main").innerText()).includes(name));
+    await page.getByRole("link", { name: "Assistance reviews" }).click();
+  }
+  await page.goto(issuer.origin + "/pt-BR/admin/legacy-claims");
+  await form("ApproveMe").locator("textarea").fill("Registro independente");
+  await form("ApproveMe").getByRole("button", { name: "Manter pendente" }).click();
+  assert.match(await page.locator("main").innerText(), /O pedido continua aberto/);
+  await page.locator("[value=cancel]").click();
+  await page.goto(url);
+  await preview("ApproveMe", "approved", "Independent records match");
+  assert.equal((await db.query("SELECT FROM legacy_review_audit")).rowCount, 0);
+  assert.match(await page.locator("main").innerText(), /Community Handle/);
+  const confirmation = { csrf: await page.locator("[name=csrf]").inputValue(),
+    reference: await page.locator("[name=reference]").inputValue(), action: "confirm" };
+  await page.locator("[value=cancel]").click();
+  assert.equal((await page.request.post(url, { form: confirmation })).status(), 409);
   await decide("ApproveMe", "unresolved", "More evidence needed");
+  assert.match(await form("ApproveMe").innerText(), /Previous assessment[\s\S]*More evidence needed/);
   assert.equal((await db.query("SELECT * FROM legacy_identities WHERE account_id = $1", [subject])).rowCount, 0);
   assert.equal((await post()).status(), 409);
   // If an assessment cannot be recorded, the pending case, hash and ownership survive for retry.
@@ -1890,11 +1914,22 @@ test("legacy reviews require recent authentication and current global Login auth
   assert.deepEqual((await db.query("SELECT account_id, protected_handle FROM legacy_identities WHERE protected_handle IS NOT NULL")).rows,
     [{ account_id: subject, protected_handle: "approveme" }]);
   await decide("Deny me", "denied", "Records belong to another contributor");
-  await decide("Claimed elsewhere", "approved", "Reviewed competing records");
-  const audit = await db.query("SELECT outcome, assessment, claimant, reviewer, evidence FROM legacy_review_audit ORDER BY event_id");
+  assert.match(await page.locator("main").innerText(), /0 pending[\s\S]*no pending SignPuddle claims/);
+  const requester = await browser.newPage({ ignoreHTTPSErrors: true });
+  await requester.goto(issuer.origin + "/en/login");
+  await enterCredentials(requester);
+  const status = await (await requester.request.get(issuer.origin + "/en/connect-signpuddle")).text();
+  assert.match(status, /Deny me[\s\S]*Not approved/);
+  assert.match(status, /SignPuddle 2 accounts \(1\)[\s\S]*ApproveMe/);
+  assert.doesNotMatch(status, /Records belong|More evidence needed|Verified independent records|Synthetic contribution details/);
+
+  const audit = await db.query("SELECT case_id, recorded_at, outcome, assessment, claimant, reviewer, evidence FROM legacy_review_audit ORDER BY event_id");
+  assert.equal(audit.rows[0].case_id, fields.caseId);
+  assert.equal(audit.rows[1].case_id, fields.caseId);
+  assert.ok(audit.rows.every(r => r.recorded_at.getTime() === clock + 901_000));
   assert.deepEqual(audit.rows.map(r => [r.outcome, r.assessment]), [
     ["unresolved", "More evidence needed"], ["approved", "Verified independent records"],
-    ["denied", "Records belong to another contributor"], ["conflict", "Reviewed competing records"],
+    ["denied", "Records belong to another contributor"],
   ]);
   assert.ok(audit.rows.every(r => r.claimant === subject && r.reviewer === reviewer && r.evidence === "Synthetic contribution details"));
   assert.deepEqual((await db.query(`SELECT legacy_username, account_id, password_md5 IS NULL AS cleared FROM legacy_claim_accounts
@@ -1902,6 +1937,84 @@ test("legacy reviews require recent authentication and current global Login auth
     [{ legacy_username: "ApproveMe", account_id: subject, cleared: true },
       { legacy_username: "Claimed elsewhere", account_id: reviewer, cleared: true },
       { legacy_username: "Deny me", account_id: null, cleared: false }]);
+});
+
+test("legacy reviews stop stale confirmations after evidence, authority, authentication or ownership changes", async t => {
+  const clock = Date.now();
+  const issuer = await issuerFixture(t, discoveryPartner, { clock, restrictedWebRole: true });
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const claimant = "22222222-2222-4222-8222-222222222222";
+  await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [subject]);
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1,'other@example.test','en')", [claimant]);
+  const grant = () => db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global','*','admin')", [subject]);
+  await grant();
+  await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username, password_md5) VALUES ('sp20','InkRiver',md5('synthetic'))");
+  await db.query(`INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence, manual_assistance)
+    VALUES ('sp20','InkRiver',$1,'Own evidence',true), ('sp20','InkRiver',$2,'Workshop records',true)`, [subject, claimant]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  const url = issuer.origin + "/en/admin/legacy-claims";
+  await page.goto(url);
+  await enterCredentials(page);
+  await page.getByRole("link", { name: "Confirm sign-in" }).click();
+  await enterCredentials(page);
+  assert.doesNotMatch(await page.content(), /Own evidence/);
+  const { rows: [own] } = await db.query("SELECT case_id, revision FROM legacy_claim_requests WHERE account_id = $1", [subject]);
+  const csrf = await page.locator("[name=csrf]").inputValue();
+  const self = await page.request.post(url, { form: { csrf, caseId: own.case_id, revision: own.revision,
+    outcome: "approved", assessment: "Own assessment" } });
+  assert.equal(self.status(), 403);
+  assert.doesNotMatch(await self.text(), /Own evidence/);
+
+  async function preview() {
+    await page.goto(issuer.origin + "/pt-BR/admin/legacy-claims");
+    const sections = page.locator("form section");
+    assert.equal(await sections.count(), 2);
+    const evidence = sections.first();
+    const actions = sections.last();
+    assert.equal((await evidence.boundingBox())!.y, (await actions.boundingBox())!.y);
+    await page.setViewportSize({ width: 360, height: 720 });
+    const box = (await evidence.boundingBox())!;
+    assert.ok((await actions.boundingBox())!.y >= box.y + box.height);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator("textarea").fill("Atlas");
+    assert.equal(await page.locator("output").textContent(), "5 / 1000");
+    await page.getByRole("button", { name: "Aprovar e vincular" }).click();
+    assert.equal(await page.getByRole("button", { name: "Confirmar decisão" }).count(), 1);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    return { csrf: await page.locator("[name=csrf]").inputValue(), action: "confirm",
+      reference: await page.locator("[name=reference]").inputValue() };
+  }
+  const stale = await preview();
+  await db.query("UPDATE legacy_claim_requests SET evidence = 'Revised notes', revision = gen_random_uuid() WHERE account_id = $1", [claimant]);
+  assert.equal((await page.request.post(url, { form: stale })).status(), 409);
+  const waiting = await preview();
+  const forbidden = await readBlockedQueue(db, page, url,
+    lock => lock.query("DELETE FROM site_grants WHERE account_id = $1", [subject]), undefined, waiting);
+  assert.equal(forbidden.status(), 403);
+  assert.doesNotMatch(await forbidden.text(), /Revised notes|InkRiver|Atlas/);
+  await grant();
+  const expired = await preview();
+  await issuer.setTime(clock + 901_000);
+  assert.equal((await page.request.post(url, { form: expired })).status(), 403);
+  await page.goto(url);
+  await page.getByRole("link", { name: "Confirm sign-in" }).click();
+  await enterCredentials(page);
+  assert.equal((await page.request.post(url, { form: expired })).status(), 409);
+  const competing = await preview();
+  await page.goto(issuer.origin + "/en/connect-signpuddle");
+  await page.locator("[name=legacyUsername]").fill("InkRiver");
+  await page.locator("[name=password]").fill("synthetic");
+  await page.locator("form:has([name=password]) [type=submit]").click();
+  await page.locator("[value=confirm]").click();
+  assert.equal((await page.request.post(url, { form: competing })).status(), 409);
+  assert.deepEqual((await db.query("SELECT account_id, protected_handle FROM legacy_identities")).rows,
+    [{ account_id: subject, protected_handle: "inkriver" }]);
+  assert.equal((await db.query("SELECT FROM legacy_review_audit")).rowCount, 0);
+  assert.doesNotMatch(await (await page.request.get(url)).text(), /InkRiver|Revised notes/);
+  assert.doesNotMatch(await (await page.request.get(issuer.origin + "/en/account")).text(), /1 pending/);
 });
 
 test("Directory Entry review, correction and jurisdiction changes work without JavaScript", async t => {

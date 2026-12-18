@@ -311,7 +311,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
   }
 
   async function linkedIdentities(id: string) {
-    return { identities: await legacyClaims.usernames(id), pending: await legacyClaims.pendingAssistance(id) };
+    return { identities: await legacyClaims.usernames(id), pending: await legacyClaims.pendingAssistance(id),
+      denied: await legacyClaims.deniedAssistance(id) };
   }
 
   router.get("/connect-signpuddle", async (request, response) => {
@@ -377,7 +378,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
       if (!decidedUsername) return page(request, response.status(409), { problem: messages.legacyProofStale });
       const { handleChoices } = await profiles.handleChoices(current.id);
       return page(request, response, {
-        pending: await legacyClaims.pendingAssistance(current.id),
+        pending: await legacyClaims.pendingAssistance(current.id), denied: await legacyClaims.deniedAssistance(current.id),
         decidedUsername, canceled: action === "cancel", identities: handleChoices.map(choice => choice.spelling),
         protection: handleChoices.find(choice => choice.spelling === decidedUsername),
       });

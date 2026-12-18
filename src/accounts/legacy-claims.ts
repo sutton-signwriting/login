@@ -132,6 +132,11 @@ async function unclaimedMatches(db: Database, id: string, mailbox?: string) {
   return rows;
 }
 
+export const unclaimedRequests = `FROM legacy_claim_requests r
+  WHERE r.source = 'sp20' AND NOT EXISTS (
+    SELECT FROM legacy_identities i WHERE i.source = r.source AND i.legacy_username = r.legacy_username
+  )`;
+
 export class LegacyClaims {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -189,10 +194,22 @@ export class LegacyClaims {
     return rows.map(row => row.legacy_username);
   }
 
+  async deniedAssistance(accountId: string) {
+    const { rows } = await this.pool.query<{ legacy_username: string }>(`
+      SELECT DISTINCT a.legacy_username FROM legacy_review_audit a
+      WHERE a.source = 'sp20' AND a.claimant = $1 AND a.outcome = 'denied'
+        AND NOT EXISTS (SELECT FROM legacy_claim_requests r WHERE r.source = a.source
+          AND r.legacy_username = a.legacy_username AND r.account_id = a.claimant)
+        AND NOT EXISTS (SELECT FROM legacy_identities i WHERE i.source = a.source
+          AND i.legacy_username = a.legacy_username AND i.account_id = a.claimant)
+      ORDER BY a.legacy_username
+    `, [accountId]);
+    return rows.map(row => row.legacy_username);
+  }
+
   async pendingReviewsForOthers(reviewer: string) {
     const { rows: [row] } = await this.pool.query<{ pending: number }>(`
-      SELECT count(*)::int AS pending FROM legacy_claim_requests
-      WHERE source = 'sp20' AND account_id <> $1
+      SELECT count(*)::int AS pending ${unclaimedRequests} AND r.account_id <> $1
     `, [reviewer]);
     return row.pending;
   }
