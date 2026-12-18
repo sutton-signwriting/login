@@ -1,4 +1,5 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { digest } from "../accounts/proofs.js";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { parseCookie } from "cookie";
 import { urlencoded, type Request, type Response } from "express";
 
@@ -18,9 +19,18 @@ export function browserToken(request: Pick<Request, "headers">, name: string) {
   return token && tokenPattern.test(token) ? token : undefined;
 }
 
-export function formToken(request: Request, response: Response) {
+export function loginBinding(request: Pick<Request, "headers">) {
+  const token = browserToken(request, sessionCookie);
+  return token ? digest(token).toString("hex") : null;
+}
+
+function bindToken(token: string, interaction?: string) {
+  return interaction ? createHmac("sha256", token).update(interaction).digest("hex") : token;
+}
+
+export function formToken(request: Request, response: Response, interaction?: string) {
   const existing = browserToken(request, cookieName(request));
-  if (existing) return existing;
+  if (existing) return bindToken(existing, interaction);
 
   const token = randomBytes(32).toString("hex");
   response.cookie(cookieName(request), token, {
@@ -29,16 +39,16 @@ export function formToken(request: Request, response: Response) {
     sameSite: "strict",
     secure: request.secure,
   });
-  return token;
+  return bindToken(token, interaction);
 }
 
-export function hasValidFormToken(request: Request) {
+export function hasValidFormToken(request: Request, interaction?: string) {
   const expected = browserToken(request, cookieName(request));
   const submitted: unknown = request.body?.csrf;
   return expected !== undefined &&
     typeof submitted === "string" &&
     tokenPattern.test(submitted) &&
-    timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(submitted, "hex"));
+    timingSafeEqual(Buffer.from(bindToken(expected, interaction), "hex"), Buffer.from(submitted, "hex"));
 }
 
 export function uuid(value: unknown) {

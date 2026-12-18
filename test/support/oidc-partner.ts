@@ -1,6 +1,7 @@
 // Synthetic confidential partner. Only opaque transaction and session handles reach the browser.
 import { decodeJwt } from "jose";
 import { partnerLogout } from "../../src/partner/logout.js";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
@@ -17,7 +18,18 @@ import * as oidc from "openid-client";
 import { httpsOrigin } from "./oidc-https.js";
 import { partnerDrafts } from "./partner-drafts.js";
 
-type ContinuedAuthorization = { sessionId: string; purpose: "step-up" | "silent" | "renew-access" };
+type EntryRequest = { purpose: "save"; id: string; sessionId: string; channel?: string };
+
+function returnToEntry(res: ExpressResponse, entry: EntryRequest) {
+  const path = "/reader/" + entry.id;
+  if (!entry.channel) return res.redirect(303, path);
+  res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" }).send(
+    `<a href="${path}">Return to Entry</a><script>
+      new BroadcastChannel("${entry.channel}").postMessage("finished");
+      window.close();
+    </script>`);
+}
+type ContinuedAuthorization = EntryRequest | { sessionId: string; purpose: "step-up" | "silent" | "renew-access" };
 
 function sessionId(req: Request) {
   return parseCookie(req.headers.cookie ?? "")["__Host-partner"] ?? "";
@@ -98,7 +110,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     const nonce = oidc.randomNonce();
     const transaction = randomUUID();
     pending.set(transaction, { config, verifier, state, nonce, continuation });
-    res.cookie("__Host-transaction", transaction, cookie).redirect(303, oidc.buildAuthorizationUrl(config, {
+    const parameters = {
       ...(typeof req.query.lang === "string" ? { ui_locales: req.query.lang } : {}),
       ...(continuation?.purpose === "step-up" ? { max_age: String(recentAuthenticationAge) } : {}),
       ...(continuation?.purpose === "silent" ? { prompt: "none" } : {}),
@@ -107,8 +119,35 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
         ...(!continuation && req.query.renew === "yes" ? ["offline_access"] : [])].join(" "),
       redirect_uri: origin + "/callback", response_type: "code", state, nonce,
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier), code_challenge_method: "S256",
-    }).href);
+    };
+    const url = continuation?.purpose === "save"
+      ? await oidc.buildAuthorizationUrlWithPAR(config, {
+        ...parameters, signpuddle: "save:" + continuation.id, scope: "openid profile offline_access remember_session", prompt: "consent",
+      }) : oidc.buildAuthorizationUrl(config, parameters);
+    res.cookie("__Host-transaction", transaction, cookie).redirect(303, url.href);
   }
+  app.get("/entry-window.js", (_req, res) => res.sendFile(fileURLToPath(new URL("./entry-window.js", import.meta.url))));
+  app.get("/reader/:id", async (req, res) => {
+    const { id } = req.params;
+    if (!/^[1-9][0-9]{0,15}$/.test(id)) return res.sendStatus(404);
+    const session = await sessions.use(sessionId(req), "user");
+    res.set("Cache-Control", "no-store").send(`<style>
+      dialog::backdrop { background: #17123d99; backdrop-filter: blur(4px) }
+      dialog { margin-bottom: 12px; border: none; border-radius: 12px }
+      main { padding: 3rem; font: 20px system-ui; color: #211e42 }
+    </style><main><h1>Entry ${id}</h1><p>River</p>
+      <button id="save" ${session ? "" : "hidden"}>Save to account</button>
+      <a href="/reader/${id}/start" ${session ? "hidden" : ""}>Sign in to save</a></main>
+      <dialog><form method="dialog">Continue in Login · <a href="/reader/${id}/start">Use this tab</a>
+        <button>Keep reading</button></form></dialog>
+      <script type="module" src="/entry-window.js"></script>`);
+  });
+  app.get("/reader/:id/start", (req, res) => {
+    const channel = req.query.window;
+    if (channel !== undefined && (typeof channel !== "string" || !/^[a-f0-9-]{36}$/.test(channel))) return res.sendStatus(400);
+    return authorize(req, res, issuers.get("login")!,
+      { purpose: "save", id: req.params.id, sessionId: sessionId(req), channel });
+  });
   app.get("/start/:issuer", (req, res) => authorize(req, res, issuers.get(req.params.issuer)!));
 
   app.get("/callback", async (req, res) => {
@@ -116,6 +155,8 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     const binding = pending.get(transaction);
     pending.delete(transaction);
     if (!binding) return res.sendStatus(400);
+    const entry = binding.continuation?.purpose === "save" ? binding.continuation : undefined;
+    if (entry && sessionId(req) !== entry.sessionId) return res.sendStatus(403);
     try {
       const { config, verifier, state, nonce, continuation } = binding;
       const tokens = await oidc.authorizationCodeGrant(config, new URL(req.originalUrl, origin), {
@@ -129,7 +170,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       const access = { accessToken: tokens.access_token, accessExpiresAt: Math.min(exp, now + (tokens.expires_in ?? 0)) };
       const authorization = { issuer: iss, clientId: config.clientMetadata().client_id, sub, sid,
         accessExpiresAt: access.accessExpiresAt };
-      if (continuation) {
+      if (continuation && continuation.purpose !== "save") {
         if (sessionId(req) !== continuation.sessionId) return res.sendStatus(403);
         const session = await sessions.use(continuation.sessionId, "background", (state, renewable) => {
           if (continuation.purpose === "step-up") {
@@ -149,8 +190,13 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       accounts.set(reference, account);
       const session = await sessions.open({ ...timing, ...access, ...authorization, account }, tokens.refresh_token);
       const persistence = remembered ? { maxAge: (signedInAt + rememberedLimits.absolute - now) * 1000 } : {};
-      res.cookie("__Host-partner", session, { ...cookie, ...persistence }).redirect(303, "/account");
-    } catch {
+      res.cookie("__Host-partner", session, { ...cookie, ...persistence });
+      if (entry) return returnToEntry(res, entry);
+      res.redirect(303, "/account");
+    } catch (error) {
+      if (entry && error instanceof oidc.AuthorizationResponseError && error.error === "access_denied") {
+        return returnToEntry(res, entry);
+      }
       res.sendStatus(400);
     }
   });

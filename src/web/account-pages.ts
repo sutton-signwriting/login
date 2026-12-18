@@ -7,6 +7,7 @@ import type { adminPage } from "./admin-page.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import type Provider from "oidc-provider";
+import type { Pool } from "pg";
 import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { Router, urlencoded, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
@@ -48,7 +49,7 @@ export interface AccountPageServices {
   origin: string | undefined;
   sendMail: SendMail;
   notices: EmailChangeNotices;
-  administration?: { issuer: Provider; grants: DelegatedGrants; reviews: LegacyReviews };
+  administration?: { issuer: Provider; pool: Pool; grants: DelegatedGrants; reviews: LegacyReviews };
 }
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
@@ -116,7 +117,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     next();
   };
   router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password",
-    "/change-email", "/verify-email-change", "/sessions"], (request, response, next) => {
+    "/change-email", "/verify-email-change", "/sessions", "/partner/:uid"], (request, response, next) => {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
@@ -271,22 +272,23 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/connect-signpuddle" + signupQueries.offer);
   });
 
-  async function signIn(request: Request, response: Response) {
+  async function signIn(request: Request, requiredAccount?: string) {
     const email = canonicalEmail(request.body.email);
     const password = request.body.password;
-    const token = email && typeof password === "string" && password && await accounts.signIn(email, password, deviceLabel(request));
-    if (!token) return;
-    setSession(response, token);
-    return token;
+    const token = email && typeof password === "string" && password && await accounts.signIn(email, password, deviceLabel(request), requiredAccount);
+    return token || undefined;
   }
   router.post("/login", throttle("login"), async (request, response) => {
-    if (!await signIn(request, response)) {
+    const token = await signIn(request);
+    if (!token) {
       return page(request, response.status(401), { error: messages.signInFailed });
     }
+    setSession(response, token);
     const task = returnTask(request);
     response.redirect(303, base + "/" + (task || "account"));
   });
-  if (issuer) router.use("/partner/:uid", partnerInteraction(issuer, accounts, profiles, locale, signIn, messages, render));
+  if (administration) router.use("/partner/:uid", partnerInteraction(
+    administration, accounts, profiles, locale, { signIn, setSession }, messages, render));
   async function currentProfile(request: Request, response: Response) {
     const token = browserToken(request, sessionCookie);
     const id = token && await accounts.session(token);

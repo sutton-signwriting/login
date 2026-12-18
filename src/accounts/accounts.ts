@@ -415,17 +415,17 @@ export class Accounts {
     `, [email, contact, this.now(), digest(email)]);
   }
 
-  async signIn(email: string, password: string, device: string) {
-    const result = await this.pool.query<{ account_id: string; password_hash: string; credential_version: string }>(`
+  async signIn(email: string, password: string, device: string, requiredAccount?: string) {
+    const result = await tokenDatabase(this.pool).query<{ account_id: string; password_hash: string; credential_version: string }>(`
       SELECT account_id, password_hash, credential_version FROM global_accounts JOIN account_passwords USING (account_id)
       WHERE verified_email = $1
     `, [email]);
     const credential = await matchingCredential(result.rows[0], password);
-    if (!credential) return;
-    return this.createSession(this.pool, credential, device);
+    if (!credential || (requiredAccount && credential.account_id !== requiredAccount)) return;
+    return this.createSession(tokenDatabase(this.pool), credential, device);
   }
 
-  private async createSession(db: Pick<Pool, "query">, credential: { account_id: string; credential_version: string }, device: string) {
+  private async createSession(db: Database, credential: { account_id: string; credential_version: string }, device: string) {
     const token = newToken();
     const now = this.now();
     const session = await db.query(`
@@ -441,8 +441,16 @@ export class Accounts {
       ? `SELECT account_id FROM account_sessions WHERE ${live}`
       : `UPDATE account_sessions SET last_activity = GREATEST(last_activity, $2::timestamptz)
          WHERE ${live} RETURNING account_id`;
-    const result = await this.pool.query<{ account_id: string }>(query, [digest(token), this.now()]);
+    const result = await tokenDatabase(this.pool).query<{ account_id: string }>(query, [digest(token), this.now()]);
     return result.rows[0]?.account_id;
+  }
+
+  async sessionAuthentication(token: string) {
+    const { rows: [session] } = await tokenDatabase(this.pool).query<{ account_id: string; expires_at: Date }>(`
+      SELECT account_id, expires_at FROM account_sessions WHERE token_hash = $1 AND ${liveAccountSession("$2")}
+    `, [digest(token), this.now()]);
+    // createSession sets an absolute deadline. Reuse must never advance auth_time.
+    if (session) return { accountId: session.account_id, ts: Math.floor((session.expires_at.getTime() - sessionLifetime) / 1000) };
   }
 
   async activeSessions(token: string, id: string) {

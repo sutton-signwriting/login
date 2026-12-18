@@ -40,6 +40,7 @@ type FixturePartner = { origin: string; backchannelLogoutUri: string };
 const discoveryPartner = { origin: "https://partner.example.test", backchannelLogoutUri: "http://127.0.0.1:1/logout" };
 
 interface IssuerOptions {
+  site?: string;
   host?: string;
   clock?: number;
   allowRenewal?: boolean;
@@ -49,7 +50,7 @@ interface IssuerOptions {
 }
 
 async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner,
-  { host = "127.0.0.1", clock, allowRenewal = false, second, restrictedWebRole = false, gated = false }: IssuerOptions = {}) {
+  { site = "partner.example.test", host = "127.0.0.1", clock, allowRenewal = false, second, restrictedWebRole = false, gated = false }: IssuerOptions = {}) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config, start: startDatabase, stop: stopDatabase, psql } = await testPostgres(t);
@@ -77,7 +78,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   const secondSecret = secret();
   const file = join(root, "oidc.json");
   const issuerSettings = { jwks: { keys: [jwk] }, cookieKeys: [secret()],
-    clients: [{ id: "partner", allowRenewal, secret: clientSecret, site: "partner.example.test",
+    clients: [{ id: "partner", allowRenewal, secret: clientSecret, site,
       redirectUri: partner.origin + "/callback", backchannelLogoutUri: partner.backchannelLogoutUri, postLogoutUri: partner.origin + "/signed-out" }, ...(second ? [{ id: "second", secret: secondSecret,
       site: "second.example.test", redirectUri: second.origin + "/callback", backchannelLogoutUri: second.backchannelLogoutUri, postLogoutUri: second.origin + "/signed-out" }] : [])] };
   await writeFile(file, JSON.stringify(issuerSettings), { mode: 0o600 });
@@ -3006,4 +3007,216 @@ test("the staging issuer accepts only test sites with matching test destinations
     await register(invalid);
     assert.throws(configure, /Could not configure OIDC/);
   }
+});
+
+async function signPuddleFixture(t: TestContext, javaScriptEnabled = false, clock = Date.now()) {
+  const partner = await testPartner(t);
+  const site = "test.signpuddle.org";
+  const issuer = await issuerFixture(t, partner, { site, allowRenewal: true, clock });
+  const config = await partner.register("login", issuer, "partner", site);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
+  return { partner, issuer, config, page, clock };
+}
+
+test("SignPuddle Entry context comes from the confidential client and survives language changes", async t => {
+  const { partner, config, page } = await signPuddleFixture(t);
+  const url = await oidc.buildAuthorizationUrlWithPAR(config, {
+    response_type: "code", scope: "openid profile", redirect_uri: partner.origin + "/callback",
+    state: oidc.randomState(), nonce: oidc.randomNonce(), ui_locales: "pt-BR",
+    code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()), code_challenge_method: "S256",
+    signpuddle: "save:42",
+  });
+  url.searchParams.set("signpuddle", "save:99");
+  await page.goto(url.href);
+  assert.match(await page.locator("body").innerText(), /Salvar entrada 42.*test.signpuddle.org/s);
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "English" }).click();
+  assert.match(await page.locator("body").innerText(), /Save Entry 42.*test.signpuddle.org/s);
+  const replay = await page.request.get(url.href, { maxRedirects: 0 });
+  assert.doesNotMatch(replay.headers().location ?? "", /\/partner\//);
+});
+
+test("SignPuddle Entry redirect cancels before sign-in without sending credentials or accepting a return URL", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t);
+  const entry = partner.origin + "/reader/42";
+  await page.goto(entry);
+  assert.equal(await page.getByRole("link", { name: "Sign in to save" }).count(), 1);
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  assert.equal(new URL(page.url()).origin, issuer.origin);
+  await page.goto(page.url() + "?returnTo=https://untrusted.example/&signpuddle=save:90");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  const cancel = page.waitForRequest(request => request.method() === "POST");
+  await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).click();
+  assert.doesNotMatch((await cancel).postData()!, /password|email/);
+  assert.equal(page.url(), entry);
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 401);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry consent in Portuguese can be canceled and resumed without reentering credentials", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t);
+  const entry = partner.origin + "/reader/42";
+  await page.goto(entry + "/start?lang=pt-BR");
+  await page.locator("[name=email]").fill(email);
+  await page.locator("[name=password]").fill(password);
+  await page.getByRole("button", { name: "Entrar" }).click();
+  assert.match(await page.locator("main").innerText(), /Salvar entrada 42.*identificador.*idioma.*sessão iniciada/s);
+  await page.getByRole("button", { name: "Cancelar e voltar ao SignPuddle" }).click();
+  assert.equal(page.url(), entry);
+  assert.deepEqual(await partner.storedSessions(), []);
+  await page.goto(entry + "/start?lang=pt-BR");
+  assert.equal(new URL(page.url()).origin, issuer.origin);
+  assert.equal(await page.locator("[name=password]").count(), 0);
+  await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+  assert.equal(page.url(), entry);
+  assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 1);
+  const [session] = await partner.storedSessions();
+  assert.equal(session.sub, subject);
+  assert.equal(session.remembered, false);
+});
+
+test("SignPuddle Entry stays open under Login and only an explicit private-device choice persists", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t, true);
+  const entry = partner.origin + "/reader/42";
+  const partnerRequests: string[] = [];
+  page.context().on("request", request => {
+    if (new URL(request.url()).origin === partner.origin) {
+      partnerRequests.push(decodeURIComponent(request.url() + " " + (request.postData() ?? "")).replaceAll("+", " "));
+    }
+  });
+  await page.goto(entry);
+  const popup = page.context().waitForEvent("page", { timeout: 4000 });
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  const login = await popup;
+  await login.waitForURL(issuer.origin + "/en/partner/**");
+  assert.equal(page.url(), entry);
+  assert.equal(await page.getByText("River").isVisible(), true);
+  assert.equal(await login.evaluate(() => window.opener === null), true);
+  assert.match(await login.locator("main").innerText(), /Save Entry 42.*test.signpuddle.org/s);
+  await login.getByRole("button", { name: "Show password" }).press("Enter");
+  assert.equal(await login.locator("[name=password]").getAttribute("type"), "text");
+  await enterCredentials(login);
+  assert.equal(await login.getByRole("checkbox").count(), 0);
+  await login.getByRole("button", { name: "This device is not shared" }).click();
+  const remember = login.getByLabel("Remember me on this device");
+  assert.equal(await remember.isChecked(), false);
+  await remember.check();
+  const closed = login.waitForEvent("close");
+  await login.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  await closed;
+  await page.getByRole("button", { name: "Save to account" }).waitFor();
+  assert.equal(page.url(), entry);
+  assert.equal((await partner.storedSessions())[0].remembered, true);
+  assert.equal(issuer.issued.length, 1);
+  assert.doesNotMatch(partnerRequests.join("\n"), /contributor@example.test|synthetic password|password=|email=/);
+});
+
+test("SignPuddle Entry rejects a changed Login session and reuses a direct sign-in at its original age", async t => {
+  const { page, partner, issuer, clock } = await signPuddleFixture(t);
+  const start = partner.origin + "/reader/42/start";
+  await page.goto(start);
+  const stale = page.url();
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+  assert.equal((await page.goto(stale))?.status(), 403);
+  await issuer.setTime(clock + 901_000);
+  await page.goto(start);
+  assert.equal(await page.locator("[name=password]").count(), 0);
+  await page.getByRole("button", { name: "Use current account" }).click();
+  await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  assert.equal((await partner.storedSessions())[0].signedInAt, Math.floor(clock / 1000));
+});
+
+test("SignPuddle Entry rejects forged context, invalid bindings and unregistered returns", async t => {
+  const { partner, config, page, issuer, clock } = await signPuddleFixture(t);
+  const params = {
+    response_type: "code", scope: "openid", redirect_uri: partner.origin + "/callback",
+    state: oidc.randomState(), nonce: oidc.randomNonce(), code_challenge_method: "S256",
+    code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()), signpuddle: "read:42",
+  };
+  for (const override of [{ redirect_uri: "https://untrusted.example/" }, { signpuddle: "save:https://untrusted.example/" },
+    { code_challenge: "" }, { nonce: "" }, { state: "" }]) {
+    await assert.rejects(oidc.buildAuthorizationUrlWithPAR(config, { ...params, ...override }), oidc.ResponseBodyError);
+  }
+  const forged = await page.request.get(oidc.buildAuthorizationUrl(config, params).href, { maxRedirects: 0 });
+  assert.equal(new URL(forged.headers().location).searchParams.get("error"), "invalid_request");
+  await page.goto(partner.origin + "/reader/42/start");
+  const interaction = page.url();
+  const form = { csrf: await page.locator("[name=csrf]").first().inputValue(), email, password };
+  const other = await page.request.get(partner.origin + "/reader/23/start");
+  const swapped = await page.request.post(other.url(), { form, maxRedirects: 0 });
+  assert.equal(swapped.status(), 403);
+  const foreign = await page.request.post(interaction, { form, headers: { origin: partner.origin }, maxRedirects: 0 });
+  assert.equal(foreign.status(), 403);
+  assert.equal((await page.request.post(interaction + "x", { form, maxRedirects: 0 })).status(), 400);
+  assert.equal((await page.request.post(interaction, { form: { ...form, csrf: "wrong" } })).status(), 403);
+  await issuer.setTime(clock + 601_000);
+  assert.equal((await page.request.post(interaction, { form, maxRedirects: 0 })).status(), 400);
+  assert.equal((await page.request.get(issuer.origin + "/en/account", { maxRedirects: 0 })).headers().location, "/en/login");
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry recent authentication cannot switch the signed-in Global Account", async t => {
+  const { page, partner, issuer, config, clock } = await signPuddleFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query(`WITH other AS (
+    INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ('other@example.test', 'en') RETURNING account_id
+  ) INSERT INTO account_passwords SELECT other.account_id, p.password_hash FROM other
+    JOIN account_passwords p ON p.account_id = $1`, [subject]);
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+  await issuer.setTime(clock + 901_000);
+  const url = await oidc.buildAuthorizationUrlWithPAR(config, {
+    response_type: "code", scope: "openid", redirect_uri: partner.origin + "/callback",
+    state: oidc.randomState(), nonce: oidc.randomNonce(), code_challenge_method: "S256",
+    code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()),
+    signpuddle: "read:42", max_age: "900",
+  });
+  await page.goto(url.href);
+  assert.equal(await page.locator("[name=password]").count(), 1);
+  await enterCredentials(page, "other@example.test");
+  assert.equal(await page.getByRole("alert").count(), 1);
+  assert.deepEqual(await partner.storedSessions(), []);
+  await enterCredentials(page);
+  assert.match(await page.locator("main").innerText(), /Return to Entry 42.*account identifier/s);
+  assert.doesNotMatch(await page.locator("main").innerText(), /preferred UI language|keep you signed in/);
+});
+
+test("SignPuddle Entry falls back when the window is blocked and rejects a substituted or repeated cancellation", async t => {
+  const { page, partner } = await signPuddleFixture(t, true);
+  await page.addInitScript(() => { window.open = () => null; });
+  await page.goto(partner.origin + "/reader/42");
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  assert.match(await page.locator("main").innerText(), /Save Entry 42/);
+  const callback = page.waitForRequest(partner.origin + "/callback?**");
+  await page.route(partner.origin + "/callback?**", route => route.fulfill({ status: 200, body: "Paused" }));
+  await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).click();
+  const url = new URL((await callback).url());
+  assert.equal(url.searchParams.get("error"), "access_denied");
+  const forged = new URL(url);
+  forged.searchParams.set("state", oidc.randomState());
+  for (const response of [forged, url]) {
+    assert.equal((await page.request.get(response.href, { maxRedirects: 0 })).status(), 400);
+  }
+  await page.request.get(partner.origin + "/reader/43/start", { maxRedirects: 0 });
+  assert.equal((await page.request.get(url.href, { maxRedirects: 0 })).status(), 400);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry expiry while checking credentials cannot open a Login session", async t => {
+  const { page, partner, issuer, clock } = await signPuddleFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await page.goto(partner.origin + "/reader/42/start");
+  const csrf = await page.locator("[name=csrf]").first().inputValue();
+  const reply = await readBlockedQueue(db, page, page.url(),
+    lock => lock.query("LOCK TABLE account_passwords IN ACCESS EXCLUSIVE MODE"),
+    () => issuer.setTime(clock + 601_000), { csrf, email, password });
+  assert.equal(reply.status(), 400);
+  assert.equal((await page.request.get(issuer.origin + "/en/account", { maxRedirects: 0 })).headers().location, "/en/login");
+  assert.deepEqual(await partner.storedSessions(), []);
 });

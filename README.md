@@ -292,6 +292,12 @@ Login commits notification targets in PostgreSQL with revocation and delivers to
 4. Use the exact pair `(iss, sub)` as the partner account key. `sub` is the permanent Global Account UUID. Fetch UserInfo with the server-held access token and match its subject to the validated ID token. The `profile` scope supplies the current preferred UI `locale`, defaulting to English. Store tokens on the server and give the browser an opaque partner session cookie.
 5. To sign out, end the partner's local session and use the discovered end-session endpoint with the registered post-logout URI and client identifier or ID token hint. A confidential client may revoke its access token at the discovered revocation endpoint.
 
+### SignPuddle Entry sign-in
+
+For a registered `test.signpuddle.org`, `www.signpuddle.org` or `signpuddle.org` client, submit the code request above through the discovered pushed authorization request endpoint using `client_secret_basic` (`openid-client` offers `buildAuthorizationUrlWithPAR`). Include `signpuddle=save:42` or `signpuddle=read:42`, replacing 42 with a positive decimal Entry number of up to 16 digits. Login localizes the action and displays the registered site. Keep the Entry text, reading position, draft, intended operation and local return path on the partner server or in the reader. Send no return URL. Request renewal or a private-device choice only when eligible as described below.
+
+Use the returned authorization URL once. The synthetic partner demonstrates an ordinary redirect and a separate, opener-free Login window above the reader. Keep credential entry on Login. If the window cannot open, follow the original link in the current tab. On either path validate the callback against the initiating transaction and session, including state and issuer on `access_denied`. Return to the selected Entry on success or cancellation. In the window flow the partner callback sends only a completion notification on a per-attempt, same-origin channel. The reader checks its own session again. Require a separate **Save to account** action after success.
+
 ### Site Grants
 
 Open **Site privileges** from **My account**, confirm sign-in and find the recipient by display name, Community Handle or Account UUID. To add or edit a grant, choose a site, a country or region, and a role. **Remove grant** goes straight to review. Check the affected sites, unchanged assignments and access preserved by other grants before confirming. If Login requests another sign-in, review the current details and confirm again.

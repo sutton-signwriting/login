@@ -5,7 +5,7 @@ import type { Pool } from "pg";
 import type { Accounts } from "../accounts/accounts.js";
 import { readPrivateJson } from "../private-json.js";
 import { grantsForSite, isRegisteredSite } from "../site-grants.js";
-import { browserToken, sessionCookie } from "../web/form-protection.js";
+import { browserToken, loginBinding, sessionCookie } from "../web/form-protection.js";
 import type { Profiles } from "../accounts/profiles.js";
 import locales from "../web/locales.json" with { type: "json" };
 import { pageContext, selectLocale, templates, uiLocaleCookie } from "../web/localization.js";
@@ -80,6 +80,13 @@ export function createIssuer(origin: string, file: string, pool: Pool, accounts:
 function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFile,
   pool: Pool, accounts: Accounts, profiles: Profiles) {
   const policy = interactionPolicy.base();
+  for (const prompt of policy) {
+    const details = prompt.details;
+    prompt.details = async ctx => ({
+      ...await details(ctx),
+      ...(ctx.oidc.params?.signpuddle ? { loginBinding: loginBinding(ctx.req) } : {}),
+    });
+  }
   policy.get("login")!.checks.add(new interactionPolicy.Check("account_session", "Sign in again", "login_required", async ctx => {
     if (!ctx.oidc.session?.accountId) return false; // The native no_session check handles this case.
     const token = browserToken(ctx.req, sessionCookie);
@@ -167,11 +174,31 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
         return { ...claims, site_grants: await grantsForSite(pool, sub, site as string) };
       } };
     },
-    interactions: { policy, url(ctx, interaction) {
+    interactions: { policy, async url(ctx, interaction) {
+      const pushed = ctx.oidc.entities.PushedAuthorizationRequest;
+      if (interaction.params.signpuddle && pushed) {
+        // Consume once when the browser receives the interaction, including if it later cancels.
+        // The interaction now holds the validated parameters. Retire the short-lived reference
+        // so the provider's final response does not try to consume it a second time.
+        await pushed.consume();
+        await pushed.destroy();
+      }
       const locale = selectLocale(ctx.cookies.get(uiLocaleCookie, { signed: false }) || interaction.params.ui_locales);
       return `/${locale.bcp47}/partner/${interaction.uid}`;
     } },
     pkce: { required: () => true },
+    extraParams: {
+      signpuddle(ctx, value, client) {
+        if (value === undefined) return;
+        const { params, entities, route } = ctx.oidc;
+        const pushed = route === "pushed_authorization_request" || entities.PushedAuthorizationRequest;
+        if (!pushed || !["test.signpuddle.org", "www.signpuddle.org", "signpuddle.org"].includes(String(client.site))
+          || !/^(save|read):[1-9][0-9]{0,15}$/.test(value) || params?.response_type !== "code"
+          || !params.state || !params.nonce || !ctx.oidc.requestParamOIDCScopes.has("openid")) {
+          throw new errors.InvalidRequest("Invalid SignPuddle request");
+        }
+      },
+    },
     features: {
       backchannelLogout: { enabled: true },
       rpInitiatedLogout: {
@@ -184,7 +211,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       },
       devInteractions: { enabled: false },
       revocation: { enabled: true, allowedPolicy: (_ctx, client, token) => token.clientId === client.clientId },
-      pushedAuthorizationRequests: { enabled: false }, resourceIndicators: { enabled: false }, dPoP: { enabled: false },
+      pushedAuthorizationRequests: { enabled: true }, resourceIndicators: { enabled: false }, dPoP: { enabled: false },
     },
     ttl: { AuthorizationCode: 60, Interaction: 600, AccessToken: 600, IdToken: 600, Grant: (_ctx, grant) =>
         grant.getOIDCScope().split(" ").includes(rememberScope) ? rememberedLimits.absolute : defaultLimits.absolute,

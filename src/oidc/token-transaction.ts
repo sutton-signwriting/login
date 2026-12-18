@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type Provider from "oidc-provider";
+import { errors, type Provider } from "oidc-provider";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
-import type { Database } from "../database.js";
+import { inTransaction, type Database } from "../database.js";
 
 interface TokenTransaction extends Database {
   active(): boolean;
@@ -15,8 +15,23 @@ export function currentTokenTransaction() {
   return transaction?.active() ? transaction : undefined;
 }
 
+// The provider calls its adapter independently of the Login forms. Keep both
+// sides of the browser submission on the same connection until commit.
+const interactions = new AsyncLocalStorage<PoolClient>();
+
+export function submitInteraction<T>(pool: Pool, uid: string, work: () => Promise<T>) {
+  return inTransaction(pool, async db => {
+    const locked = await db.query(`
+      SELECT 1 FROM oidc_objects WHERE model = 'Interaction' AND id = $1
+        AND NOT payload ? 'result' AND expires_at > clock_timestamp() FOR UPDATE
+    `, [uid]);
+    if (!locked.rowCount) throw new errors.SessionNotFound("Interaction unavailable");
+    return interactions.run(db, work);
+  });
+}
+
 export function tokenDatabase(pool: Pool): Database {
-  return currentTokenTransaction() ?? pool;
+  return interactions.getStore() ?? currentTokenTransaction() ?? pool;
 }
 
 export function installTokenTransactions(provider: Provider, pool: Pool) {

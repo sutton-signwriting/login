@@ -7,12 +7,28 @@
 {% from "password-field.njk" import passwordField %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
+  {% if summary %}<link rel="stylesheet" href="/assets/orbit/partner.css">{% endif %}
   <script defer src="/assets/orbit/password.js"></script>
 {% endblock %}
 {% block card %}
   <main>
+    {% if summary %}
+      <div class="ribbon">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
+        {{ summary }}
+      </div>
+    {% endif %}
     <h1>{{ title }}</h1>
-    {% if notice %}
+    {% if consent %}
+      {% include "consent.njk" %}
+    {% elif reuse %}
+      <p>{{ messages.loginIntro }} <bdi>{{ partner }}</bdi></p>
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+      <form method="post" action="{{ formAction }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" name="useCurrent" value="yes">{{ messages.partnerCurrent }}</button>
+      </form>
+    {% elif notice %}
       <p role="status" tabindex="-1" autofocus>{{ notice }}</p>
       <nav><a href="{{ base }}{{ pagePath }}{{ localeQuery }}">{{ messages.login }}</a></nav>
     {% elif reset and not token %}
@@ -22,12 +38,14 @@
         <a href="{{ base }}/login">{{ messages.login }}</a>
       </nav>
     {% else %}
-      {% if signup or reset %}
+      {% if summary %}
+        <p>{{ messages.loginIntro }} <bdi>{{ partner }}</bdi></p>
+      {% elif signup or reset %}
         {% if error != passwordHint %}<p>{{ passwordHint }}</p>{% endif %}
       {% else %}
         <p>{{ messages.loginIntro }}</p>
       {% endif %}
-      <form method="post" action="{{ base }}{{ pagePath }}{% if not reset %}{{ localeQuery }}{% endif %}">
+      <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ base }}{{ pagePath }}{% if not reset %}{{ localeQuery }}{% endif %}{% endif %}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         {% if problem or error %}
           <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
@@ -54,6 +72,12 @@
           <a href="{{ base }}/signup">{{ messages.signup }}</a>
         {% endif %}
       </nav>
+    {% endif %}
+    {% if summary %}
+      <form class="cancel" method="post" action="{{ formAction }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button name="cancel" value="yes">{{ messages.partnerCancel }}</button>
+      </form>
     {% endif %}
   </main>
 {% endblock %}

@@ -18,7 +18,7 @@ export function postgresAdapter(pool: Pool, model: string): Adapter {
     ))` : "";
     const parameters = model === "Session" ? [model, value, new Date()] : [model, storageId(value)];
     const transaction = currentTokenTransaction();
-    const db: Database = transaction ?? pool;
+    const db: Database = tokenDatabase(pool);
     if (transaction && field === "id" && (refresh || model === "AccessToken")) {
       // Serialize all members, including replay of an ancestor during a later rotation.
       await db.query(`SELECT id FROM oidc_objects WHERE model = 'Grant' AND id = (
