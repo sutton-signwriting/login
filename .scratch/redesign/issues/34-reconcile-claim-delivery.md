@@ -26,3 +26,19 @@
 Use the synthetic receiver to simulate downtime, lost acknowledgement, a restart, backfill and two claim orders. Check pending and confirmed states via account reads. Replay the original claim after revocation and verify that access stays revoked. Deliver a distinct qualifying claim and verify that the receiver can restore access once.
 
 Use synthetic data only. Check the localized flow in Chromium with JavaScript off and enhanced controls with it on.
+
+## Verification
+
+`npm run check:ticket -- 7570fe73b71c7defce8574372698e56683378b4c` exited 0 on `0821e29`. Lint and typechecking passed. All 263 tests passed with zero failures, skips or cancellations.
+
+Chromium checked Portuguese Linked identities with JavaScript off and on. Account reads showed pending and completed restoration across an outage and restart. The synthetic receiver exercised both claim orders, lost receipts, replay after revocation and a distinct qualifying claim. The Operator CLI refused mismatched and disabled pairings and preserved leases and receipts across repeated reconciliation.
+
+## Review
+
+### Standards
+
+Resolved three test gaps covering replay identity, disabled pairing and lease preservation. Also waited for the issuer health check before testing the disabled pairing to avoid a startup race. Re-review found no outstanding issues.
+
+### Spec
+
+No findings. SignPuddle owns actual Collection access changes. Login exercises the contract with a synthetic receiver.
