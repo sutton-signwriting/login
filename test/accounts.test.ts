@@ -14,7 +14,8 @@ test("registration requires matching passwords and mailbox proof in a localized 
   const { origin, mailbox } = fixture;
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({ javaScriptEnabled: false });
+    const page = await browser.newPage({ javaScriptEnabled: false,
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0 synthetic-registration" });
     await page.goto(origin + "/pt-BR/");
     const signup = page.getByRole("link", { name: "Criar conta" });
     assert.equal(await signup.count(), 1);
@@ -64,6 +65,10 @@ test("registration requires matching passwords and mailbox proof in a localized 
     }
     await page.getByText("Detalhes da conta").click();
     assert.match(await page.locator("main").innerText(), /UUID da conta\s+[a-f0-9-]{36}/);
+    await page.getByRole("link", { name: "Sessões" }).click();
+    assert.match(await page.innerText("main"), /Este dispositivo[\s\S]*Firefox · Linux/);
+    assert.doesNotMatch(await page.content(), /synthetic-registration/);
+    await page.getByRole("link", { name: "Sua conta" }).click();
     await page.getByRole("link", { name: "Perfil e idiomas" }).click();
     assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "");
     assert.equal(await page.getByLabel("País", { exact: true }).count(), 0);

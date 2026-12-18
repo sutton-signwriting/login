@@ -41,8 +41,8 @@ test("Security opens a private Sessions list with activity for this device and o
   assert.equal((await list(first)).headers.get("location"), "/en/login?task=sessions");
 });
 
-async function anotherSession(f: Awaited<ReturnType<typeof accountFixture>>, address = email) {
-  const response = await f.post("login", { email: address, password });
+async function anotherSession(f: Awaited<ReturnType<typeof accountFixture>>) {
+  const response = await f.post("login", { email, password });
   assert.equal(response.status, 303);
   return response.headers.getSetCookie()[0].split(";")[0];
 }
@@ -62,10 +62,13 @@ test("only the holder can inspect and end the chosen device, including on a repe
   const reference = await otherDevice(f.origin, here);
   const confirm = (session: string) => get(f.origin, "sessions?end=" + reference, session);
   const revoke = (session: string, fields = {}) => f.post("sessions", { end: reference, ...fields }, undefined, session);
-  const denied = await confirm(foreign);
-  assert.equal(denied.status, 403);
-  assert.doesNotMatch(await denied.text(), /Last active|2026-12-12/);
-  assert.equal((await revoke(foreign)).status, 403);
+  // Neither a different holder nor the selected device itself can use this action.
+  for (const session of [foreign, target]) {
+    for (const denied of [await confirm(session), await revoke(session)]) {
+      assert.equal(denied.status, 403);
+      assert.doesNotMatch(await denied.text(), /Last active|2026-12-12/);
+    }
+  }
   assert.equal((await revoke(here, { csrf: "" })).status, 403);
   assert.equal((await revoke("")).headers.get("location"), "/en/login?task=sessions");
   const decision = await confirm(here);
