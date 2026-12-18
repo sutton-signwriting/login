@@ -51,8 +51,8 @@ test("only an operator can resolve established ownership after the replacement m
   assert.equal((await f.post("login", { email: replacement, password })).status, 401);
   await f.post("forgot-password", { email: replacement });
   assert.equal(f.mailbox.at(-1)!.to, replacement);
-  await f.post("reset-password", { token: proof(), password: "recovered", confirmation: "recovered" });
-  assert.equal((await f.post("login", { email: replacement, password: "recovered" })).status, 303);
+  await f.post("reset-password", { token: proof(), password: "recovered password", confirmation: "recovered password" });
+  assert.equal((await f.post("login", { email: replacement, password: "recovered password" })).status, 303);
   assert.deepEqual((await f.pool.query("SELECT account_id, verified_email FROM global_accounts")).rows,
     [{ account_id: account, verified_email: replacement }]);
   const audit = (await f.pool.query("SELECT * FROM operator_audit")).rows;
@@ -125,7 +125,7 @@ test("reissued mailbox proofs expire, share a recipient limit, and require the a
   assert.equal((await f.post("verify-recovery-mailbox", { token })).status, 200);
   await f.post("forgot-password", { email });
   const reset = verificationLink(f.mailbox.at(-1)!).searchParams.get("token")!;
-  await f.post("reset-password", { token: reset, password: "changed", confirmation: "changed" });
+  await f.post("reset-password", { token: reset, password: "changed password", confirmation: "changed password" });
   assert.equal(cli.run("resolve", id).stdout.trim(), "refused");
-  assert.equal((await f.post("login", { email, password: "changed" })).status, 303);
+  assert.equal((await f.post("login", { email, password: "changed password" })).status, 303);
 });

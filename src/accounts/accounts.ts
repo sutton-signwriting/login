@@ -2,7 +2,7 @@ import { inTransaction } from "../database.js";
 import { timingSafeEqual } from "node:crypto";
 import {
   digest, newRegistrationCode, newToken, registrationLifetime, registrationCodePattern, registrationDigest, registrationPolicy,
-  replacementCode, verificationLifetime,
+  replacementCode, resetLifetime, verificationLifetime,
 } from "./proofs.js";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool, PoolClient } from "pg";
@@ -216,7 +216,7 @@ export class Accounts {
 
   async requestPasswordReset(email: string) {
     const token = newToken();
-    const expires = new Date(this.now().getTime() + verificationLifetime);
+    const expires = new Date(this.now().getTime() + resetLifetime);
     const result = await this.pool.query(`
       INSERT INTO account_recovery_tokens (token_hash, account_id, credential_version, purpose, recipient, expires_at)
       SELECT $1, account_id, credential_version, 'reset-password', verified_email, $3
@@ -225,25 +225,29 @@ export class Accounts {
     return result.rowCount ? token : undefined;
   }
 
+  async usablePasswordReset(token: string) {
+    const result = await this.pool.query(`
+      SELECT 1 FROM account_recovery_tokens JOIN global_accounts USING (account_id, credential_version)
+      WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2 AND recipient = verified_email
+    `, [digest(token), this.now()]);
+    return result.rowCount === 1;
+  }
+
   async resetPassword(token: string, password: string) {
-    const tokenHash = digest(token);
-    const pending = await this.pool.query(`
-      SELECT 1 FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2
-    `, [tokenHash, this.now()]);
-    if (!pending.rowCount) return;
     const passwordHash = await hashPassword(password);
-    await this.pool.query(`
+    const result = await this.pool.query(`
       WITH proof AS (
         DELETE FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2
-        RETURNING account_id, credential_version
+        RETURNING account_id, credential_version, recipient
       ), changed AS (
         UPDATE global_accounts a SET credential_version = a.credential_version + 1 FROM proof
-        WHERE a.account_id = proof.account_id AND a.credential_version = proof.credential_version
+        WHERE a.account_id = proof.account_id AND a.credential_version = proof.credential_version AND a.verified_email = proof.recipient
         RETURNING a.account_id
       )
       INSERT INTO account_passwords (account_id, password_hash) SELECT account_id, $3 FROM changed
       ON CONFLICT (account_id) DO UPDATE SET password_hash = EXCLUDED.password_hash
-    `, [tokenHash, this.now(), passwordHash]);
+    `, [digest(token), this.now(), passwordHash]);
+    return result.rowCount === 1;
   }
 
   async requestEmailChange(accountId: string, recipient: string, password: string) {

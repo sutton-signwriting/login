@@ -47,11 +47,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
   const router = Router();
   const issuer = administration?.issuer;
   const recoveryTitles = {
-    "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange,
     "/recovery-review": messages.recoveryReview, "/verify-recovery-mailbox": messages.verifyRecoveryMailbox,
   };
   const titles: Record<string, string> = {
+    "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
     "/connect-signpuddle": messages.connectSignPuddle, "/recover-signpuddle": messages.recoverSignPuddle,
     "/verify-signpuddle": messages.verifySignPuddle,
@@ -67,8 +67,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     const pagePath = request.path.toLowerCase().replace(/\/$/, "") || "/login";
     const login = pagePath === "/login";
-    const credentials = login || pagePath === "/signup";
-    const input = credentials && hasValidFormToken(request) ? request.body : undefined;
+    const credentials = login || pagePath === "/signup" || pagePath === "/reset-password";
+    const input = (login || pagePath === "/signup" || pagePath === "/forgot-password") && hasValidFormToken(request) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
     response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
       passwordMinimum, passwordHint, registrationCodePattern,
@@ -86,7 +86,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   };
-  router.post(["/login", "/signup", "/verify"], (request, response, next) => {
+  router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password"], (request, response, next) => {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
@@ -119,6 +119,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   function passwordError(password: unknown, confirmation: unknown) {
     if (!hasPassword(password)) return messages.passwordRequired;
     if (password !== confirmation) return messages.passwordMismatch;
+    if (Array.from(password).length < passwordMinimum) return passwordHint;
   }
 
   router.post("/forgot-password", throttle("forgot-password"), async (request, response) => {
@@ -130,7 +131,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
       void sendLink(email, "/reset-password", token, messages.resetPassword, messages.resetMailIntro)
         .catch(() => console.error("Password reset email delivery failed."));
     }
-    page(request, response, { notice: messages.resetRequested });
+    page(request, response, { email, notice: messages.resetRequested });
   });
 
   router.post("/recovery-review", throttle("recovery-review"), async (request, response) => {
@@ -143,13 +144,18 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.reviewRequested });
   });
 
+  function unusableReset(request: Request, response: Response) {
+    page(request, response.status(422), { error: messages.resetUnavailable });
+  }
+
   router.post("/reset-password", throttle("reset-password"), async (request, response) => {
     const { token, password, confirmation } = request.body;
-    const error = passwordError(password, confirmation);
     const proof = validToken(token);
+    if (!proof || !await accounts.usablePasswordReset(proof)) return unusableReset(request, response);
+    const error = passwordError(password, confirmation);
     if (error) return page(request, response.status(422), { token: proof, error });
-    if (proof) await accounts.resetPassword(proof, password);
-    page(request, response, { notice: messages.resetResult });
+    if (!await accounts.resetPassword(proof, password)) return unusableReset(request, response);
+    response.redirect(303, base + "/login");
   });
 
   router.get(["/signup", "/forgot-password", "/recovery-review"], (request, response) => page(request, response));
@@ -164,9 +170,6 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
     const error = passwordError(password, confirmation);
     if (error) return page(request, response.status(422), { error });
-    if (Array.from(password).length < passwordMinimum) {
-      return page(request, response.status(422), { error: passwordHint });
-    }
     const { token, code } = await accounts.register(email, password, locale);
     await sendRegistrationCode(response, email, token, code);
     response.redirect(303, base + "/verify");
@@ -179,7 +182,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     });
   }
 
-  router.get(["/reset-password", "/verify-email-change", "/verify-recovery-mailbox"], (request, response) => {
+  router.get("/reset-password", async (request, response) => {
+    const token = validToken(request.query.token);
+    if (!token || !await accounts.usablePasswordReset(token)) return unusableReset(request, response);
+    page(request, response, { token });
+  });
+  router.get(["/verify-email-change", "/verify-recovery-mailbox"], (request, response) => {
     const token = request.query.token;
     page(request, response, { token: validToken(token) });
   });

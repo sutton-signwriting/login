@@ -57,6 +57,7 @@ export function createPages(places: Places, directory: Directory, activityMap: A
       const home = fields.pagePath === "/account" && !fields.problem;
       const logout = fields.pagePath === "/logout" && !fields.problem;
       const template = fields.credentials ? "login.njk"
+        : fields.pagePath === "/forgot-password" ? "forgot-password.njk"
         : fields.pagePath === "/verify" ? "verify.njk"
         : logout ? "provider-logout.njk"
         : home ? "shortcuts.njk" : "account.njk";

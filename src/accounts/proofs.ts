@@ -5,6 +5,7 @@ export const newToken = () => randomBytes(32).toString("hex");
 export const registrationPolicy = { passwordMinimum: 12, codeDigits: 6, attemptLimit: 5 } as const;
 export const registrationCodePattern = `[0-9]{${registrationPolicy.codeDigits}}`;
 export const verificationLifetime = 20 * 60 * 1000;
+export const resetLifetime = 30 * 60 * 1000;
 
 // Allow one more verification window to request a replacement after expiry.
 export const registrationLifetime = 2 * verificationLifetime;
