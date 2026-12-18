@@ -1,12 +1,14 @@
 import { inTransaction } from "../database.js";
 import { randomInt, timingSafeEqual } from "node:crypto";
-import { digest, newToken, registrationDigest, verificationLifetime } from "./proofs.js";
+import {
+  digest, newToken, registrationCodePattern, registrationDigest, registrationPolicy, verificationLifetime,
+} from "./proofs.js";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool, PoolClient } from "pg";
 import { tokenDatabase } from "../oidc/token-transaction.js";
 import { defaultLimits } from "../oidc/session-policy.js";
 
-const registrationAttemptLimit = 5;
+const validRegistrationCode = new RegExp(`^${registrationCodePattern}$`);
 export const sessionLifetime = defaultLimits.absolute * 1000;
 // Run the same password check for a missing credential. This digest cannot grant access.
 const dummyHash = "$argon2id$v=19$m=65536,t=3,p=4$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -126,7 +128,8 @@ export class Accounts {
   async register(email: string, password: string, locale: string) {
     const token = newToken();
     const passwordHash = await hashPassword(password);
-    const code = String(randomInt(1_000_000)).padStart(6, "0");
+    const { codeDigits } = registrationPolicy;
+    const code = String(randomInt(10 ** codeDigits)).padStart(codeDigits, "0");
     const expires = new Date(this.now().getTime() + verificationLifetime);
     await this.pool.query(`
       INSERT INTO pending_registrations (token_hash, purpose, email, password_hash, locale, expires_at, code_digest)
@@ -144,7 +147,7 @@ export class Accounts {
   }
 
   async verifyRegistration(token: string | undefined, code: unknown) {
-    if (!token || typeof code !== "string" || !/^[0-9]{6}$/.test(code)) return;
+    if (!token || typeof code !== "string" || !validRegistrationCode.test(code)) return;
     const tokenHash = digest(token);
     return inTransaction(this.pool, async db => {
       const { rows: [pending] } = await db.query<{
@@ -153,7 +156,7 @@ export class Accounts {
         SELECT email, locale, password_hash, code_digest, expires_at, failed_attempts FROM pending_registrations
         WHERE token_hash = $1 AND purpose = 'registration' AND code_digest IS NOT NULL FOR UPDATE
       `, [tokenHash]);
-      if (!pending || pending.expires_at <= this.now() || pending.failed_attempts >= registrationAttemptLimit) return;
+      if (!pending || pending.expires_at <= this.now() || pending.failed_attempts >= registrationPolicy.attemptLimit) return;
       if (!timingSafeEqual(pending.code_digest, registrationDigest(token, pending.email, code))) {
         await db.query("UPDATE pending_registrations SET failed_attempts = failed_attempts + 1 WHERE token_hash = $1",
           [tokenHash]);

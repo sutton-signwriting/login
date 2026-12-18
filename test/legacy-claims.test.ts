@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { test } from "node:test";
-import { accountFixture, grantLegacyPermissions, registrationCode, verificationLink } from "./support/accounts.js";
+import { accountFixture, grantLegacyPermissions, verificationLink } from "./support/accounts.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const route = "connect-signpuddle";
 
-async function signIn(f: Fixture, email: string) {
+async function registerHolder(f: Fixture, email: string) {
   return f.register(email, "synthetic global password");
 }
 
@@ -32,7 +32,7 @@ async function prepareWebRole(pool: Pool) {
 
 test("a signed-in holder can independently prove two SignPuddle usernames sharing a mailbox", async t => {
   await using f = await accountFixture(t, false, prepareWebRole);
-  const session = await signIn(f, "holder@example.test");
+  const session = await registerHolder(f, "holder@example.test");
   await f.post("profile", { action: "skip" }, undefined, session);
   const account = await fetch(f.origin + "/en/account", { headers: { cookie: session } });
   assert.match(await account.text(), /href="\/en\/connect-signpuddle">SignPuddle 2 accounts</);
@@ -69,7 +69,7 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
 
 test("failed proof preserves the hash and makes an unresolved claim available for review", async t => {
   await using f = await accountFixture(t);
-  const session = await signIn(f, "shared@example.test");
+  const session = await registerHolder(f, "shared@example.test");
   const username = "Synthetic Owner";
   const password = "synthetic legacy secret";
   await seed(f, username, password);
@@ -101,7 +101,7 @@ test("failed proof preserves the hash and makes an unresolved claim available fo
 test("password claims throttle the named username, signed-in claimant and IP independently", async t => {
   await using f = await accountFixture(t);
   const sessions: string[] = [];
-  for (let i = 0; i < 5; i++) sessions.push(await signIn(f, `holder${i}@example.test`));
+  for (let i = 0; i < 5; i++) sessions.push(await registerHolder(f, `holder${i}@example.test`));
   const claim = (username: string, index: number, ip: string, password = "wrong") =>
     f.post(route, { legacyUsername: username, password }, ip, sessions[index]);
   const window = 10 * 60_000;
@@ -123,7 +123,7 @@ test("password claims throttle the named username, signed-in claimant and IP ind
 test("simultaneous password claims leave one owner and the conflicting claim available for review", async t => {
   await using f = await accountFixture(t);
   const first = "first@example.test", second = "second@example.test";
-  const sessions = [await signIn(f, first), await signIn(f, second)];
+  const sessions = [await registerHolder(f, first), await registerHolder(f, second)];
   const fields = { legacyUsername: "Historical", password: "synthetic old password" };
   await seed(f, fields.legacyUsername, fields.password);
   const claim = (session: string) => f.post(route, fields, undefined, session);
@@ -147,7 +147,7 @@ test("simultaneous password claims leave one owner and the conflicting claim ava
 
 test("a failure to clear the legacy hash rolls back ownership so the claim can be retried", async t => {
   await using f = await accountFixture(t);
-  const session = await signIn(f, "retry@example.test");
+  const session = await registerHolder(f, "retry@example.test");
   const fields = { legacyUsername: "Retry", password: "synthetic retry password" };
   await seed(f, fields.legacyUsername, fields.password);
   await f.pool.query("ALTER TABLE legacy_claim_accounts ADD CONSTRAINT synthetic_failure CHECK (password_md5 IS NOT NULL)");
@@ -164,9 +164,8 @@ test("a failure to clear the legacy hash rolls back ownership so the claim can b
 test("an unshared legacy mailbox proves only its named username for the authenticated claimant", async t => {
   await using f = await accountFixture(t, false, prepareWebRole);
   const email = "shared@example.test";
-  const session = await signIn(f, email);
-  const signupCode = registrationCode(f.mailbox[0]);
-  const other = await signIn(f, "other@example.test");
+  const session = await registerHolder(f, email);
+  const other = await registerHolder(f, "other@example.test");
   await seed(f, "Historical", "synthetic password");
   const fields = { legacyUsername: "Historical" };
   const request = (name: string) => f.post("recover-signpuddle", { legacyUsername: name }, undefined, session);
@@ -204,8 +203,9 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   assert.equal(stale.headers.get("location"), "/en/login?task=verify-signpuddle");
   const redeem = (proof: string, cookie: string) => f.post("verify-signpuddle", { token: proof }, undefined, cookie);
   assert.equal((await redeem(token, "")).headers.get("location"), "/en/login");
-  await redeem(token, other);
-  await redeem(signupCode, session);
+  const wrongHolder = await redeem(token, other);
+  assert.equal(wrongHolder.status, 303);
+  assert.equal(wrongHolder.headers.get("location"), "/en/connect-signpuddle?submitted=1");
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   f.advance(20 * 60_000);
   await redeem(token, session);
@@ -231,8 +231,8 @@ test("an unshared legacy mailbox proves only its named username for the authenti
 
 test("shared mailboxes, missing proof and competing claimants enter review without linking", async t => {
   await using f = await accountFixture(t, false, prepareWebRole);
-  const claimant = await signIn(f, "claimant@example.test");
-  const other = await signIn(f, "other@example.test");
+  const claimant = await registerHolder(f, "claimant@example.test");
+  const other = await registerHolder(f, "other@example.test");
   for (const name of ["Shared A", "Shared B", "No mailbox", "Inaccessible", "Disputed"]) await seed(f, name, "synthetic");
   await f.pool.query(`UPDATE legacy_claim_accounts SET recovery_email = CASE legacy_username
     WHEN 'Shared B' THEN E'\\tSHARED@EXAMPLE.TEST ' WHEN 'No mailbox' THEN 'invalid address'
@@ -258,8 +258,8 @@ test("shared mailboxes, missing proof and competing claimants enter review witho
 
 test("concurrent mailbox and password proof leave one owner and a review case for the other claimant", async t => {
   await using f = await accountFixture(t);
-  const byMail = await signIn(f, "mail@example.test");
-  const byPassword = await signIn(f, "password@example.test");
+  const byMail = await registerHolder(f, "mail@example.test");
+  const byPassword = await registerHolder(f, "password@example.test");
   await seed(f, "Contested", "synthetic password");
   const fields = { legacyUsername: "Contested", evidence: "Synthetic history" };
   await f.post("recover-signpuddle", fields, undefined, byMail);
@@ -283,7 +283,7 @@ test("concurrent mailbox and password proof leave one owner and a review case fo
 test("legacy mailbox recovery throttles each claimant email and IP across usernames", async t => {
   await using f = await accountFixture(t);
   const sessions: string[] = [];
-  for (let i = 0; i < 5; i++) sessions.push(await signIn(f, `claimant${i}@example.test`));
+  for (let i = 0; i < 5; i++) sessions.push(await registerHolder(f, `claimant${i}@example.test`));
   await seed(f, "Deliverable", "synthetic");
   const recover = (legacyUsername: string, index: number, ip: string) =>
     f.post("recover-signpuddle", { legacyUsername }, ip, sessions[index]);
@@ -300,7 +300,7 @@ test("legacy mailbox recovery throttles each claimant email and IP across userna
 test("redemption rechecks mailbox eligibility and keeps legacy and reset proofs separate", async t => {
   await using f = await accountFixture(t, false, prepareWebRole);
   const email = "recover@example.test";
-  const session = await signIn(f, email);
+  const session = await registerHolder(f, email);
   await seed(f, "Original", "synthetic password");
   await f.post("recover-signpuddle", { legacyUsername: "Original" }, undefined, session);
   await f.waitForMail(2);
@@ -310,7 +310,10 @@ test("redemption rechecks mailbox eligibility and keeps legacy and reset proofs 
   await f.post("forgot-password", { email });
   await f.waitForMail(3);
   const reset = verificationLink(f.mailbox[2]).searchParams.get("token")!;
-  await f.post("verify-signpuddle", { token: reset }, undefined, session);
+  const wrongPurpose = await f.post("verify-signpuddle", { token: reset }, undefined, session);
+  assert.equal(wrongPurpose.status, 303);
+  assert.equal(wrongPurpose.headers.get("location"), "/en/connect-signpuddle?submitted=1");
+  assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   await f.post("reset-password", { token, password: "replacement", confirmation: "replacement" });
   assert.equal((await f.post("login", { email, password: "replacement" })).status, 401);
   await seed(f, "Later import", "synthetic second password");
@@ -321,8 +324,8 @@ test("redemption rechecks mailbox eligibility and keeps legacy and reset proofs 
 
 test("a mailbox dispute preserves newer evidence on an existing case and invalidates its old review form", async t => {
   await using f = await accountFixture(t, false, prepareWebRole);
-  const first = await signIn(f, "first@example.test");
-  const second = await signIn(f, "second@example.test");
+  const first = await registerHolder(f, "first@example.test");
+  const second = await registerHolder(f, "second@example.test");
   const fields = { legacyUsername: "Pending" };
   await seed(f, fields.legacyUsername, "synthetic password");
   await f.post(route, { ...fields, password: "incorrect" }, undefined, first);
@@ -338,7 +341,7 @@ test("a mailbox dispute preserves newer evidence on an existing case and invalid
 
 test("mailbox redemption during an import waits for the shared address to become visible", async t => {
   await using f = await accountFixture(t, false, prepareWebRole);
-  const session = await signIn(f, "claimant@example.test");
+  const session = await registerHolder(f, "claimant@example.test");
   await seed(f, "Existing", "synthetic");
   await f.post("recover-signpuddle", { legacyUsername: "Existing" }, undefined, session);
   await f.waitForMail(2);

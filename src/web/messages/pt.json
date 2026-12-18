@@ -105,7 +105,7 @@
   "email": "E-mail",
   "password": "Senha",
   "confirmation": "Confirmar senha",
-  "passwordMinimum": "Use pelo menos 12 caracteres.",
+  "passwordMinimum": "Use pelo menos {minimum} caracteres na senha.",
   "passwordMismatch": "As senhas devem ser iguais.",
   "verify": "Verificar e-mail",
   "account": "Sua conta",

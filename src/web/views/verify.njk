@@ -13,7 +13,7 @@
       {% endif %}
       <div class="field">
         <label for="code">{{ messages.verificationCode }}</label>
-        <input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>
+        <input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" pattern="{{ registrationCodePattern }}" required>
       </div>
       <button type="submit">{{ messages.verify }}</button>
     </form>

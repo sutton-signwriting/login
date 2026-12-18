@@ -106,7 +106,7 @@
   "email": "Email",
   "password": "Password",
   "confirmation": "Confirm password",
-  "passwordMinimum": "Use at least 12 characters.",
+  "passwordMinimum": "Use at least {minimum} characters for your password.",
   "passwordMismatch": "The passwords must match.",
   "verify": "Verify email",
   "account": "My account",

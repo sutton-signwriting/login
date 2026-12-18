@@ -1,4 +1,4 @@
-import { digest, verificationLifetime } from "../accounts/proofs.js";
+import { digest, registrationCodePattern, registrationPolicy, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
 import type { AdminShortcut } from "./admin-destinations.js";
 import type { adminPage } from "./admin-page.js";
@@ -42,6 +42,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
   adminLinks: (ReturnType<typeof adminPage>["link"] & { shortcut: AdminShortcut })[]) {
   const { accounts, profiles, legacyClaims, origin, sendMail, notices, administration } = services;
   const base = "/" + locale;
+  const { passwordMinimum } = registrationPolicy;
+  const passwordHint = messages.passwordMinimum.replace("{minimum}", String(passwordMinimum));
   const router = Router();
   const issuer = administration?.issuer;
   const recoveryTitles = {
@@ -69,6 +71,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const input = credentials && hasValidFormToken(request) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
     response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
+      passwordMinimum, passwordHint, registrationCodePattern,
       title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
       csrf: formToken(request, response), ...fields }));
   }
@@ -161,8 +164,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
     const error = passwordError(password, confirmation);
     if (error) return page(request, response.status(422), { error });
-    if (Array.from(password).length < 12) {
-      return page(request, response.status(422), { error: messages.passwordMinimum });
+    if (Array.from(password).length < passwordMinimum) {
+      return page(request, response.status(422), { error: passwordHint });
     }
     const { token, code } = await accounts.register(email, password, locale);
     await sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + code });

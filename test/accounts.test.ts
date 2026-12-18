@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { hash } from "argon2";
@@ -87,6 +88,8 @@ test("Orbit registration reveals each password independently and keeps code entr
   await page.goto(f.origin + "/en/signup");
   const password = page.getByLabel("Password", { exact: true });
   const confirmation = page.getByLabel("Confirm password");
+  assert.equal(await password.getAttribute("minlength"), "12");
+  assert.equal(await confirmation.getAttribute("minlength"), "12");
   assert.equal(await page.getByRole("button", { name: "Show confirmation" }).count(), 1);
   await page.getByLabel("Email").fill("enhanced@example.test");
   await password.fill("keyboard signup");
@@ -104,6 +107,8 @@ test("Orbit registration reveals each password independently and keeps code entr
   assert.match(await page.locator("main").innerText(), /enhanced@example.test/);
   const input = page.getByLabel("رمز التحقق");
   const code = registrationCode(f.mailbox[0]);
+  await input.fill("12345");
+  assert.equal(await input.evaluate(field => field.matches(":invalid")), true);
   await input.fill(wrongCode(code));
   await input.press("Enter");
   await page.getByRole("alert").waitFor();
@@ -204,6 +209,61 @@ test("registration sends a six-digit code and keeps historical matches private b
     "/en/login?task=profile");
 });
 
+test("registration rejects a foreign origin even with the correct cookies and form token", async t => {
+  await using f = await accountFixture(t);
+  const email = "same-origin@example.test";
+  const password = "same-origin password";
+  const form = await fetch(f.origin + "/en/signup");
+  const cookie = form.headers.getSetCookie()[0].split(";")[0];
+  const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
+  function submit(path: string, fields: Record<string, string>, cookies: string, origin: string) {
+    return fetch(f.origin + "/en/" + path, {
+      method: "POST", redirect: "manual", headers: { cookie: cookies, origin },
+      body: new URLSearchParams({ csrf, ...fields }),
+    });
+  }
+  const foreign = "https://elsewhere.example.test";
+  const fields = { email, password, confirmation: password };
+  const denied = await submit("signup", fields, cookie, foreign);
+  assert.equal(denied.status, 403);
+  assert.equal(f.mailbox.length, 0);
+  const signup = await submit("signup", fields, cookie, f.origin);
+  assert.equal(signup.status, 303);
+  const cookies = cookie + "; " + signup.headers.getSetCookie()[0].split(";")[0];
+  const code = registrationCode(f.mailbox[0]);
+  const rejected = await submit("verify", { code }, cookies, foreign);
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.headers.get("set-cookie"), null);
+  assert.equal((await f.post("login", { email, password })).status, 401);
+  assert.equal((await submit("verify", { code }, cookies, f.origin)).status, 303);
+});
+
+test("a code digest belongs to one registration even at the same canonical address", async t => {
+  await using f = await accountFixture(t);
+  const first = await f.startRegistration("  BOUND@Example.test ");
+  const second = await f.startRegistration("bound@example.test");
+  const proofs = [first, second].map(({ registration, code }) => {
+    const token = registration.split("=")[1];
+    return {
+      token_hash: createHash("sha256").update(token).digest(),
+      code_digest: createHmac("sha256", token).update("registration:bound@example.test:" + code).digest(),
+    };
+  });
+  const stored = await f.pool.query("SELECT token_hash, code_digest FROM pending_registrations");
+  assert.deepEqual(new Set(stored.rows), new Set(proofs));
+  await f.pool.query(`
+    UPDATE pending_registrations a SET code_digest = b.code_digest
+    FROM pending_registrations b WHERE a.token_hash <> b.token_hash
+  `);
+  for (const [request, other] of [[first, second], [second, first]]) {
+    const denied = await f.post("verify", { code: other.code }, undefined, request.registration);
+    assert.equal(denied.status, 422);
+    assert.equal(denied.headers.get("set-cookie"), null);
+  }
+  assert.equal((await f.pool.query("SELECT account_id FROM account_sessions")).rowCount, 0);
+  assert.equal((await f.pool.query("SELECT account_id FROM global_accounts")).rowCount, 0);
+});
+
 test("only one competing registration activates a credential, and responses preserve email privacy", async (t) => {
   await using fixture = await accountFixture(t);
   const { startRegistration, post, mailbox, pool } = fixture;
@@ -214,15 +274,9 @@ test("only one competing registration activates a credential, and responses pres
   const signupNotice = await first.response.text();
   assert.equal(await second.response.text(), signupNotice);
   assert.deepEqual(mailbox.map(m => m.to), [email, email]);
-  const pending = await pool.query("SELECT token_hash, code_digest, password_hash FROM pending_registrations");
+  const pending = await pool.query("SELECT password_hash FROM pending_registrations");
   assert.equal(pending.rowCount, 2);
-  for (const row of pending.rows) {
-    assert.match(row.password_hash, /^\$argon2id\$/);
-    assert.equal(row.code_digest.length, 32);
-    for (const { registration } of [first, second]) {
-      assert.notEqual(row.token_hash.toString("hex"), registration.split("=")[1]);
-    }
-  }
+  for (const row of pending.rows) assert.match(row.password_hash, /^\$argon2id\$/);
   const redeem = ({ code, registration }: typeof first, index: number) =>
     post("verify", { code }, "192.0.2." + (index + 1), registration);
   const results = await Promise.all([first, second, first].map(redeem));
