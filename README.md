@@ -208,10 +208,11 @@ On Nexus, connect over SSH as an individually identified Unix operator. Build Lo
 Use a separate non-owner PostgreSQL role for the web service. Give it read access on `site_grants` and perform web grant writes through `web_site_grants`. For example, with `web_role` set to the runtime role name in psql, apply the following as the schema owner. The runtime role must also lack inherited base-table mutation privileges and membership in the operator role.
 
 ```sql
-REVOKE ALL ON site_grants, web_site_grants, operator_audit FROM :"web_role";
+REVOKE ALL ON site_grants, web_site_grants, site_grant_audit, operator_audit FROM :"web_role";
 GRANT SELECT ON site_grants TO :"web_role";
 GRANT SELECT, INSERT, UPDATE ON oidc_registered_sites TO :"web_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON web_site_grants TO :"web_role";
+GRANT INSERT ON site_grant_audit TO :"web_role";
 REVOKE ALL ON account_recovery_cases FROM :"web_role";
 GRANT SELECT ON account_recovery_cases TO :"web_role";
 GRANT INSERT (account_id, claimed_email, contact_email),
@@ -291,9 +292,11 @@ Login commits notification targets in PostgreSQL with revocation and delivers to
 4. Use the exact pair `(iss, sub)` as the partner account key. `sub` is the permanent Global Account UUID. Fetch UserInfo with the server-held access token and match its subject to the validated ID token. The `profile` scope supplies the current preferred UI `locale`, defaulting to English. Store tokens on the server and give the browser an opaque partner session cookie.
 5. To sign out, end the partner's local session and use the discovered end-session endpoint with the registered post-logout URI and client identifier or ID token hint. A confidential client may revoke its access token at the discovered revocation endpoint.
 
-### Site-Scoped Grants
+### Site Grants
 
-Administrators can open **Manage Site-Scoped Grants** from **Your account**, confirm their sign-in, and enter the recipient's Account UUID. The recipient can find that UUID on their own account page. Choose a country and, for a region grant, a subdivision, then select the role and site scope. Existing assignments link to forms for editing and removal. On upgrade, reapply `db/site-grants.sql` to add the assignment IDs used by these forms.
+Open **Site privileges** from **My account**, confirm sign-in and find the recipient by display name, Community Handle or Account UUID. To add or edit a grant, choose a site, a country or region, and a role. **Remove grant** goes straight to review. Check the affected sites, unchanged assignments and access preserved by other grants before confirming. If Login requests another sign-in, review the current details and confirm again.
+
+On upgrade, reapply `db/site-grants.sql` and `db/web-role.sql` as described above. Each confirmed web change records the administrator, recipient, time, action and grant versions in `site_grant_audit` in the same transaction. The web role can only insert audit records.
 
 UserInfo includes a `site_grants` array for the authenticated subject. Login resolves the access token's client ID to its registered site. It returns assignments for that site and universal assignments (`*`). An empty array conveys no authority. Each assignment has one role (`view`, `add`, `edit`, `manage` or `admin`) and one geographic scope.
 

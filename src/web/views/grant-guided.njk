@@ -1,3 +1,7 @@
+{% macro grantTarget() -%}
+  <input type="hidden" name="target" value="{{ target }}">
+  {% if selected %}<input type="hidden" name="grant" value="{{ selected.grant_id }}">{% endif %}
+{%- endmacro %}
 {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
 {% if choosingRole %}
   <p><a href="{{ back }}">{{ messages.grantPlace }}</a></p>
@@ -6,19 +10,19 @@
     <bdi>{{ region or messages.grantWholeCountry }}</bdi></p>
   <form method="post" action="{{ path }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="hidden" name="target" value="{{ target }}">
+    {{ grantTarget() }}
     <input type="hidden" name="site" value="{{ site }}">
     <input type="hidden" name="country" value="{{ selectedCountry.code }}">
     <input type="hidden" name="region" value="{{ region }}">
     {% include "grant-role.njk" %}
-    <button class="primary" name="action" value="create">{{ messages.grantReview }}</button>
+    <button class="primary" name="action" value="{{ 'update' if selected else 'create' }}">{{ messages.grantReview }}</button>
   </form>
 {% else %}
   <h2>1 / 3 · {{ messages.grantPlace }}</h2>
   {% if not site %}
     {% if siteChoices.length > 1 %}{% include "grant-filter.njk" %}{% endif %}
     <form method="get" action="{{ path }}">
-      <input type="hidden" name="target" value="{{ target }}">
+      {{ grantTarget() }}
       {% if selectedCountry %}<input type="hidden" name="country" value="{{ selectedCountry.code }}">{% endif %}
       <fieldset>
         <legend>{{ messages.grantSite }}</legend>
@@ -33,10 +37,10 @@
       </fieldset>
     </form>
   {% else %}
-    <p><a href="{{ path }}?target={{ target }}&amp;add=1">{{ messages.grantSite }}</a> · <bdi>{{ messages.grantAllSites if site == "*" else site }}</bdi></p>
+    <p><a href="{{ path }}?target={{ target }}{% if selected %}&amp;grant={{ selected.grant_id }}{% else %}&amp;add=1{% endif %}">{{ messages.grantSite }}</a> · <bdi>{{ messages.grantAllSites if site == "*" else site }}</bdi></p>
     {% if site == "*" %}<p>{{ messages.grantFuture }}</p>{% endif %}
     <form method="get" action="{{ path }}">
-      <input type="hidden" name="target" value="{{ target }}">
+      {{ grantTarget() }}
       <input type="hidden" id="site" name="site" value="{{ site }}">
       {% set countryRequired = true %}
       {% include "country-field.njk" %}
@@ -44,7 +48,7 @@
     </form>
     {% if selectedCountry %}
       <form method="get" action="{{ path }}">
-        <input type="hidden" name="target" value="{{ target }}">
+        {{ grantTarget() }}
         <input type="hidden" name="site" value="{{ site }}">
         <input type="hidden" name="country" value="{{ selectedCountry.code }}">
         {% if chosenRole %}<input type="hidden" name="role" value="{{ chosenRole }}">{% endif %}

@@ -6,9 +6,11 @@
 
 **Status:** ready-for-agent
 
+**Model used:** `gpt-6.3-astra` (high reasoning effort, as reported in the Codex session log).
+
 **User stories:** [Spec stories 33, 34, 35](../spec.md#user-stories)
 
-**Execution profile:** `-p astra` — Scope changes, overlapping access and revocation during confirmation require concurrent authorization checks.
+**Execution profile:** `-p astra` — High reasoning effort was used for security-sensitive authorization work. Scope boundaries, self-targeting and last-admin safeguards, reauthentication and atomic auditing all need to hold under concurrent changes.
 
 **Wayfinder:** 16 · Guided B · c838a39
 

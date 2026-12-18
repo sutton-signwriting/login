@@ -9,10 +9,11 @@ import { covers, type SiteGrant } from "./site-grants.js";
 export type LocalGrant = Exclude<SiteGrant, { scope: "global" }>;
 type Authority = { admins: SiteGrant[]; sites: string[] };
 type Assignment = LocalGrant & { grant_id: string };
-type Mutation =
-  | { action: "create"; proposed: LocalGrant; version: string }
+export type GrantChange =
+  | { action: "create"; proposed: LocalGrant }
   | { action: "update"; grantId: string; proposed: LocalGrant }
   | { action: "remove"; grantId: string };
+export type GrantDraft = { target: string; change: GrantChange };
 type ReviewWrite<T> = { writeAfterAuthentication: () => Promise<T> };
 export type ActingSession = { token: string; uid: string; accountId: string; authTime: number | undefined };
 
@@ -30,6 +31,13 @@ export function canInspectGrants(admins: SiteGrant[]) {
 
 export function canDelegate(admins: SiteGrant[], grant: LocalGrant) {
   return admins.some(admin => coversSite(admin, grant.site) && covers(admin, "admin", grant));
+}
+
+function overlaps(original: LocalGrant, other: LocalGrant) {
+  if (!coversSite(original, other.site) && !coversSite(other, original.site)) return [];
+  if (!covers(original, other.role, other) && !covers(other, original.role, original)) return [];
+  const narrower = original.scope === "region" ? original : other;
+  return [{ ...narrower, site: original.site === "*" ? other.site : original.site }];
 }
 
 export class DelegatedGrants {
@@ -73,25 +81,42 @@ export class DelegatedGrants {
     if (!selection.valid) return "invalid";
   }
 
-  private async addition(db: PoolClient, target: string, authority: Authority, proposed: LocalGrant) {
-    const problem = await this.validateProposal(db, authority, proposed);
-    if (problem) return problem;
+  private async prepareChange(db: PoolClient, authority: Authority, { target, change }: GrantDraft, version?: string) {
+    const visible = await this.assignments(db, target, authority);
+    const original = change.action === "create" ? undefined : visible.find(item => item.grant_id === change.grantId);
+    if (change.action !== "create" && !original) {
+      // Only a sealed confirmation can distinguish a superseded ID from a forbidden grant.
+      if (version && authority.admins.length) {
+        const existing = await db.query("SELECT FROM web_site_grants WHERE account_id = $1 AND grant_id = $2",
+          [target, change.grantId]);
+        if (!existing.rowCount) return "stale";
+      }
+      return "forbidden";
+    }
+    const proposed = change.action === "remove" ? undefined : change.proposed;
+    if (proposed) {
+      const problem = await this.validateProposal(db, authority, proposed);
+      if (problem) return problem;
+      const duplicate = visible.find(item => item.site === proposed.site && item.role === proposed.role &&
+        item.country === proposed.country && item.scope === proposed.scope &&
+        (item.scope === "country" || (proposed.scope === "region" && item.region === proposed.region)));
+      if (duplicate) return duplicate === original ? "unchanged" : "duplicate";
+    }
     const { rows: [person] } = await db.query(`SELECT account_id, display_name, username
       FROM global_accounts WHERE account_id = $1 FOR SHARE`, [target]);
     if (!person) return "invalid";
-    const assignments = await this.assignments(db, target, authority);
-    if (assignments.some(item => item.site === proposed.site && item.role === proposed.role &&
-      item.country === proposed.country && item.scope === proposed.scope &&
-      (item.scope === "country" || (proposed.scope === "region" && item.region === proposed.region)))) return "duplicate";
-    const affected = proposed.site === "*" ? [...authority.sites].sort() : [proposed.site];
-    const version = digest(JSON.stringify([person, assignments, affected])).toString("hex");
-    return [{ person, assignments, affected, version }];
+    const assignments = visible.filter(item => item !== original);
+    const preserved = original ? assignments.flatMap(item => overlaps(original, item)) : [];
+    const allSites = original?.site === "*" || proposed?.site === "*" ? [...authority.sites].sort() : [];
+    const current = digest(JSON.stringify([person, visible, allSites])).toString("hex");
+    if (version && version !== current) return "stale";
+    return [{ person, original, proposed, assignments, preserved, allSites, version: current }];
   }
 
-  async previewAddition(session: ActingSession, target: string, proposed: LocalGrant) {
-    if (target === session.accountId) return "self" as const;
+  async preview(session: ActingSession, draft: GrantDraft) {
+    if (draft.target === session.accountId) return "self" as const;
     return this.review(session, canInspectGrants, (db, admins, sites) =>
-      this.addition(db, target, { admins, sites }, proposed));
+      this.prepareChange(db, { admins, sites }, draft));
   }
 
   async recent(session: ActingSession, db?: PoolClient) {
@@ -127,15 +152,15 @@ export class DelegatedGrants {
     });
   }
 
-  async mutate(session: ActingSession, target: string, mutation: Mutation) {
-    if (target === session.accountId) return "self";
+  async mutate(session: ActingSession, draft: GrantDraft, version: string) {
+    if (draft.target === session.accountId) return "self";
     const db = await this.pool.connect();
     try {
       await db.query("BEGIN");
       // Locking the view also locks its base table. This serializes checks and writes
       // with other web changes and operator revocations using the same table lock.
       await db.query("LOCK TABLE web_site_grants IN SHARE ROW EXCLUSIVE MODE");
-      const outcome = await this.change(db, session, target, mutation);
+      const outcome = await this.change(db, session, draft, version);
       // Foreign-key checks may have waited for a concurrent place import.
       if (outcome === "saved" && !await this.recent(session, db)) {
         await db.query("ROLLBACK");
@@ -154,38 +179,30 @@ export class DelegatedGrants {
     }
   }
 
-  private async change(db: PoolClient, session: ActingSession, target: string, mutation: Mutation) {
+  private async change(db: PoolClient, session: ActingSession, draft: GrantDraft, version: string) {
     const authority = await this.authority(session.accountId, db, true);
-    const { admins, sites } = authority;
-    if (mutation.action !== "create") {
-      const { rows: [existing] } = await db.query<Assignment>(`SELECT scope, site, role, country, region
-        FROM web_site_grants WHERE account_id = $1 AND grant_id = $2`, [target, mutation.grantId]);
-      if (!existing || !currentSite(existing, sites) || !canDelegate(admins, existing)) return "forbidden";
-    }
-    if (mutation.action === "create") {
-      const review = await this.addition(db, target, authority, mutation.proposed);
-      if (typeof review === "string") return review;
-      if (review[0].version !== mutation.version) return "stale";
-    } else if (mutation.action === "update") {
-      const problem = await this.validateProposal(db, authority, mutation.proposed);
-      if (problem) return problem;
-    }
+    const review = await this.prepareChange(db, authority, draft, version);
+    if (typeof review === "string") return review;
+    const { target, change: mutation } = draft;
     // Check after waiting on authority and reference data, immediately before writing.
     if (!await this.recent(session, db)) return "reauthenticate";
+    let replacement: Assignment | undefined;
     if (mutation.action === "remove") {
       await db.query("DELETE FROM web_site_grants WHERE account_id = $1 AND grant_id = $2", [target, mutation.grantId]);
     } else {
       const { scope, site, role, country } = mutation.proposed;
       const values = [target, scope, site, role, country, mutation.proposed.scope === "region" ? mutation.proposed.region : null];
-      if (mutation.action === "create") {
-        await db.query(`INSERT INTO web_site_grants (account_id, scope, site, role, country, region)
-          VALUES ($1, $2, $3, $4, $5, $6)`, values);
-      } else {
-        // A previously rendered edit or removal can only act on the version it displayed.
-        await db.query(`UPDATE web_site_grants SET scope = $2, site = $3, role = $4, country = $5, region = $6,
-          grant_id = gen_random_uuid() WHERE account_id = $1 AND grant_id = $7`, [...values, mutation.grantId]);
-      }
+      // Rotate the ID so outstanding forms cannot act on the new version.
+      const written = mutation.action === "create"
+        ? await db.query<Assignment>(`INSERT INTO web_site_grants (account_id, scope, site, role, country, region)
+            VALUES ($1, $2, $3, $4, $5, $6) RETURNING grant_id, scope, site, role, country, region`, values)
+        : await db.query<Assignment>(`UPDATE web_site_grants SET scope = $2, site = $3, role = $4, country = $5,
+            region = $6, grant_id = gen_random_uuid() WHERE account_id = $1 AND grant_id = $7
+            RETURNING grant_id, scope, site, role, country, region`, [...values, mutation.grantId]);
+      replacement = written.rows[0];
     }
+    await db.query(`INSERT INTO site_grant_audit (actor, target, action, previous, replacement)
+      VALUES ($1, $2, $3, $4, $5)`, [session.accountId, target, mutation.action, review[0].original, replacement]);
     return "saved";
   }
 }

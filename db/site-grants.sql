@@ -19,4 +19,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS site_grants_id ON site_grants (grant_id);
 CREATE OR REPLACE VIEW web_site_grants AS
   SELECT * FROM site_grants WHERE scope IN ('country', 'region')
   WITH CASCADED CHECK OPTION;
+
+-- Retain both grant versions without depending on the lifetime of either row.
+CREATE TABLE IF NOT EXISTS site_grant_audit (
+  event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  actor uuid NOT NULL,
+  target uuid NOT NULL CHECK (actor <> target),
+  action text NOT NULL CHECK (action IN ('create', 'update', 'remove')),
+  previous jsonb,
+  replacement jsonb,
+  CHECK ((previous IS NULL) = (action = 'create')),
+  CHECK ((replacement IS NULL) = (action = 'remove'))
+);
 COMMIT;
