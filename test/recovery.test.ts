@@ -280,7 +280,7 @@ test("Orbit supports correction and resend in Portuguese and password controls i
     await page.locator("#email").fill("other@example.test");
     await page.locator("#password").fill(original);
     await page.getByRole("button", { name: "Entrar" }).click();
-    assert.equal(new URL(page.url()).pathname, "/pt-BR/profile");
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/account");
     await page.goto(url);
     await page.getByLabel("Nova senha").fill("replacement password");
     await page.locator("#confirmation").fill("replacement password");
