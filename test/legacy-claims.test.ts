@@ -763,7 +763,7 @@ test("Linked identities resumes safely in Portuguese and offers each proof befor
       await page.getByRole("button", { name: "Ocultar senha" }).click();
       assert.equal(await password.getAttribute("type"), "password");
     }
-    assert.equal(await page.getByRole("listitem").innerText(), "Rio  Azul");
+    assert.equal(await page.getByRole("listitem").innerText(), "Rio  Azul · Restauração pendente no SignPuddle");
     const name = await page.getByRole("listitem").boundingBox();
     const card = await page.locator("main").boundingBox();
     assert.ok(name && card && name.y >= card.y && name.y + name.height <= card.y + card.height);

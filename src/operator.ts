@@ -53,9 +53,31 @@ async function main(args: string[]) {
       await flushJournal(pool);
       return;
     }
+    if (args.length === 2 && args[0] === "reconcile-claims") {
+      // Keep the published pairing stable while filling gaps. Never reset an in-flight lease.
+      const { rows: [result] } = await pool.query<{ queued: string }>(`
+        WITH pairing AS (
+          SELECT claim_issuer FROM oidc_registered_sites WHERE claim_issuer = $1 FOR SHARE
+        ), queued AS (
+          INSERT INTO legacy_claim_deliveries (issuer, source, legacy_username)
+          SELECT claim_issuer, source, legacy_username FROM pairing CROSS JOIN legacy_identities i
+          WHERE source = 'sp20' AND NOT EXISTS (
+            SELECT FROM legacy_claim_deliveries d WHERE (d.source, d.legacy_username) = (i.source, i.legacy_username)
+          )
+          ON CONFLICT (source, legacy_username) DO NOTHING RETURNING 1
+        )
+        SELECT (SELECT count(*) FROM queued) AS queued FROM pairing`, [args[1]]);
+      if (!result) {
+        console.error("No matching SignPuddle pairing.");
+        process.exitCode = 1;
+        return;
+      }
+      console.log("queued=" + result.queued);
+      return;
+    }
     const command = parse(args);
     if (!command) {
-      console.error("Usage: operator bootstrap ACCOUNT | appoint|revoke ACCOUNT SITE | defer|deny CASE ASSESSMENT | establish CASE ACCOUNT ASSESSMENT | resolve CASE | sync-audit");
+      console.error("Usage: operator bootstrap ACCOUNT | appoint|revoke ACCOUNT SITE | defer|deny CASE ASSESSMENT | establish CASE ACCOUNT ASSESSMENT | resolve CASE | sync-audit | reconcile-claims ISSUER");
       process.exitCode = 2;
       return;
     }

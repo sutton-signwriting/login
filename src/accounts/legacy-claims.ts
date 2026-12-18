@@ -253,12 +253,14 @@ export class LegacyClaims {
     return row;
   }
 
-  async usernames(accountId: string) {
-    const { rows } = await this.pool.query<{ legacy_username: string }>(`
-      SELECT legacy_username FROM legacy_identities WHERE source = 'sp20' AND account_id = $1
-      ORDER BY legacy_username
-    `, [accountId]);
-    return rows.map(row => row.legacy_username);
+  async linkedIdentities(accountId: string) {
+    const { rows } = await this.pool.query<{ username: string; restored: boolean }>(`
+      SELECT i.legacy_username AS username, d.acknowledged_at IS NOT NULL AS restored
+      FROM legacy_identities i LEFT JOIN legacy_claim_deliveries d
+        ON (d.source, d.legacy_username) = (i.source, i.legacy_username) AND d.issuer = $2
+      WHERE i.source = 'sp20' AND i.account_id = $1 ORDER BY i.legacy_username
+    `, [accountId, this.issuer]);
+    return rows;
   }
 
   async emailMatches({ id, token }: AccountSession, db: Database = this.pool, mailbox?: string) {

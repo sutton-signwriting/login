@@ -210,6 +210,8 @@
   "hideCurrentPassword": "Ocultar senha atual",
   "changePassword": "Alterar senha",
   "emailAddress": "Endereço de e-mail",
+  "restorationPending": "Restauração pendente no SignPuddle",
+  "restorationComplete": "Restauração concluída no SignPuddle",
   "linkedIdentities": "Identidades vinculadas",
   "signPuddleAccounts": "Contas do SignPuddle 2",
   "administration": "Administração",

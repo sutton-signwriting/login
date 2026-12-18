@@ -210,6 +210,8 @@
   "hideCurrentPassword": "إخفاء كلمة المرور الحالية",
   "changePassword": "تغيير كلمة المرور",
   "emailAddress": "عنوان البريد الإلكتروني",
+  "restorationPending": "استعادة الوصول في SignPuddle قيد الانتظار",
+  "restorationComplete": "اكتملت استعادة الوصول في SignPuddle",
   "linkedIdentities": "الهويات المرتبطة",
   "signPuddleAccounts": "حسابات SignPuddle 2",
   "administration": "الإدارة",

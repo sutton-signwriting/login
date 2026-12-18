@@ -250,7 +250,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     provider,
     deliver: () => deliveries.deliver(provider),
     deliverClaim: receiver && claimDelivery(pool, origin, jwks.keys[0], receiver),
-    publishRegisteredSites: () => pool.query(`INSERT INTO oidc_registered_sites (singleton, sites) VALUES (true, $1)
-      ON CONFLICT (singleton) DO UPDATE SET sites = EXCLUDED.sites`, [[...new Set([new URL(origin).hostname, ...clients.map(client => client.site)])]]),
+    publishRegisteredSites: () => pool.query(`INSERT INTO oidc_registered_sites (singleton, sites, claim_issuer) VALUES (true, $1, $2)
+      ON CONFLICT (singleton) DO UPDATE SET sites = EXCLUDED.sites, claim_issuer = EXCLUDED.claim_issuer`, [[...new Set([new URL(origin).hostname, ...clients.map(client => client.site)])], receiver ? origin : null]),
   };
 }

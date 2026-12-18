@@ -1,9 +1,11 @@
 BEGIN;
--- The configured issuer publishes only site identifiers for the Operator CLI.
+-- The configured issuer publishes site identifiers and the active claim issuer for the Operator CLI.
 CREATE TABLE IF NOT EXISTS oidc_registered_sites (
   singleton boolean PRIMARY KEY CHECK (singleton),
   sites text[] NOT NULL
 );
+
+ALTER TABLE oidc_registered_sites ADD COLUMN IF NOT EXISTS claim_issuer text;
 
 CREATE TABLE IF NOT EXISTS oidc_objects (
   model text NOT NULL,

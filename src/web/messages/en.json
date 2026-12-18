@@ -211,6 +211,8 @@
   "hideCurrentPassword": "Hide current password",
   "changePassword": "Change password",
   "emailAddress": "Email address",
+  "restorationPending": "SignPuddle restoration pending",
+  "restorationComplete": "SignPuddle restoration complete",
   "linkedIdentities": "Linked identities",
   "signPuddleAccounts": "SignPuddle 2 accounts",
   "administration": "Administration",

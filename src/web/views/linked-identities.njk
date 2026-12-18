@@ -104,7 +104,7 @@
         {% for username in denied %}<p><bdi>{{ username }}</bdi> · {{ messages.reviewOutcomes.denied }}</p>{% endfor %}
         <h2>{{ messages.signPuddleAccounts }} ({{ identities.length }})</h2>
         {% if identities.length %}
-          <ul>{% for username in identities %}<li><bdi>{{ username }}</bdi>{% if username in approved %} · {{ messages.reviewApproved }}{% endif %}</li>{% endfor %}</ul>
+          <ul>{% for identity in identities %}<li><bdi>{{ identity.username }}</bdi>{% if identity.username in approved %} · {{ messages.reviewApproved }}{% endif %} · {{ messages.restorationComplete if identity.restored else messages.restorationPending }}</li>{% endfor %}</ul>
         {% else %}
           <p>{{ messages.noLinkedAccounts }}</p>
         {% endif %}

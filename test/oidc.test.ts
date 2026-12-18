@@ -3847,7 +3847,7 @@ async function claimFixture(t: TestContext) {
     await page.locator("[value=confirm]").click();
     assert.match(await page.locator("main").innerText(), /Linked/);
   }
-  return { partner, issuer, db, claim };
+  return { partner, issuer, db, claim, page };
 }
 
 test("a committed Account Claim delivers only signed ownership proof and records the paired receipt", async t => {
@@ -3950,3 +3950,76 @@ test("the paired receiver rejects invalid Account Claims and accepts concurrent 
   assert.deepEqual(await received(), [{ issuer: issuer.origin, subject, source: "sp20", legacy_username: " River ",
     claim_id: payload.claim_id }]);
 });
+
+test("operators backfill missing deliveries only for the paired issuer and preserve interrupted work", async t => {
+  const { issuer, partner, db, page } = await claimFixture(t);
+  const operator = await operatorFixture(t, issuer.database);
+  await db.query(`INSERT INTO legacy_claim_accounts (source, legacy_username)
+    VALUES ('sp20', 'Earlier'), ('sp20', 'Private'), ('sp20', 'Unclaimed')`);
+  await db.query(`INSERT INTO legacy_identities (source, legacy_username, account_id)
+    SELECT source, legacy_username, $1 FROM legacy_claim_accounts WHERE legacy_username <> 'Unclaimed'`, [subject]);
+  await db.query(`INSERT INTO legacy_claim_deliveries (issuer, source, legacy_username, acknowledged_at)
+    VALUES ('https://other.example.test', 'sp20', 'Private', now())`);
+  const url = issuer.origin + "/en/connect-signpuddle";
+  await page.goto(url);
+  const links = page.locator("main li");
+  assert.deepEqual(await links.allInnerTexts(), ["Earlier · SignPuddle restoration pending", "Private · SignPuddle restoration pending"]);
+  const wrong = operator.run("reconcile-claims", "https://login.signwriting.org");
+  assert.equal(wrong.status, 1);
+  assert.equal((await db.query("SELECT FROM legacy_claim_deliveries")).rowCount, 1);
+  const reconcile = (queued: number) => {
+    const result = operator.run("reconcile-claims", issuer.origin);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, "queued=" + queued + "\n");
+    assert.equal(result.stderr, "");
+  };
+  partner.claims.delivery.offline = true;
+  reconcile(1);
+  await until(async () => partner.claims.requests.length === 1, "Expected interrupted delivery");
+  reconcile(0);
+  await page.reload();
+  assert.equal(await links.first().innerText(), "Earlier · SignPuddle restoration pending");
+  await issuer.restart();
+  partner.claims.delivery.offline = false;
+  await issuer.setTime(Date.now());
+  await db.query("UPDATE legacy_claim_deliveries SET next_attempt = now() WHERE legacy_username = 'Earlier'");
+  await until(async () => (await db.query("SELECT FROM legacy_claim_deliveries WHERE issuer = $1 AND acknowledged_at IS NOT NULL",
+    [issuer.origin])).rowCount === 1, "Expected receipt after restart");
+  reconcile(0);
+  await page.reload();
+  assert.deepEqual(await links.allInnerTexts(), ["Earlier · SignPuddle restoration complete", "Private · SignPuddle restoration pending"]);
+  const [first, retry] = partner.claims.requests.map(token => decodeJwt(token));
+  assert.equal(first.claim_id, retry.claim_id);
+  assert.ok(retry.iat! > first.iat!);
+  assert.deepEqual((await partner.pool.query("SELECT legacy_username FROM received_claims")).rows, [{ legacy_username: "Earlier" }]);
+  assert.equal((await db.query("SELECT FROM site_grants")).rowCount, 0);
+});
+
+for (const order of [["Manager", "Admin"], ["Admin", "Manager"]]) {
+  test("restoration survives lost receipts without undoing revocation: " + order.join(" then "), async t => {
+    const { issuer, partner, db, claim } = await claimFixture(t);
+    await partner.pool.query(`INSERT INTO historical_permissions VALUES
+      ('Manager', 'A', 2), ('Admin', 'A', 3), ('Manager', 'B', 2), ('Another', 'A', 1)`);
+    const access = async () => (await partner.pool.query(`SELECT collection, level, changes FROM restored_permissions
+      WHERE issuer = $1 AND subject = $2 ORDER BY collection`, [issuer.origin, subject])).rows;
+    const acknowledged = async (name: string) => (await db.query(`SELECT FROM legacy_claim_deliveries
+      WHERE legacy_username = $1 AND acknowledged_at IS NOT NULL`, [name])).rowCount === 1;
+    await claim(order[0]);
+    await until(() => acknowledged(order[0]), "First claim missing");
+    partner.claims.delivery.receipt = "";
+    await claim(order[1]);
+    await until(async () => (await partner.pool.query("SELECT FROM received_claims")).rowCount === 2, "Second claim missing");
+    const expected = [{ collection: "A", level: 3, changes: 2 }, { collection: "B", level: 2, changes: 1 }];
+    assert.deepEqual(await access(), expected);
+    await partner.pool.query("DELETE FROM restored_permissions WHERE collection = 'A'");
+    partner.claims.delivery.receipt = undefined;
+    await issuer.setTime(Date.now());
+    await db.query("UPDATE legacy_claim_deliveries SET next_attempt = now() WHERE acknowledged_at IS NULL");
+    await until(() => acknowledged(order[1]), "Repeat receipt missing");
+    assert.deepEqual(await access(), [expected[1]]);
+    await claim("Another");
+    await until(() => acknowledged("Another"), "Distinct claim missing");
+    assert.deepEqual(await access(), [{ collection: "A", level: 3, changes: 1 }, expected[1]]);
+    assert.equal((await db.query("SELECT FROM site_grants")).rowCount, 0);
+  });
+}

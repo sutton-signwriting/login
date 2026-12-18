@@ -4,7 +4,9 @@
 
 **Blocked by:** [17: Manage SignPuddle 2 accounts in Linked identities](17-linked-identities.md), [33: Deliver a verified Account Claim to SignPuddle](33-deliver-verified-claim.md)
 
-**Status:** ready-for-agent
+**Status:** done
+
+**Model used:** `gpt-6.3-astra` (medium reasoning effort, as reported in the Codex session log).
 
 **User stories:** [Spec stories 41, 42, 43](../spec.md#user-stories)
 
@@ -14,10 +16,10 @@
 
 ## Acceptance criteria
 
-- [ ] Show saved links with restoration pending in Linked identities until the paired service acknowledges them. An outage never reverses ownership or implies restoration succeeded.
-- [ ] Retry interrupted or unacknowledged delivery using the same claim reference and fresh authentication. Reconcile existing Legacy Identities lacking an acknowledgement without manufacturing new claims.
-- [ ] Handle a lost acknowledgement, restart and repeated reconciliation without duplicate effects. Distinguish a distinct new qualifying claim that can restore revoked access from a replay that cannot.
-- [ ] Keep operational output free of private proof material. Preserve environment isolation. Never create Site Grants or introduce linking prompts on individual Entries.
+- [x] Show saved links with restoration pending in Linked identities until the paired service acknowledges them. An outage never reverses ownership or implies restoration succeeded.
+- [x] Retry interrupted or unacknowledged delivery using the same claim reference and fresh authentication. Reconcile existing Legacy Identities lacking an acknowledgement without manufacturing new claims.
+- [x] Handle a lost acknowledgement, restart and repeated reconciliation without duplicate effects. Distinguish a distinct new qualifying claim that can restore revoked access from a replay that cannot.
+- [x] Keep operational output free of private proof material. Preserve environment isolation. Never create Site Grants or introduce linking prompts on individual Entries.
 
 ## Test requirements
 
