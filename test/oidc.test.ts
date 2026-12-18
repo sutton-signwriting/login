@@ -606,7 +606,7 @@ test("revoking Canada Add preserves SignPuddle Add in Quebec", async t => {
   const remove = page.getByRole("button", { name: /Remove grant CA · All sites.*Add/ });
   await remove.click();
   assert.match(await page.locator("main").innerText(),
-    /Before.*Add.*CA.*All sites.*second.example.test.*After.*Removed.*Access preserved.*CA-QC.*partner.example.test.*Add/s);
+    /Before.*Add.*CA.*All sites.*second.example.test.*After.*Removed.*Access preserved.*CA-QC.*partner.example.test.*Add.*Unchanged assignments.*CA-QC.*partner.example.test.*Add/s);
   const canada = { scope: "country", country: "CA", site: "*", role: "add" };
   const quebec = { scope: "region", country: "CA", region: "CA-QC", site: "partner.example.test", role: "add" };
   await page.getByRole("link", { name: "Cancel", exact: true }).click();
@@ -648,6 +648,7 @@ test("competing grant edits commit one reviewed version and invalidate privilege
   await review.click();
   assert.match(await enhanced.getByRole("alert").innerText(), /já foi atribuída/);
   assert.equal(await enhanced.locator("#role").inputValue(), "view");
+  assert.equal((await db.query("SELECT FROM site_grant_audit")).rowCount, 0);
   await enhanced.locator("#role").selectOption("add");
   await review.click();
   assert.match(await enhanced.locator("main").innerText(), /Antes.*Editar.*Todos.*Depois.*Adicionar.*second.example.test.*inalteradas.*Visualizar/s);
@@ -751,7 +752,9 @@ test("an edit needs both scopes and the same live session after waiting for othe
   await page.getByRole("button", { name: "second.example.test" }).click();
   await page.locator("#country").selectOption("US");
   await page.getByRole("button", { name: "Use this country" }).click();
+  await page.locator("#region").selectOption("US-CA");
   await page.getByRole("button", { name: "Choose role" }).click();
+  await page.locator("#role").selectOption("add");
   await page.getByRole("button", { name: "Review change" }).click();
   const form = await confirmationForm(page);
   async function unchanged() {
@@ -767,6 +770,34 @@ test("an edit needs both scopes and the same live session after waiting for othe
     await unchanged();
     await db.query("UPDATE site_grants SET site = '*' WHERE account_id = $1", [administrator]);
   }
+  await page.goto(management + "?target=" + subject);
+  const grant = await page.locator("input[name=grant]").inputValue();
+  await db.query("UPDATE global_accounts SET display_name = 'River' WHERE account_id = $1", [subject]);
+  const stale = await page.request.post(management, { form });
+  assert.equal(stale.status(), 409);
+  const retry = await stale.text();
+  assert.match(retry, /River.*Review the current grants again/s);
+  assert.match(retry, new RegExp('name="grant" value="' + grant + '".*value="add" selected.*value="update"', "s"));
+  assert.doesNotMatch(retry, /name="review"/);
+  await unchanged();
+  await db.query("UPDATE global_accounts SET display_name = NULL WHERE account_id = $1", [subject]);
+  await db.query("UPDATE oidc_registered_sites SET sites = array_remove(sites, 'second.example.test')");
+  const chooseAgain = await page.request.post(management, { form });
+  assert.equal(chooseAgain.status(), 422);
+  const choices = await chooseAgain.text();
+  assert.match(choices, new RegExp('name="grant" value="' + grant + '".*name="role" value="add".*name="site"', "s"));
+  assert.match(choices, /name="country" value="US".*name="region" value="US-CA"/s);
+  assert.doesNotMatch(choices, /second.example.test|name="review"/);
+  await db.query("UPDATE oidc_registered_sites SET sites = array_append(sites, 'second.example.test')");
+  await unchanged();
+  const retired = await readBlockedQueue(db, page, management, async lock => {
+    await lock.query("SELECT FROM global_accounts WHERE account_id = $1 FOR UPDATE", [subject]);
+    await lock.query("UPDATE oidc_registered_sites SET sites = array_remove(sites, 'partner.example.test')");
+  }, undefined, { action: "remove", target: subject, grant, csrf: form.csrf });
+  assert.equal(retired.status(), 403);
+  assert.doesNotMatch(await retired.text(), /partner.example.test|name="review"/);
+  await db.query("UPDATE oidc_registered_sites SET sites = array_append(sites, 'partner.example.test')");
+  await unchanged();
   const ended = await readBlockedQueue(db, page, management, lock => lock.query("LOCK TABLE site_grants IN SHARE MODE"),
     async () => { await db.query("DELETE FROM account_sessions WHERE account_id = $1", [administrator]); }, form);
   assert.equal(ended.status(), 403);
@@ -793,6 +824,18 @@ test("an administrator delegates country and region grants with JavaScript disab
   await page.getByRole("button", { name: "Confirm change" }).click();
   assert.deepEqual(await grants(), [{ scope: "country", country: "US", site: "*", role: "edit" }]);
   assert.deepEqual(await secondGrants(), await grants());
+
+  assert.deepEqual((await db.query(`SELECT action, actor, target, previous, replacement - 'grant_id' AS assignment,
+    replacement->>'grant_id' = grant_id::text AS current_version
+    FROM site_grant_audit JOIN site_grants ON target = account_id`)).rows,
+  [{ action: "create", actor: administrator, target: subject, previous: null, current_version: true,
+    assignment: { scope: "country", site: "*", country: "US", region: null, role: "edit" } }]);
+  const web = new Pool({ ...issuer.database, user: "login_web", maxUses: 1 });
+  t.after(() => web.end());
+  for (const command of ["SELECT * FROM site_grant_audit", "UPDATE site_grant_audit SET action = 'update'",
+    "DELETE FROM site_grant_audit"]) {
+    await assert.rejects(web.query(command), { code: "42501" });
+  }
 
   const localized = issuer.origin + "/pt-BR/admin/grants";
   await page.goto(localized + "?target=" + subject);
@@ -849,6 +892,9 @@ test("an administrator delegates country and region grants with JavaScript disab
   assert.equal(await page.locator("#role").inputValue(), "add");
   await page.getByRole("button", { name: "Revisar alteração" }).click();
   assert.match(await page.getByRole("alert").innerText(), /Escolha outro site, local ou papel/);
+  assert.deepEqual(new Set(await grants()), new Set([universal,
+    { scope: "region", country: "US", region: "US-CA", site: "partner.example.test", role: "add" }]));
+  assert.equal((await db.query("SELECT FROM site_grant_audit WHERE action = 'update'")).rowCount, 0);
   await page.getByRole("link", { name: "Cancelar", exact: true }).click();
   await page.getByRole("button", { name: /Remover permissão US-CA/ }).click();
   await page.getByRole("button", { name: "Confirmar alteração" }).click();

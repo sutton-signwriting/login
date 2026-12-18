@@ -1,8 +1,8 @@
 import type { Request, Response } from "express";
-import { openReview, sealReview } from "./grant-review.js";
-import { type ActingSession, type GrantDraft, type LocalGrant, canDelegate, canInspectGrants, coversSite } from "../delegated-grants.js";
+import { openReview, sealReview, type GrantReview } from "./grant-review.js";
+import { type ActingSession, type GrantDraft, type LocalGrant, canInspectGrants, coversSite } from "../delegated-grants.js";
 import type { AdminPageContext } from "./admin-destinations.js";
-import { isSiteGrant, roles } from "../site-grants.js";
+import { covers, isSiteGrant, roles } from "../site-grants.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
 import { uuid } from "./form-protection.js";
 
@@ -14,7 +14,7 @@ function proposedGrant(body: Record<string, unknown>): LocalGrant | undefined {
 }
 
 async function submittedReview(session: ActingSession, body: Record<string, unknown>):
-  Promise<(GrantDraft & { version?: string }) | undefined> {
+  Promise<GrantReview | undefined> {
   if (!body || body.scope !== undefined) return;
   const { action } = body;
   if (action === "confirm" && Object.keys(body).every(key => ["csrf", "action", "review"].includes(key))) {
@@ -48,11 +48,18 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
       if (draft) return sealReview(session, { target: draft.target, change: draft.change });
     });
 
-  function denied(request: Request, response: Response, target: string | undefined, result: string) {
-    const [status, problem] = result === "forbidden" ? [403, messages.grantForbidden]
-      : result === "self" ? [403, messages.grantSelf]
-      : result === "duplicate" ? [409, messages.grantDuplicate]
-      : result === "stale" ? [409, messages.grantStale] : [422, messages.grantInvalid];
+  const problems = {
+    forbidden: [403, messages.grantForbidden],
+    self: [403, messages.grantSelf],
+    duplicate: [409, messages.grantDuplicate],
+    stale: [409, messages.grantStale],
+    unchanged: [422, messages.grantNoChange],
+    invalid: [422, messages.grantInvalid],
+  } as const;
+  type Problem = keyof typeof problems;
+
+  function denied(request: Request, response: Response, target: string | undefined, result: Problem) {
+    const [status, problem] = problems[result];
     render(request, response, status, { target, problem });
   }
 
@@ -68,11 +75,10 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
     render(request, response, 200, { ...review, target, review: token, back });
   }
 
-  function handleProblem(request: Request, response: Response, draft: GrantDraft, result: string) {
+  function handleProblem(request: Request, response: Response, draft: GrantDraft, result: Problem | "reauthenticate") {
     if (result === "reauthenticate") return reauthenticate(request, response, response.locals.admin.session);
-    if (result === "stale" && draft.change.action !== "create") return denied(request, response, draft.target, result);
     const fields = placeFields(draft);
-    if (fields && (result === "duplicate" || result === "invalid" || result === "unchanged" || result === "stale")) {
+    if (fields && result !== "forbidden" && result !== "self") {
       return show(request, response, fields, result);
     }
     denied(request, response, draft.target, result);
@@ -88,7 +94,7 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
     return show(request, response, request.query);
   });
 
-  async function show(request: Request, response: Response, fields: Record<string, unknown>, error?: "unchanged" | "duplicate" | "invalid" | "stale") {
+  async function show(request: Request, response: Response, fields: Record<string, unknown>, error?: Problem) {
     const { session } = response.locals.admin;
     const { target: requested, search: query } = fields;
     if (requested === undefined && query === undefined) return render(request, response, 200, {});
@@ -103,7 +109,7 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
     }
     const target = uuid(requested ?? search);
     const result = await grants.inspect(session, search, target);
-    if (result === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
+    if (result === "forbidden") return denied(request, response, undefined, result);
     if (result === "reauthenticate") return render(request, response, 200, { authorize });
     const [{ matches, admins, sites: registered, assignments }] = result;
     if (!target || matches.length !== 1 || matches[0].account_id !== target) {
@@ -118,42 +124,42 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
     const grantId = uuid(fields.grant);
     const selected = assignments.find(grant => grant.grant_id === grantId);
     if (fields.grant !== undefined && !selected) {
-      return render(request, response, 403, { target, problem: messages.grantForbidden });
+      return denied(request, response, target, error === "stale" ? "stale" : "forbidden");
     }
     if (!selected && fields.add !== "1" && fields.site === undefined && fields.country === undefined) {
       return render(request, response, 200, { person, target, assignments,
         notice: fields.saved === "1" ? messages.grantSaved : undefined });
     }
-    const { country, site } = fields;
+    const { country } = fields;
     const siteChoices = ["*", ...registered.sort()].filter(value => admins.some(admin => coversSite(admin, value)));
-    if (site !== undefined && (typeof site !== "string" || !siteChoices.includes(site))) {
-      return denied(request, response, target, error === "invalid" ? "invalid" : "forbidden");
+    const site = siteChoices.find(choice => choice === fields.site);
+    if (fields.site !== undefined && !site && error !== "invalid") {
+      return denied(request, response, target, "forbidden");
     }
     const eligible = admins.filter(admin => !site || coversSite(admin, site));
     const options = await placeOptions(country, fields.region);
     const countries = options.countries.filter(({ code }) =>
       eligible.some(admin => admin.scope === "global" || admin.country === code));
     const selectedCountry = countries.find(option => option.code === options.selectedCountry?.code);
-    const wholeCountry = site && selectedCountry &&
-      canDelegate(eligible, { scope: "country", country: selectedCountry.code, role: "admin", site });
-    const subdivisions = options.subdivisions.filter(({ code }) => site && selectedCountry &&
-      canDelegate(eligible, { scope: "region", country: selectedCountry.code, region: code, role: "admin", site }));
+    const wholeCountry = selectedCountry && eligible.some(admin =>
+      covers(admin, "admin", { scope: "country", country: selectedCountry.code }));
+    const subdivisions = options.subdivisions.filter(({ code }) => selectedCountry && eligible.some(admin =>
+      covers(admin, "admin", { scope: "region", country: selectedCountry.code, region: code })));
     const role = roles.find(role => role === (fields.role ?? selected?.role));
     const choosingRole = fields.region !== undefined && fields.step !== "place";
     const place = fields.region ?? (selected?.scope === "region" && country === selected.country ? selected.region : undefined);
-    const validPlace = site && selectedCountry && (place === "" ? wholeCountry : subdivisions.some(o => o.code === place));
-    const problem = error === "unchanged" ? messages.grantNoChange
-      : error === "duplicate" ? messages.grantDuplicate
-      : error === "stale" ? messages.grantStale
-      : country !== undefined && !selectedCountry ? messages.invalidCountry
-      : error || (choosingRole && !validPlace) ? messages.grantInvalid : undefined;
+    const validRegion = subdivisions.some(option => option.code === place);
+    const validPlace = site && selectedCountry && (place === "" ? wholeCountry : validRegion);
+    const [status, problem] = error ? problems[error]
+      : country !== undefined && !selectedCountry ? [422, messages.invalidCountry]
+      : choosingRole && !validPlace ? problems.invalid : [200, undefined];
     const back = validPlace && typeof place === "string" ? path + "?" + new URLSearchParams({
       target, ...(selected && { grant: selected.grant_id }), site, country: selectedCountry.code,
       region: place, step: "place", role: role ?? "",
     }) : undefined;
-    render(request, response, error === "duplicate" || error === "stale" ? 409 : problem ? 422 : 200, {
+    render(request, response, status, {
       guided: true, site, siteChoices, choosingRole: choosingRole && validPlace, person, target, selected, countries,
-      selectedCountry, subdivisions, roles, chosenRole: role, wholeCountry, region: place, back, problem,
+      selectedCountry, subdivisions, roles, chosenRole: role, wholeCountry, region: validRegion ? place : "", back, problem,
     });
   }
 

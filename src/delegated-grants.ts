@@ -9,7 +9,7 @@ import { covers, type SiteGrant } from "./site-grants.js";
 export type LocalGrant = Exclude<SiteGrant, { scope: "global" }>;
 type Authority = { admins: SiteGrant[]; sites: string[] };
 type Assignment = LocalGrant & { grant_id: string };
-export type GrantChange =
+type GrantChange =
   | { action: "create"; proposed: LocalGrant }
   | { action: "update"; grantId: string; proposed: LocalGrant }
   | { action: "remove"; grantId: string };
@@ -109,7 +109,6 @@ export class DelegatedGrants {
     const preserved = original ? assignments.flatMap(item => overlaps(original, item)) : [];
     const allSites = original?.site === "*" || proposed?.site === "*" ? [...authority.sites].sort() : [];
     const current = digest(JSON.stringify([person, visible, allSites])).toString("hex");
-    if (version && version !== current) return "stale";
     return [{ person, original, proposed, assignments, preserved, allSites, version: current }];
   }
 
@@ -140,7 +139,7 @@ export class DelegatedGrants {
     return inTransaction(this.pool, async db => {
       // The view lock also covers site_grants, including Operator CLI revocations.
       await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
-      const { admins, sites } = await this.authority(session.accountId, db);
+      const { admins, sites } = await this.authority(session.accountId, db, true);
       if (!eligible(admins)) return "forbidden" as const;
 
       // Load the evidence or lock the case first. Only release rows or run the
@@ -183,6 +182,7 @@ export class DelegatedGrants {
     const authority = await this.authority(session.accountId, db, true);
     const review = await this.prepareChange(db, authority, draft, version);
     if (typeof review === "string") return review;
+    if (review[0].version !== version) return "stale";
     const { target, change: mutation } = draft;
     // Check after waiting on authority and reference data, immediately before writing.
     if (!await this.recent(session, db)) return "reauthenticate";

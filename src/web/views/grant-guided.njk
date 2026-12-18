@@ -24,6 +24,11 @@
     <form method="get" action="{{ path }}">
       {{ grantTarget() }}
       {% if selectedCountry %}<input type="hidden" name="country" value="{{ selectedCountry.code }}">{% endif %}
+      {% if region %}
+        <input type="hidden" name="region" value="{{ region }}">
+        <input type="hidden" name="step" value="place">
+      {% endif %}
+      {% if chosenRole %}<input type="hidden" name="role" value="{{ chosenRole }}">{% endif %}
       <fieldset>
         <legend>{{ messages.grantSite }}</legend>
         <ul id="grant-matches">

@@ -6,9 +6,9 @@ import type { ActingSession, GrantDraft } from "../delegated-grants.js";
 // Only the issuer can produce a review. Keep the person and proposal out of
 // authorization URLs, and invalidate outstanding forms on process restart.
 const key = randomBytes(32);
-type Review = GrantDraft & { version?: string };
+export type GrantReview = GrantDraft & { version?: string };
 
-export function sealReview(session: ActingSession, review: Review) {
+export function sealReview(session: ActingSession, review: GrantReview) {
   return new EncryptJWT({ ...review, binding: digest(session.token).toString("hex") })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setSubject(session.accountId).setExpirationTime("2h").encrypt(key);
@@ -17,7 +17,7 @@ export function sealReview(session: ActingSession, review: Review) {
 export async function openReview(session: ActingSession, token: unknown, purpose: "resume" | "confirm") {
   if (typeof token !== "string") return;
   try {
-    const { payload } = await jwtDecrypt<Review>(token, key, { subject: session.accountId });
+    const { payload } = await jwtDecrypt<GrantReview>(token, key, { subject: session.accountId });
     if (purpose === "resume") return payload.version ? undefined : payload;
     if (payload.version && payload.binding === digest(session.token).toString("hex")) return payload;
   } catch {
