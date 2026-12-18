@@ -19,14 +19,14 @@ export function currentTokenTransaction() {
 // sides of the browser submission on the same connection until commit.
 const interactions = new AsyncLocalStorage<PoolClient>();
 
-export function submitInteraction<T>(pool: Pool, uid: string, work: () => Promise<T>) {
+export function submitInteraction<T>(pool: Pool, uid: string, work: (db: PoolClient) => Promise<T>) {
   return inTransaction(pool, async db => {
     const locked = await db.query(`
       SELECT 1 FROM oidc_objects WHERE model = 'Interaction' AND id = $1
         AND NOT payload ? 'result' AND expires_at > clock_timestamp() FOR UPDATE
     `, [uid]);
     if (!locked.rowCount) throw new errors.SessionNotFound("Interaction unavailable");
-    return interactions.run(db, work);
+    return interactions.run(db, work, db);
   });
 }
 

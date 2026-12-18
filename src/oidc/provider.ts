@@ -1,3 +1,4 @@
+import { entryContext } from "./signpuddle.js";
 import { stagingHost, stagingPartnerOrigin } from "./staging.js";
 import { randomBytes } from "node:crypto";
 import Provider, { errors, interactionPolicy, type KoaContextWithOIDC, type JWK } from "oidc-provider";
@@ -82,10 +83,13 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
   const policy = interactionPolicy.base();
   for (const prompt of policy) {
     const details = prompt.details;
-    prompt.details = async ctx => ({
-      ...await details(ctx),
-      ...(ctx.oidc.params?.signpuddle ? { loginBinding: loginBinding(ctx.req) } : {}),
-    });
+    prompt.details = async ctx => {
+      const original = await details(ctx);
+      if (!ctx.oidc.params?.signpuddle) return original;
+      const token = browserToken(ctx.req, sessionCookie);
+      const account = token && await accounts.session(token, "background");
+      return { ...original, loginBinding: loginBinding(ctx.req), loginAccount: account, site: ctx.oidc.client?.site };
+    };
   }
   policy.get("login")!.checks.add(new interactionPolicy.Check("account_session", "Sign in again", "login_required", async ctx => {
     if (!ctx.oidc.session?.accountId) return false; // The native no_session check handles this case.
@@ -192,8 +196,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
         if (value === undefined) return;
         const { params, entities, route } = ctx.oidc;
         const pushed = route === "pushed_authorization_request" || entities.PushedAuthorizationRequest;
-        if (!pushed || !["test.signpuddle.org", "www.signpuddle.org", "signpuddle.org"].includes(String(client.site))
-          || !/^(save|read):[1-9][0-9]{0,15}$/.test(value) || params?.response_type !== "code"
+        if (!pushed || !entryContext(client.site, value) || params?.response_type !== "code"
           || !params.state || !params.nonce || !ctx.oidc.requestParamOIDCScopes.has("openid")) {
           throw new errors.InvalidRequest("Invalid SignPuddle request");
         }

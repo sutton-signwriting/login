@@ -14,7 +14,10 @@
   <main>
     {% if summary %}
       <div class="ribbon">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          {% if saving %}<path d="M6 3h12v18l-6-4-6 4z"/>
+          {% else %}<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>{% endif %}
+        </svg>
         {{ summary }}
       </div>
     {% endif %}

@@ -109,7 +109,6 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     const state = oidc.randomState();
     const nonce = oidc.randomNonce();
     const transaction = randomUUID();
-    pending.set(transaction, { config, verifier, state, nonce, continuation });
     const parameters = {
       ...(typeof req.query.lang === "string" ? { ui_locales: req.query.lang } : {}),
       ...(continuation?.purpose === "step-up" ? { max_age: String(recentAuthenticationAge) } : {}),
@@ -124,12 +123,16 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       ? await oidc.buildAuthorizationUrlWithPAR(config, {
         ...parameters, signpuddle: "save:" + continuation.id, scope: "openid profile offline_access remember_session", prompt: "consent",
       }) : oidc.buildAuthorizationUrl(config, parameters);
+    pending.set(transaction, { config, verifier, state, nonce, continuation });
     res.cookie("__Host-transaction", transaction, cookie).redirect(303, url.href);
   }
   app.get("/entry-window.js", (_req, res) => res.sendFile(fileURLToPath(new URL("./entry-window.js", import.meta.url))));
+  app.use("/reader/:id", (req, res, next) => {
+    if (!/^[1-9][0-9]{0,15}$/.test(req.params.id)) return res.sendStatus(404);
+    next();
+  });
   app.get("/reader/:id", async (req, res) => {
     const { id } = req.params;
-    if (!/^[1-9][0-9]{0,15}$/.test(id)) return res.sendStatus(404);
     const session = await sessions.use(sessionId(req), "user");
     res.set("Cache-Control", "no-store").send(`<style>
       dialog::backdrop { background: #17123d99; backdrop-filter: blur(4px) }

@@ -3009,28 +3009,37 @@ test("the staging issuer accepts only test sites with matching test destinations
   }
 });
 
-async function signPuddleFixture(t: TestContext, javaScriptEnabled = false, clock = Date.now()) {
+async function signPuddleFixture(t: TestContext, javaScriptEnabled = false, site = "test.signpuddle.org") {
+  const clock = Date.now();
   const partner = await testPartner(t);
-  const site = "test.signpuddle.org";
   const issuer = await issuerFixture(t, partner, { site, allowRenewal: true, clock });
   const config = await partner.register("login", issuer, "partner", site);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
-  return { partner, issuer, config, page, clock };
+  async function requestEntry(signpuddle: string) {
+    return {
+      response_type: "code", scope: "openid", redirect_uri: partner.origin + "/callback",
+      state: oidc.randomState(), nonce: oidc.randomNonce(), code_challenge_method: "S256",
+      code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()), signpuddle,
+    };
+  }
+  return { partner, issuer, config, page, clock, requestEntry };
 }
 
 test("SignPuddle Entry context comes from the confidential client and survives language changes", async t => {
-  const { partner, config, page } = await signPuddleFixture(t);
+  const { config, page, requestEntry } = await signPuddleFixture(t);
   const url = await oidc.buildAuthorizationUrlWithPAR(config, {
-    response_type: "code", scope: "openid profile", redirect_uri: partner.origin + "/callback",
-    state: oidc.randomState(), nonce: oidc.randomNonce(), ui_locales: "pt-BR",
-    code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()), code_challenge_method: "S256",
-    signpuddle: "save:42",
+    ...await requestEntry("save:42"), scope: "openid profile", ui_locales: "pt-BR",
   });
   url.searchParams.set("signpuddle", "save:99");
-  await page.goto(url.href);
+  const response = await page.goto(url.href);
+  assert.match(response!.headers()["content-security-policy"], /frame-ancestors 'none'/);
   assert.match(await page.locator("body").innerText(), /Salvar entrada 42.*test.signpuddle.org/s);
+  for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    assert.equal(await page.locator("html").evaluate(element => element.scrollWidth), width);
+  }
   await page.locator("summary").click();
   await page.getByRole("link", { name: "English" }).click();
   assert.match(await page.locator("body").innerText(), /Save Entry 42.*test.signpuddle.org/s);
@@ -3078,6 +3087,32 @@ test("SignPuddle Entry consent in Portuguese can be canceled and resumed without
   assert.equal(session.remembered, false);
 });
 
+async function openEntryWindow(page: Page, issuer: string) {
+  const popup = page.context().waitForEvent("page");
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  const login = await popup;
+  await login.waitForURL(issuer + "/en/partner/**");
+  return login;
+}
+
+test("SignPuddle Entry stays in the reader after canceling the Arabic Login window", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t, true);
+  const entry = partner.origin + "/reader/73";
+  await page.goto(entry);
+  const login = await openEntryWindow(page, issuer.origin);
+  await login.locator("summary").click();
+  await login.getByRole("link", { name: "العربية" }).click();
+  assert.equal(await login.locator("html").getAttribute("dir"), "rtl");
+  assert.match(await login.locator("main").innerText(), /حفظ المدخل 73/);
+  const closed = login.waitForEvent("close");
+  await login.getByRole("button", { name: "إلغاء والعودة إلى SignPuddle" }).click();
+  await closed;
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  assert.equal(page.url(), entry);
+  assert.equal(await page.getByRole("link", { name: "Sign in to save" }).count(), 1);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
 test("SignPuddle Entry stays open under Login and only an explicit private-device choice persists", async t => {
   const { page, issuer, partner } = await signPuddleFixture(t, true);
   const entry = partner.origin + "/reader/42";
@@ -3088,10 +3123,7 @@ test("SignPuddle Entry stays open under Login and only an explicit private-devic
     }
   });
   await page.goto(entry);
-  const popup = page.context().waitForEvent("page", { timeout: 4000 });
-  await page.getByRole("link", { name: "Sign in to save" }).click();
-  const login = await popup;
-  await login.waitForURL(issuer.origin + "/en/partner/**");
+  const login = await openEntryWindow(page, issuer.origin);
   assert.equal(page.url(), entry);
   assert.equal(await page.getByText("River").isVisible(), true);
   assert.equal(await login.evaluate(() => window.opener === null), true);
@@ -3131,12 +3163,8 @@ test("SignPuddle Entry rejects a changed Login session and reuses a direct sign-
 });
 
 test("SignPuddle Entry rejects forged context, invalid bindings and unregistered returns", async t => {
-  const { partner, config, page, issuer, clock } = await signPuddleFixture(t);
-  const params = {
-    response_type: "code", scope: "openid", redirect_uri: partner.origin + "/callback",
-    state: oidc.randomState(), nonce: oidc.randomNonce(), code_challenge_method: "S256",
-    code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()), signpuddle: "read:42",
-  };
+  const { partner, config, page, issuer, clock, requestEntry } = await signPuddleFixture(t);
+  const params = await requestEntry("read:42");
   for (const override of [{ redirect_uri: "https://untrusted.example/" }, { signpuddle: "save:https://untrusted.example/" },
     { code_challenge: "" }, { nonce: "" }, { state: "" }]) {
     await assert.rejects(oidc.buildAuthorizationUrlWithPAR(config, { ...params, ...override }), oidc.ResponseBodyError);
@@ -3160,7 +3188,7 @@ test("SignPuddle Entry rejects forged context, invalid bindings and unregistered
 });
 
 test("SignPuddle Entry recent authentication cannot switch the signed-in Global Account", async t => {
-  const { page, partner, issuer, config, clock } = await signPuddleFixture(t);
+  const { page, partner, issuer, config, clock, requestEntry } = await signPuddleFixture(t);
   const db = new Pool({ ...issuer.database, maxUses: 1 });
   t.after(() => db.end());
   await db.query(`WITH other AS (
@@ -3170,12 +3198,7 @@ test("SignPuddle Entry recent authentication cannot switch the signed-in Global 
   await page.goto(issuer.origin + "/en/login");
   await enterCredentials(page);
   await issuer.setTime(clock + 901_000);
-  const url = await oidc.buildAuthorizationUrlWithPAR(config, {
-    response_type: "code", scope: "openid", redirect_uri: partner.origin + "/callback",
-    state: oidc.randomState(), nonce: oidc.randomNonce(), code_challenge_method: "S256",
-    code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()),
-    signpuddle: "read:42", max_age: "900",
-  });
+  const url = await oidc.buildAuthorizationUrlWithPAR(config, { ...await requestEntry("read:42"), max_age: "900" });
   await page.goto(url.href);
   assert.equal(await page.locator("[name=password]").count(), 1);
   await enterCredentials(page, "other@example.test");
@@ -3213,10 +3236,86 @@ test("SignPuddle Entry expiry while checking credentials cannot open a Login ses
   t.after(() => db.end());
   await page.goto(partner.origin + "/reader/42/start");
   const csrf = await page.locator("[name=csrf]").first().inputValue();
+  const sessions = async () => (await db.query("SELECT 1 FROM account_sessions")).rowCount;
+  assert.equal(await sessions(), 0);
   const reply = await readBlockedQueue(db, page, page.url(),
     lock => lock.query("LOCK TABLE account_passwords IN ACCESS EXCLUSIVE MODE"),
     () => issuer.setTime(clock + 601_000), { csrf, email, password });
   assert.equal(reply.status(), 400);
   assert.equal((await page.request.get(issuer.origin + "/en/account", { maxRedirects: 0 })).headers().location, "/en/login");
+  assert.equal(await sessions(), 0);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry reauthentication cannot replace a remotely revoked direct session", async t => {
+  const { page, partner, issuer, config, requestEntry } = await signPuddleFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+  const request = { ...await requestEntry("read:42"), prompt: "login" };
+  await page.goto((await oidc.buildAuthorizationUrlWithPAR(config, request)).href);
+  const form = { csrf: await page.locator("[name=csrf]").first().inputValue(), email, password };
+  await db.query("DELETE FROM account_sessions WHERE account_id = $1", [subject]);
+  const response = await page.request.post(page.url(), { form, maxRedirects: 0 });
+  assert.equal(response.status(), 403);
+  assert.equal((await db.query("SELECT 1 FROM account_sessions")).rowCount, 0);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry keeps only the email after repeated credential failures", async t => {
+  const { page, partner } = await signPuddleFixture(t);
+  await page.goto(partner.origin + "/reader/42/start");
+  const form = { csrf: await page.locator("[name=csrf]").first().inputValue(), email, password: "invalid-synthetic" };
+  for (const status of [401, 401, 401, 401, 401, 429]) {
+    const response = await page.request.post(page.url(), { form });
+    assert.equal(response.status(), status);
+    const body = await response.text();
+    assert.ok(body.includes(email), String(status));
+    assert.doesNotMatch(body, /invalid-synthetic/);
+  }
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry context is unavailable to another registered site", async t => {
+  const { config, requestEntry, partner } = await signPuddleFixture(t, false, "partner.example.test");
+  const params = await requestEntry("save:42");
+  await assert.rejects(oidc.buildAuthorizationUrlWithPAR(config, params),
+    (error: unknown) => error instanceof oidc.ResponseBodyError && error.error === "invalid_request");
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry rejects a valid callback if the initiating partner session changed", async t => {
+  const { page, partner } = await signPuddleFixture(t);
+  await page.goto(partner.origin + "/reader/42/start");
+  await enterCredentials(page);
+  await page.context().addCookies([{ name: "__Host-partner", value: "changed", secure: true, url: partner.origin }]);
+  const callback = page.waitForResponse(partner.origin + "/callback?**");
+  await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  assert.equal((await callback).status(), 403);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry stays available for retry and cancellation after oversized and unavailable requests", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await page.goto(partner.origin + "/reader/42/start");
+  const url = page.url();
+  const failedSignIn = async (input: string, status: number) => {
+    const submitted = page.waitForResponse(response => response.url() === url && response.request().method() === "POST");
+    await enterCredentials(page, email, input);
+    assert.equal((await submitted).status(), status);
+    assert.match(await page.locator("main").innerText(), /Save Entry 42.*test.signpuddle.org/s);
+    assert.equal(await page.getByRole("alert").count(), 1);
+    assert.equal(await page.locator("[name=password]").inputValue(), "");
+    assert.equal(await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).count(), 1);
+  };
+  await failedSignIn("x".repeat(5000), 413);
+  await db.query("ALTER TABLE account_passwords RENAME TO unavailable_passwords");
+  await failedSignIn(password, 503);
+  assert.equal(await page.locator("[name=email]").inputValue(), email);
+  await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).click();
+  assert.equal(page.url(), partner.origin + "/reader/42");
   assert.deepEqual(await partner.storedSessions(), []);
 });

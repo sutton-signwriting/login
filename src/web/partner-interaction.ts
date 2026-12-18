@@ -1,12 +1,13 @@
 import { Router, type Request, type Response } from "express";
 import Provider, { errors } from "oidc-provider";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import { entryContext } from "../oidc/signpuddle.js";
 import { submitInteraction } from "../oidc/token-transaction.js";
 import { rememberScope } from "../oidc/session-policy.js";
 import { uiLocaleCookie } from "./localization.js";
 import metadata from "./locales.json" with { type: "json" };
 import type { Profiles } from "../accounts/profiles.js";
-import type { Accounts } from "../accounts/accounts.js";
+import { lockLiveSession, type Accounts } from "../accounts/accounts.js";
 import { browserToken, loginBinding, sessionCookie, formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 import type english from "./messages/en.json";
 
@@ -48,47 +49,55 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
       throw error;
     }
   });
-  router.post("/", parseForm);
+  router.post("/", (req, res, next) => parseForm(req, res, error => {
+    if (error?.type !== "entity.too.large" && error?.type !== "parameters.too.many") return next(error);
+    res.locals.oversized = true;
+    next();
+  }));
   router.all("/", async (req, res) => {
     const interaction: Awaited<ReturnType<Provider["interactionDetails"]>> = res.locals.interaction;
     const { params, prompt, session, grantId } = interaction;
     const clientId = String(params.client_id);
     const client = await provider.Client.find(clientId);
     if (!client || !["login", "consent"].includes(prompt.name)) return res.sendStatus(400);
-    if (params.signpuddle && !client.redirectUriAllowed(String(params.redirect_uri))) return res.sendStatus(400);
     const partner = client.site;
-    const [action, entry] = String(params.signpuddle ?? "").split(":");
-    const summary = entry && (action === "save" ? messages.partnerSave : messages.partnerRead).replace("{entry}", entry);
+    const entry = entryContext(partner, params.signpuddle);
+    if (params.signpuddle && (!entry || partner !== prompt.details.site
+      || !client.redirectUriAllowed(String(params.redirect_uri)))) return res.sendStatus(400);
+    const summary = entry && (entry.save ? messages.partnerSave : messages.partnerRead).replace("{entry}", entry.number);
     const consent = prompt.name === "consent";
     const existing = browserToken(req, sessionCookie);
-    const authentication = summary && existing ? await accounts.sessionAuthentication(existing) : undefined;
-    if (summary && session && authentication?.accountId !== session.accountId) return res.sendStatus(403);
+    const authentication = entry && existing ? await accounts.sessionAuthentication(existing) : undefined;
+    if (entry && (authentication?.accountId !== prompt.details.loginAccount
+      || (session && authentication?.accountId !== session.accountId))) return res.sendStatus(403);
     const reuse = prompt.reasons.length === 1 && prompt.reasons[0] === "no_session" && authentication;
     const requestedScopes = new Set(String(params.scope).split(" "));
     const offerRemember = consent && requestedScopes.has(rememberScope);
     const title = consent ? messages.partnerContinue.replace("{site}", String(partner)) : messages.login;
     function page(status = 200, error?: string) {
-      const email = status === 401 && typeof req.body?.email === "string" ? req.body.email.trim().slice(0, 254) : "";
-      res.status(status).send(render({ title, summary, reuse: !!reuse, credentials: !!summary, email,
+      const email = hasValidFormToken(req, interaction.uid) && typeof req.body?.email === "string"
+        ? req.body.email.trim().slice(0, 254) : "";
+      res.status(status).send(render({ title, summary, reuse: !!reuse, credentials: !!entry, saving: entry?.save, email,
         consent, offerRemember, partner, formAction: req.baseUrl,
         privateDevice: prompt.details.privateDeviceConfirmed === true,
         renewsSession: requestedScopes.has("offline_access"), sharesLocale: requestedScopes.has("profile"), pagePath: "/login",
         csrf: formToken(req, res, interaction.uid), error }));
     }
-    if (summary) res.set({
+    if (entry) res.set({
       "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
       "Cross-Origin-Opener-Policy": "same-origin",
     });
     if (req.method === "GET") return page();
     if (req.method !== "POST") return res.sendStatus(405);
+    if (res.locals.oversized) return page(413, messages.accountFormTooLarge);
     if (!hasValidFormToken(req, interaction.uid)) return page(403, messages.invalidRequest);
-    const cancel = summary && req.body.cancel === "yes";
-    if (!cancel && !consent && !reuse && !await accounts.allowAttempt("login", req.ip ?? "", req.body.email, undefined)) {
-      return page(429, messages.tooManyAttempts);
-    }
+    const cancel = entry && req.body.cancel === "yes";
 
     // Send cookies and redirects only after the provider result and any new session commit.
-    async function submit() {
+    async function submit(db?: PoolClient) {
+      if (db && authentication && existing && !await lockLiveSession(db, existing, authentication.accountId, () => new Date())) {
+        return () => res.sendStatus(403);
+      }
       if (cancel) {
         const resume = await provider.interactionResult(req, res, { error: "access_denied" });
         return () => res.redirect(303, resume);
@@ -127,17 +136,21 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
       const login = token && await accounts.sessionAuthentication(token);
       if (!token || !login) return () => page(401, messages.signInFailed);
       const resume = await provider.interactionResult(req, res, { login }, { mergeWithLastSubmission: false });
-      const profile = !summary && !(await profiles.get(login.accountId))?.profile_completed;
+      const profile = !entry && !(await profiles.get(login.accountId))?.profile_completed;
       return () => {
         credentials.setSession(res, token);
         res.redirect(303, profile ? `/${locale}/profile?resume=${interaction.uid}` : resume);
       };
     }
     try {
-      const respond = summary ? await submitInteraction(pool, interaction.uid, submit) : await submit();
+      if (!cancel && !consent && !reuse && !await accounts.allowAttempt("login", req.ip ?? "", req.body.email, undefined)) {
+        return page(429, messages.tooManyAttempts);
+      }
+      const respond = entry ? await submitInteraction(pool, interaction.uid, submit) : await submit();
       respond();
     } catch (error) {
       if (error instanceof errors.SessionNotFound) return res.sendStatus(400);
+      if (entry && !res.headersSent) return page(503, messages.accountUnavailable);
       throw error;
     }
   });
