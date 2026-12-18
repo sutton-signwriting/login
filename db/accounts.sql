@@ -245,6 +245,7 @@ CREATE OR REPLACE TRIGGER legacy_mailbox_import
 ALTER TABLE legacy_claim_requests
   ADD COLUMN IF NOT EXISTS question text,
   ADD COLUMN IF NOT EXISTS replies jsonb NOT NULL DEFAULT '[]',
+  ADD COLUMN IF NOT EXISTS referral_pending boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS manual_assistance boolean,
   ADD COLUMN IF NOT EXISTS case_id uuid NOT NULL DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS revision uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -273,11 +274,13 @@ CREATE TABLE IF NOT EXISTS legacy_review_audit (
   recorded_at timestamptz NOT NULL
 );
 ALTER TABLE legacy_review_audit
+  ADD COLUMN IF NOT EXISTS owner uuid REFERENCES global_accounts,
   ADD COLUMN IF NOT EXISTS question text,
   ADD COLUMN IF NOT EXISTS replies jsonb NOT NULL DEFAULT '[]',
   DROP CONSTRAINT IF EXISTS legacy_review_audit_outcome_check;
 ALTER TABLE legacy_review_audit ADD CONSTRAINT legacy_review_audit_outcome_check CHECK (
-  outcome IN ('approved', 'denied', 'unresolved', 'conflict', 'waiting')
+  outcome IN ('approved', 'denied', 'unresolved', 'conflict', 'waiting', 'referred')
+  AND (outcome <> 'referred' OR owner IS NOT NULL)
   AND (outcome = 'waiting') = (question IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS legacy_review_history ON legacy_review_audit (case_id, event_id DESC);

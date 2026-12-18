@@ -81,7 +81,9 @@
           </form>
         {% endfor %}
         {% for username in pending %}<p><bdi>{{ username }}</bdi> · {{ messages.assistancePending }}</p>{% endfor %}
-        {% for username in unavailable %}<p><bdi>{{ username }}</bdi> · {{ messages.matchConflict }}</p>{% endfor %}
+        {% for username in disputed %}<p><bdi>{{ username }}</bdi> · {{ messages.matchConflict }} · {{ messages.ownershipDisputes }}</p>{% endfor %}
+        {% if disputed.length %}<p>{{ messages.disputeLimits }}</p>{% endif %}
+        {% for username in referred %}<p><bdi>{{ username }}</bdi> · {{ messages.referralPending }}</p>{% endfor %}
         {% for username in denied %}<p><bdi>{{ username }}</bdi> · {{ messages.reviewOutcomes.denied }}</p>{% endfor %}
         <h2>{{ messages.signPuddleAccounts }} ({{ identities.length }})</h2>
         {% if identities.length %}

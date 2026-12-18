@@ -384,7 +384,7 @@ test("localized admin links lead to registered step-up returns without JavaScrip
   for (const locale of ["en", "ar", "pt", "pt-BR"]) {
     await page.goto(issuer.origin + "/" + locale + "/account");
     const links = await page.locator('a[href*="/admin/"]').evaluateAll(anchors => anchors.map(a => a.getAttribute("href")));
-    assert.deepEqual(links, [`/${locale}/admin/legacy-claims`, `/${locale}/admin/grants`]);
+    assert.deepEqual(links, [`/${locale}/admin/legacy-claims`, `/${locale}/admin/ownership-disputes`, `/${locale}/admin/grants`]);
     for (const link of [...links, `/${locale}/admin/directory`]) {
       const destination = issuer.origin + link;
       assert.equal((await page.goto(destination))!.status(), 200);
@@ -1969,7 +1969,7 @@ test("legacy reviews require recent authentication and current global Login auth
       { legacy_username: "DenyMe", account_id: null, cleared: false }]);
 });
 
-test("additional evidence stays with the requester and invalidates an earlier assistance decision", async t => {
+async function reviewFixture(t: TestContext) {
   const clock = Date.now();
   const issuer = await issuerFixture(t, discoveryPartner, { clock, restrictedWebRole: true });
   const db = new Pool({ ...issuer.database, maxUses: 1 });
@@ -2000,6 +2000,83 @@ test("additional evidence stays with the requester and invalidates an earlier as
     }
     return page;
   }
+  return { clock, issuer, db, reviewer, reviewerEmail, url, linked, signIn };
+}
+
+test("ownership disputes keep the current owner through evidence and pending referral", async t => {
+  const { issuer, db, reviewer, reviewerEmail, linked, signIn, url: assistance } = await reviewFixture(t);
+  const owner = "33333333-3333-4333-8333-333333333333";
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1,'owner@example.test','en')", [owner]);
+  await db.query("INSERT INTO legacy_identities VALUES ('sp20','Atlas',$1,'atlas')", [owner]);
+  const page = await signIn(reviewerEmail);
+  assert.doesNotMatch(await page.content(), /Workshop records/);
+  await page.goto(issuer.origin + "/en/account");
+  assert.equal(await page.getByRole("link", { name: "Ownership disputes 1 pending" }).count(), 1);
+  const url = issuer.origin + "/pt-BR/admin/ownership-disputes";
+  await page.goto(url);
+  assert.match(await page.locator("main").innerText(), /Disputas de titularidade[\s\S]*Workshop records/);
+  assert.ok((await page.locator("main").innerText()).includes(owner));
+  assert.equal(await page.locator("[value=approved], [value=denied]").count(), 0);
+  const form = { csrf: await page.locator("[name=csrf]").inputValue(), caseId: await page.locator("[name=caseId]").inputValue(),
+    revision: await page.locator("[name=revision]").inputValue(),
+    assessment: "Forged", outcome: "approved" };
+  assert.equal((await page.request.post(url, { form })).status(), 422);
+  assert.equal((await page.request.post(assistance, { form })).status(), 409);
+  assert.equal((await db.query("SELECT FROM legacy_review_audit")).rowCount, 0);
+  const requester = await signIn(email);
+  assert.equal((await requester.request.get(url)).status(), 403);
+  async function propose(outcome: string, assessment: string) {
+    await page.locator("[name=assessment]").fill(assessment);
+    if (outcome === "waiting") await page.locator("[name=question]").fill("Which workshop?");
+    await page.locator(`[value=${outcome}]`).click();
+    assert.equal(await page.locator("[value=confirm]").count(), 1);
+  }
+  await propose("unresolved", "Check sources");
+  await page.locator("[value=confirm]").click();
+  await requester.goto(linked);
+  assert.match(await requester.locator("main").innerText(), /Atlas.*Disputas de titularidade/);
+  await page.goto(url);
+  await propose("waiting", "Need context");
+  await page.locator("[value=confirm]").click();
+  assert.match(await (await page.request.get(url + "?waiting=1")).text(), /Which workshop/);
+  assert.doesNotMatch(await (await page.request.get(assistance + "?waiting=1")).text(), /Which workshop/);
+  await requester.goto(linked);
+  await requester.locator("[name=reply]").fill("Recife 2012");
+  await requester.locator("[value=reply]").click();
+  await page.goto(url);
+  assert.match(await page.locator("main").innerText(), /Workshop records[\s\S]*Recife 2012[\s\S]*Need context/);
+  assert.equal(await page.locator("[value=referred]").count(), 1);
+  await propose("referred", "Private findings");
+  assert.match(await page.locator("main").innerText(), /destinatário/);
+  await page.locator("[value=cancel]").click();
+  assert.doesNotMatch(await (await requester.request.get(linked)).text(), /Encaminhamento pendente/);
+  const enhanced = await signIn(reviewerEmail, true);
+  await enhanced.goto(url);
+  await enhanced.locator("[name=assessment]").fill("Earlier");
+  assert.equal(await enhanced.locator("output").textContent(), "7 / 1000");
+  await enhanced.locator("[value=referred]").click();
+  const stale = { csrf: await enhanced.locator("[name=csrf]").inputValue(), action: "confirm",
+    reference: await enhanced.locator("[name=reference]").inputValue() };
+  await propose("referred", "Private findings");
+  await page.locator("[value=confirm]").click();
+  assert.match(await page.locator("main").innerText(), /Encaminhamento pendente/);
+  assert.equal((await enhanced.request.post(url, { form: stale })).status(), 409);
+  await requester.goto(linked);
+  assert.match(await requester.locator("main").innerText(), /Atlas.*Encaminhamento pendente/);
+  assert.doesNotMatch(await requester.content(), new RegExp(owner + "|Private findings"));
+  assert.doesNotMatch(await (await page.request.get(url)).text(), /Atlas/);
+  assert.match(await (await page.request.get(url + "?reviewed=1")).text(), /Atlas[\s\S]*Encaminhamento pendente/);
+  assert.deepEqual((await db.query("SELECT account_id, protected_handle FROM legacy_identities")).rows,
+    [{ account_id: owner, protected_handle: "atlas" }]);
+  const audit = await db.query("SELECT * FROM legacy_review_audit ORDER BY event_id");
+  assert.deepEqual(audit.rows.map(r => r.outcome), ["unresolved", "waiting", "referred"]);
+  assert.ok(audit.rows.every(r => r.case_id === form.caseId && r.reviewer === reviewer && r.owner === owner && r.recorded_at));
+  assert.deepEqual(audit.rows[2].replies, [{ question: "Which workshop?", reply: "Recife 2012" }]);
+  assert.equal(audit.rows[2].assessment, "Private findings");
+});
+
+test("additional evidence stays with the requester and invalidates an earlier assistance decision", async t => {
+  const { clock, issuer, db, reviewer, reviewerEmail, url, linked, signIn } = await reviewFixture(t);
   const page = await signIn(reviewerEmail);
   const requester = await signIn(email);
   async function confirmation(view: Page) {

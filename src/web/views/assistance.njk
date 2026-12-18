@@ -6,6 +6,7 @@
 {% block card %}
 <main class="identities">
   <h1>{{ title }}</h1>
+  <p>{{ messages.disputeGuide }} <a href="{{ base }}/recover-signpuddle">{{ messages.recoverSignPuddle }}</a></p>
   {% if problem %}
     <p role="alert">{{ problem }}</p>
   {% elif receipt %}

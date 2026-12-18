@@ -5,6 +5,7 @@
 {% endblock %}
 {% macro result(outcome) %}
   {% if outcome == "approved" %}{{ messages.reviewApproved }}
+  {% elif outcome == "referred" %}{{ messages.referralPending }}
   {% elif outcome == "waiting" %}{{ messages.waitingEvidence }}
   {% elif outcome == "unresolved" %}{{ messages.assistancePending }}
   {% else %}{{ messages.reviewOutcomes.denied }}{% endif %}
@@ -12,6 +13,7 @@
 {% block card %}
 <main class="reviews">
   <h1>{{ title }}</h1>
+  {% if dispute %}<p>{{ messages.disputeLimits }}</p>{% endif %}
   {% if problem %}<p role="alert" tabindex="-1" autofocus>{{ problem }}</p>{% endif %}
   {% if authorize %}
     <p>{{ messages.grantRecentAuthentication }}</p>
@@ -23,12 +25,12 @@
       <p dir="auto">{{ entry.question }}</p>
     {% else %}<p>{{ messages.waitingEmpty }}</p>{% endfor %}
   {% elif history %}
-    <h2>{{ messages.reviewHistory }}</h2>
+    <h2>{{ messages.referrals if dispute else messages.reviewHistory }}</h2>
     {% for entry in history %}
       <h3><bdi>{{ entry.legacy_username }}</bdi> · {{ result(entry.outcome) }}</h3>
       <p>{{ messages.reviewRequester }} <bdi>{{ entry.claimant }}</bdi></p>
       <time>{{ entry.recorded_at.toISOString() }}</time>
-    {% else %}<p>{{ messages.reviewEmpty }}</p>{% endfor %}
+    {% else %}<p>{{ messages.noReferrals if dispute else messages.reviewEmpty }}</p>{% endfor %}
   {% elif receipt %}
     <h2 role="status">{{ messages.legacyDecisionRecorded }}</h2>
     <p><bdi>{{ receipt.username }}</bdi> · {{ result(receipt.outcome) }}</p>
@@ -42,7 +44,9 @@
           <h3>{{ messages.reviewRequester }}</h3>
           <bdi>{{ case.account_id }}</bdi>
           <h3>{{ messages.reviewChecks }}</h3>
-          <p>{{ messages.reviewUnclaimed }}</p>
+          {% if case.owner %}
+            <p>{{ messages.currentOwner }} <bdi>{{ case.owner }}</bdi></p>
+          {% else %}<p>{{ messages.reviewUnclaimed }}</p>{% endif %}
           <p>{{ messages.reviewMatch if case.mailbox_match else messages.reviewNoMatch }}</p>
           <h3>{{ messages.reviewEvidence }}</h3>
           <p dir="auto">{{ case.evidence or messages.reviewMissing }}</p>
@@ -80,7 +84,7 @@
             <label for="question-{{ case.case_id }}">{{ messages.reviewQuestion }}</label>
             <input id="question-{{ case.case_id }}" name="question" maxlength="1000" dir="auto" value="{% if invalid.caseId == case.case_id %}{{ invalid.question }}{% endif %}">
             {% for outcome in reviewOutcomes %}
-              <button name="outcome" value="{{ outcome }}"{% if outcome == "approved" %} type="submit"{% endif %}{% if invalid.caseId == case.case_id and invalid.outcome == outcome %} aria-current="true"{% endif %}>{{ messages.reviewOutcomes[outcome] }}</button>
+              <button name="outcome" value="{{ outcome }}"{% if outcome == "approved" %} type="submit"{% endif %}{% if invalid.caseId == case.case_id and invalid.outcome == outcome %} aria-current="true"{% endif %}>{{ messages.leaveOpen if dispute and outcome == "unresolved" else messages.reviewOutcomes[outcome] }}</button>
             {% endfor %}
           {% endif %}
         </section>
@@ -88,7 +92,7 @@
     {% else %}<p>{{ messages.legacyNoCases }}</p>{% endfor %}
   {% endif %}
   <nav>
-    {% if cases and not preview %}<a href="{{ path }}?waiting=1">{{ messages.waitingEvidence }}</a><a href="{{ path }}?reviewed=1">{{ messages.reviewHistory }}</a>{% endif %}
+    {% if cases and not preview %}<a href="{{ path }}?waiting=1">{{ messages.waitingEvidence }}</a><a href="{{ path }}?reviewed=1">{{ messages.referrals if dispute else messages.reviewHistory }}</a>{% endif %}
     {% if problem or receipt or history or waiting %}<a href="{{ path }}">{{ title }}</a>{% endif %}
     <a href="{{ base }}/account">{{ messages.account }}</a>
   </nav>

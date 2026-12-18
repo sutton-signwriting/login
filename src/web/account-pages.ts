@@ -596,14 +596,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!administration) return [];
     const { grants, reviews } = administration;
     let admins = await grants.adminGrants(accountId);
-    let pending = 0;
+    let pending = { reviews: 0, disputes: 0 };
     if (reviews.authorized(admins)) {
       pending = await legacyClaims.pendingReviewsForOthers(accountId);
       // The queue read may have waited while a grant was revoked.
       admins = await grants.adminGrants(accountId);
     }
     return adminLinks.filter(link => link.shortcut && link.allowed(admins))
-      .map(link => ({ path: link.path, title: link.title, pending: link.shortcut === "reviews" ? pending : 0 }));
+      .map(link => ({ path: link.path, title: link.title, pending: link.shortcut === "reviews" || link.shortcut === "disputes" ? pending[link.shortcut] : 0 }));
   }
 
   router.get("/account", async (request, response) => {

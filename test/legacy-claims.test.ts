@@ -1497,6 +1497,7 @@ test("manual assistance stops counting a name acquired by another holder", async
   await (await prepareConfirmation(f, owner, "River", "old"))();
   const status = await identities(f, requester);
   assert.match(status, /River[\s\S]*No longer available/);
+  assert.match(status, /River.*Ownership disputes[\s\S]*cannot transfer/);
   assert.doesNotMatch(status, /Pending review|owner@example.test/);
   const home = await fetch(f.origin + "/en/account", { headers: { cookie: requester } });
   assert.doesNotMatch(await home.text(), /1 pending/);

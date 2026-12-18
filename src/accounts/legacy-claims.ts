@@ -65,6 +65,7 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
 
 // Once a reviewer asks a question, keep the submission that prompted it.
 const canUpdateIntake = `NOT legacy_claim_requests.manual_assistance
+  AND NOT legacy_claim_requests.referral_pending
   AND legacy_claim_requests.question IS NULL AND legacy_claim_requests.replies = '[]'::jsonb`;
 
 const mergeReviewEvidence = `ON CONFLICT (source, legacy_username, account_id) DO UPDATE
@@ -136,13 +137,13 @@ async function unclaimedMatches(db: Database, id: string, mailbox?: string) {
   return rows;
 }
 
-const unclaimedRequests = `FROM legacy_claim_requests r
-  WHERE r.source = 'sp20' AND NOT EXISTS (
-    SELECT FROM legacy_identities i WHERE i.source = r.source AND i.legacy_username = r.legacy_username
-  )`;
+const openRequests = `FROM legacy_claim_requests r
+  LEFT JOIN legacy_identities i USING (source, legacy_username)
+  WHERE r.source = 'sp20' AND NOT r.referral_pending AND i.account_id IS DISTINCT FROM r.account_id`;
 
-export const pendingRequests = `${unclaimedRequests} AND r.question IS NULL`;
-export const waitingRequests = `${unclaimedRequests} AND r.question IS NOT NULL`;
+export const pendingRequests = `${openRequests} AND r.question IS NULL`;
+export const waitingRequests = `${openRequests} AND r.question IS NOT NULL`;
+export const otherParties = "r.account_id <> $1 AND i.account_id IS DISTINCT FROM $1";
 
 export class LegacyClaims {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
@@ -211,14 +212,14 @@ export class LegacyClaims {
   }
 
   async assistanceStatus(accountId: string) {
-    const status = { pending: [] as string[], unavailable: [] as string[], denied: [] as string[], approved: [] as string[] };
+    const status = { pending: [] as string[], disputed: [] as string[], referred: [] as string[], denied: [] as string[], approved: [] as string[] };
     type Waiting = { state: "waiting"; legacy_username: string; case_id: string; revision: string; question: string };
     const waiting: Waiting[] = [];
     const { rows } = await this.pool.query<Waiting | { legacy_username: string; state: keyof typeof status }>(`
-      SELECT r.legacy_username, CASE WHEN i.account_id IS NOT NULL THEN 'unavailable'
-        WHEN r.question IS NOT NULL THEN 'waiting' ELSE 'pending' END AS state, r.case_id, r.revision, r.question
+      SELECT r.legacy_username, CASE WHEN r.referral_pending THEN 'referred' WHEN r.question IS NOT NULL THEN 'waiting'
+        WHEN i.account_id IS NOT NULL THEN 'disputed' ELSE 'pending' END AS state, r.case_id, r.revision, r.question
       FROM legacy_claim_requests r LEFT JOIN legacy_identities i USING (source, legacy_username)
-      WHERE r.source = 'sp20' AND r.account_id = $1 AND (r.manual_assistance OR EXISTS (
+      WHERE r.source = 'sp20' AND r.account_id = $1 AND (r.manual_assistance OR r.referral_pending OR EXISTS (
         SELECT FROM legacy_review_audit a WHERE a.case_id = r.case_id AND a.outcome IN ('unresolved', 'waiting')
       ))
       UNION
@@ -238,10 +239,11 @@ export class LegacyClaims {
   }
 
   async pendingReviewsForOthers(reviewer: string) {
-    const { rows: [row] } = await this.pool.query<{ pending: number }>(`
-      SELECT count(*)::int AS pending ${pendingRequests} AND r.account_id <> $1
+    const { rows: [row] } = await this.pool.query<{ reviews: number; disputes: number }>(`
+      SELECT count(*) FILTER (WHERE i.account_id IS NULL)::int AS reviews, count(i.account_id)::int AS disputes
+      ${pendingRequests} AND ${otherParties}
     `, [reviewer]);
-    return row.pending;
+    return row;
   }
 
   async usernames(accountId: string) {
