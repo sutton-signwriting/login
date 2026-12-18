@@ -137,9 +137,9 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
     startDatabase, stopDatabase, configureKeys, setTime: (now: number) => server.setTime(now), restart };
 }
 
-async function enterCredentials(page: Page, address = email) {
+async function enterCredentials(page: Page, address = email, passphrase = password) {
   await page.getByLabel("Email", { exact: true }).fill(address);
-  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Password", { exact: true }).fill(passphrase);
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
@@ -1979,9 +1979,7 @@ test("a localized password change keeps the partner identity, Site Grants and Le
   const fresh = await browser.newPage({ ignoreHTTPSErrors: true });
   fresh.setDefaultTimeout(6000);
   await fresh.goto(partner.origin + "/start/login");
-  await fresh.getByLabel("Email", { exact: true }).fill(email);
-  await fresh.getByLabel("Password", { exact: true }).fill(next);
-  await fresh.getByRole("button", { name: "Sign in" }).click();
+  await enterCredentials(fresh, email, next);
   await fresh.getByRole("button", { name: "Continue to partner.example.test" }).click();
   const after = JSON.parse(await fresh.locator("body").innerText());
   assert.equal(after.iss, before.iss);

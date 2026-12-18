@@ -460,6 +460,8 @@ test("password change opens from Security and replaces only the current credenti
   const result = await f.post("change-password", { ...change, proof }, undefined, session);
   assert.equal(result.status, 200);
   assert.match(await result.text(), /role="status"[^>]*>Your password has been changed/);
+  const stored = await f.pool.query("SELECT password_hash FROM account_passwords");
+  assert.match(stored.rows[0].password_hash, /^\$argon2id\$/);
   assert.equal((await login(f, owner)).status, 401);
   assert.equal((await login(f, owner, replacement)).status, 303);
 });
@@ -478,25 +480,28 @@ test("password change rejects forged, invalid and expired forms without returnin
   await using f = await accountFixture(t);
   const session = await f.register(owner, original);
   const proof = await changeForm(f, session);
-  const submit = (fields: Record<string, string>, cookie = session) =>
-    f.post("change-password", { ...change, proof, ...fields }, undefined, cookie);
-  const denied = async (response: Response, status: number) => {
+  async function denied(status: number, fields: Record<string, string>, cookie = session) {
+    const input = { ...change, proof, ...fields };
+    const response = await f.post("change-password", input, undefined, cookie);
     assert.equal(response.status, status);
     const body = await response.text();
-    assert.match(body, /role="alert"/);
-    assert.doesNotMatch(body, /synthetic original|1234567890ab|incorrect secret|wrong confirmation/);
-  };
-  assert.equal((await submit({}, "")).headers.get("location"), "/en/login?task=change-password");
-  await denied(await submit({ csrf: "" }), 403);
-  await denied(await submit({}, (await login(f, owner)).headers.getSetCookie()[0].split(";")[0]), 403);
-  await denied(await submit({ currentPassword: "" }), 422);
-  await denied(await submit({ confirmation: "wrong confirmation" }), 422);
+    for (const secret of [input.currentPassword, input.password, input.confirmation]) {
+      if (secret) assert.ok(!body.includes(secret));
+    }
+    if (status === 303) assert.equal(response.headers.get("location"), "/en/login?task=change-password");
+    else assert.match(body, /role="alert"/);
+  }
+  await denied(303, {}, "");
+  await denied(403, { csrf: "" });
+  await denied(403, {}, await signInSession(f, owner));
+  await denied(422, { currentPassword: "" });
+  await denied(422, { confirmation: "wrong confirmation" });
   const short = "1234567890😀";
-  await denied(await submit({ password: short, confirmation: short }), 422);
-  await denied(await submit({ currentPassword: "incorrect secret" }), 401);
-  await denied(await submit({ password: replacement.repeat(500) }), 413);
+  await denied(422, { password: short, confirmation: short });
+  await denied(401, { currentPassword: "incorrect secret" });
+  await denied(413, { password: replacement.repeat(500) });
   f.advance(2 * 60 * 60_000);
-  assert.equal((await submit({})).headers.get("location"), "/en/login?task=change-password");
+  await denied(303, {});
   assert.equal((await login(f, owner)).status, 303);
 });
 
