@@ -1,7 +1,7 @@
 <ul>
   {% for option in locales %}
   {% if entrySummary %}
-    {% set target = base + pagePath + (localeQuery + "&" if localeQuery else "?") + "language=" + option.bcp47 %}
+    {% set target = flowBase + pagePath + (localeQuery + "&" if localeQuery else "?") + "language=" + option.bcp47 %}
   {% endif %}
   {% if choiceReference or (pagePath == "/profile" and fields and not summary) %}
   <li><button form="{{ "translate-choices" if choiceReference else "choose-country" }}" name="action" value="language" formaction="{{ target if entrySummary else '/' + option.bcp47 + pagePath + (localeQuery or '') }}"

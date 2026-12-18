@@ -3446,6 +3446,13 @@ async function registerWriter(login: Page, issuer: Awaited<ReturnType<typeof iss
   await login.getByRole("button", { name: /Verify email|Verificar e-mail/ }).click();
 }
 
+async function checkRegisteredSubject(page: Page, issuer: string, partner: Awaited<ReturnType<typeof testPartner>>) {
+  const [session] = await partner.storedSessions();
+  assert.notEqual(session.sub, subject);
+  await page.goto(issuer + "/en/account");
+  assert.equal(await page.getByText(session.sub, { exact: true }).count(), 1);
+}
+
 test("SignPuddle Entry registration without matches goes straight to Portuguese consent", async t => {
   const { page, partner, issuer } = await signPuddleFixture(t);
   const entry = partner.origin + readingPlace;
@@ -3457,8 +3464,7 @@ test("SignPuddle Entry registration without matches goes straight to Portuguese 
   await checkReader(page, entry);
   assert.match(await page.locator("main").innerText(), /Account saves: 0/);
   assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 1);
-  await page.goto(issuer.origin + "/en/account");
-  assert.ok((await page.content()).includes((await partner.storedSessions())[0].sub));
+  await checkRegisteredSubject(page, issuer.origin, partner);
   await page.goto(issuer.origin + "/en/profile");
   assert.equal(await page.locator("[name=display_name]").count(), 1);
 });
@@ -3494,25 +3500,48 @@ test("SignPuddle Entry registration links a selected name and leaves the other f
   await closed;
   await page.getByRole("button", { name: "Save to account" }).waitFor();
   assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  await checkRegisteredSubject(page, issuer.origin, partner);
   await page.goto(issuer.origin + "/en/connect-signpuddle");
   assert.equal(await page.getByRole("group", { name: "DeferredWriter" }).count(), 1);
   assert.equal(await page.getByRole("group", { name: "HistoricalWriter" }).count(), 0);
   assert.match(await page.locator("main").innerText(), /HistoricalWriter/);
 });
 
-test("SignPuddle Entry registration skip defers both names even when the action expires", async t => {
-  const { page, issuer, partner, advanceReader } = await signPuddleFixture(t);
+for (const state of ["live", "stale"]) {
+  test(`SignPuddle Entry registration skip defers both names for a ${state} action`, async t => {
+    const { page, issuer, partner, advanceReader } = await signPuddleFixture(t);
+    await historicalWriters(issuer.database);
+    await page.goto(partner.origin + "/reader/42/start?lang=pt-BR");
+    await registerWriter(page, issuer);
+    await page.getByRole("button", { name: "Pular por agora" }).click();
+    if (state === "stale") advanceReader(301_000);
+    await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+    assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+    if (state === "stale") assert.match(await page.locator("main").innerText(), /Action expired. Nothing was saved/);
+    assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), state === "live" ? 1 : 0);
+    await checkRegisteredSubject(page, issuer.origin, partner);
+    await page.goto(issuer.origin + "/en/connect-signpuddle");
+    assert.equal(await page.getByRole("group", { name: /HistoricalWriter|DeferredWriter/ }).count(), 2);
+    assert.match(await page.locator("main").innerText(), /SignPuddle 2 accounts \(0\)/);
+  });
+}
+
+test("SignPuddle Entry registration offers a working dispute route after a competing claim", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
   await historicalWriters(issuer.database);
-  await page.goto(partner.origin + "/reader/42/start?lang=pt-BR");
+  await page.goto(partner.origin + "/reader/42/start");
   await registerWriter(page, issuer);
-  await page.getByRole("button", { name: "Pular por agora" }).click();
-  advanceReader(301_000);
-  await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
-  assert.match(await page.locator("main").innerText(), /Action expired. Nothing was saved/);
-  assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 0);
-  await page.goto(issuer.origin + "/en/connect-signpuddle");
-  assert.equal(await page.getByRole("group", { name: /HistoricalWriter|DeferredWriter/ }).count(), 2);
-  assert.match(await page.locator("main").innerText(), /SignPuddle 2 accounts \(0\)/);
+  await page.getByRole("link", { name: "Continue to linking" }).click();
+  await page.getByRole("group", { name: "HistoricalWriter" }).getByLabel("Mine", { exact: true }).check();
+  await page.getByRole("button", { name: "Review choices" }).click();
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query("INSERT INTO legacy_identities (source, legacy_username, account_id) VALUES ('sp20', 'HistoricalWriter', $1)", [subject]);
+  await page.getByRole("button", { name: "Confirm choices" }).click();
+  assert.match(await page.locator("main").innerText(), /No longer available.*HistoricalWriter/s);
+  await page.getByRole("link", { name: "Recover a SignPuddle username" }).click();
+  assert.equal(page.url(), issuer.origin + "/en/recover-signpuddle");
+  assert.deepEqual(await partner.storedSessions(), []);
 });
 
 test("SignPuddle Entry registration cancellation invalidates the pending return", async t => {

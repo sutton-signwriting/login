@@ -20,7 +20,10 @@ export function browserToken(request: Pick<Request, "headers">, name: string) {
 }
 
 export function loginBinding(request: Pick<Request, "headers">) {
-  const token = browserToken(request, sessionCookie);
+  return sessionBinding(browserToken(request, sessionCookie));
+}
+
+export function sessionBinding(token: string | undefined) {
   return token ? digest(token).toString("hex") : null;
 }
 

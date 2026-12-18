@@ -1,7 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import Provider, { errors } from "oidc-provider";
 import type { Pool, PoolClient } from "pg";
-import { digest } from "../accounts/proofs.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import { entryContext } from "../oidc/signpuddle.js";
 import { submitInteraction } from "../oidc/token-transaction.js";
@@ -10,7 +9,7 @@ import { uiLocaleCookie } from "./localization.js";
 import metadata from "./locales.json" with { type: "json" };
 import type { Profiles } from "../accounts/profiles.js";
 import { lockLiveSession, type Accounts } from "../accounts/accounts.js";
-import { browserToken, loginBinding, sessionCookie, formToken, hasValidFormToken, parseForm } from "./form-protection.js";
+import { browserToken, loginBinding, sessionBinding, sessionCookie, formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 import type english from "./messages/en.json";
 
 interface Credentials {
@@ -20,11 +19,18 @@ interface Credentials {
 
 type Partner = { issuer: Provider; pool: Pool };
 
+// Re-read after the interaction lock. Verification in another tab may have
+// bound this prompt to the newly created session while the request waited.
+async function stillBound(provider: Provider, req: Request, res: Response) {
+  const interaction = await provider.interactionDetails(req, res);
+  return interaction.prompt.details.loginBinding === loginBinding(req);
+}
+
 export function verifyPartnerRegistration({ issuer, pool }: Partner, accounts: Accounts, claims: LegacyClaims,
   req: Request, res: Response, submit: () => ReturnType<Accounts["submitRegistration"]>) {
   const uid = res.locals.registration.uid;
   return submitInteraction(pool, uid, async db => {
-    if ((await issuer.interactionDetails(req, res)).prompt.details.loginBinding !== loginBinding(req)) {
+    if (!await stillBound(issuer, req, res)) {
       throw new errors.SessionNotFound("Registration changed");
     }
     const result = await submit();
@@ -36,7 +42,7 @@ export function verifyPartnerRegistration({ issuer, pool }: Partner, accounts: A
       const interaction = await issuer.interactionDetails(req, res);
       const details = interaction.prompt.details;
       // Only this newly verified session may finish or cancel the pending login.
-      details.loginBinding = digest(result.session).toString("hex");
+      details.loginBinding = sessionBinding(result.session);
       details.loginAccount = result.id;
       details.registered = true;
       await interaction.persist();
@@ -131,7 +137,7 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
       if (linking ? !registered || !reuse || (req.query.signup !== "offer" && req.query.signup !== "link") : !canRegister) {
         return res.sendStatus(403);
       }
-      res.locals.registration = { uid: interaction.uid, base: req.baseUrl, partner, entrySummary: summary,
+      res.locals.registration = { uid: interaction.uid, loginUrl: req.baseUrl, partner, entrySummary: summary,
         continuePartner: messages.partnerContinue.replace("{site}", String(partner)) };
       return next();
     }
@@ -143,7 +149,7 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
 
     // Send cookies and redirects only after the provider result and any new session commit.
     async function submit(db?: PoolClient) {
-      if (db && (await provider.interactionDetails(req, res)).prompt.details.loginBinding !== loginBinding(req)) {
+      if (db && !await stillBound(provider, req, res)) {
         return () => res.sendStatus(403);
       }
       if (db && authentication && existing && !await lockLiveSession(db, existing, authentication.accountId, () => new Date())) {

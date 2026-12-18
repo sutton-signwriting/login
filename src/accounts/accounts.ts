@@ -79,7 +79,7 @@ export async function switchVerifiedEmail(client: PoolClient, accountId: string,
 
 type LegacyAction = "legacy-password" | "legacy-recovery" | "legacy-redeem" | "reviewMatches" | "confirmMatches" | "assistance";
 
-export async function countAttempt(db: Pick<Pool, "query">, action: AccountAction | LegacyAction,
+export async function countAttempt(db: Database, action: AccountAction | LegacyAction,
   dimension: "ip" | "email" | "claimant" | "legacy-username" | "recipient", key: string, now: Date) {
   const limit = dimension === "ip" ? 20 : 5;
   const windowEnd = new Date(now.getTime() + 10 * 60_000);
@@ -110,10 +110,11 @@ export class Accounts {
   private async clearExpired(now: Date) {
     if (now.getTime() < this.nextCleanup) return;
     this.nextCleanup = now.getTime() + 60_000;
-    await this.pool.query("DELETE FROM pending_registrations WHERE expires_at <= $1", [registrationCutoff(now)]);
+    const db = tokenDatabase(this.pool);
+    await db.query("DELETE FROM pending_registrations WHERE expires_at <= $1", [registrationCutoff(now)]);
     for (const table of ["account_attempts", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens",
       "legacy_password_proofs", "legacy_email_selections"]) {
-      await this.pool.query(`DELETE FROM ${table} WHERE expires_at <= $1`, [now]);
+      await db.query(`DELETE FROM ${table} WHERE expires_at <= $1`, [now]);
     }
   }
 
@@ -168,7 +169,7 @@ export class Accounts {
 
   async pendingRegistration(token: string) {
     const now = this.now();
-    const { rows: [pending] } = await this.pool.query<{ email: string; expired: boolean }>(`
+    const { rows: [pending] } = await tokenDatabase(this.pool).query<{ email: string; expired: boolean }>(`
       SELECT email, expires_at <= $3 AS expired FROM pending_registrations
       WHERE token_hash = $1 AND purpose = 'registration' AND expires_at > $2 AND code_digest IS NOT NULL
         AND failed_attempts < $4
@@ -181,7 +182,7 @@ export class Accounts {
     const action = submission.action === "verify" ? "verify" : "signup";
     const started = this.now();
     await this.clearExpired(started);
-    if (!await countAttempt(this.pool, action, "ip", ip, started)) {
+    if (!await countAttempt(tokenDatabase(this.pool), action, "ip", ip, started)) {
       return { status: "limited", email: token && (await this.pendingRegistration(token))?.email } as const;
     }
     if (!token) return { status: "missing" } as const;

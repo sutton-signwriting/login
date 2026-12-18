@@ -2,7 +2,7 @@
 {% from "password-field.njk" import passwordField %}
 {% macro finishRegistration(label, destination) %}
   {% if entrySummary %}
-    <form method="post" action="{{ base }}">
+    <form method="post" action="{{ loginUrl }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button type="submit" name="useCurrent" value="yes">{{ label }}</button>
     </form>
@@ -31,12 +31,12 @@
     {% if matchCount %}
       <p>{{ messages.emailMatches }} ({{ matchCount }})</p>
       <nav>
-        <a class="primary" href="{{ base }}{{ pagePath }}{{ linkQuery }}">{{ messages.continueLinking }}</a>
+        <a class="primary" href="{{ flowBase }}{{ pagePath }}{{ linkQuery }}">{{ messages.continueLinking }}</a>
         {{ finishRegistration(messages.skipProfile, "/profile") }}
       </nav>
     {% elif problem %}
       <p role="alert" tabindex="-1" autofocus>{{ problem }}</p>
-      <nav><a href="{{ base }}{{ pagePath }}{{ localeQuery }}">{{ title }}</a></nav>
+      <nav><a href="{{ flowBase }}{{ pagePath }}{{ localeQuery }}">{{ title }}</a></nav>
     {% elif receipt %}
       <h2 role="status" tabindex="-1" autofocus>{{ messages.matchResults }}</h2>
       {% set conflict = false %}
@@ -49,7 +49,7 @@
       {% if conflict %}
         <p>{{ messages.disputeGuide }} <a href="{{ base }}/recover-signpuddle">{{ messages.recoverSignPuddle }}</a></p>
       {% endif %}
-      {% if not signupLinking %}<nav><a href="{{ base }}{{ pagePath }}">{{ title }}</a></nav>{% endif %}
+      {% if not signupLinking %}<nav><a href="{{ flowBase }}{{ pagePath }}">{{ title }}</a></nav>{% endif %}
     {% elif summary %}
       <h2>{{ messages.matchReview }}</h2>
       <ul>
@@ -57,7 +57,7 @@
           <li>{% if item.action == "link" %}{{ messages.matchLink }}{% elif item.action == "decline" %}{{ messages.matchDecline }}{% else %}{{ messages.matchLater }}{% endif %} <bdi>{{ item.username }}</bdi></li>
         {% endfor %}
       </ul>
-      <form method="post" action="{{ base }}{{ pagePath }}{{ localeQuery }}">
+      <form method="post" action="{{ flowBase }}{{ pagePath }}{{ localeQuery }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="selection" value="{{ selection }}">
         <button type="submit" name="action" value="confirmMatches">{{ messages.matchConfirm }}</button>
@@ -67,7 +67,7 @@
       <h2>{{ messages.confirmLegacy }}</h2>
       <p>{{ messages.legacyUsername }} <bdi>{{ legacyUsername }}</bdi></p>
       <p>{{ messages.legacyDestination }} <bdi>{{ destination }}</bdi></p>
-      <form method="post" action="{{ base }}{{ pagePath }}{{ localeQuery }}">
+      <form method="post" action="{{ flowBase }}{{ pagePath }}{{ localeQuery }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="proof" value="{{ proof }}">
         <button type="submit" name="action" value="confirm">{{ messages.confirmLegacy }}</button>
@@ -85,7 +85,7 @@
           <h2><bdi>{{ item.legacy_username }}</bdi> · {% if item.disputed %}{{ messages.ownershipDisputes }} · {% endif %}{{ messages.waitingEvidence }}</h2>
           {% if item.disputed %}<p>{{ messages.disputeLimits }}</p>{% endif %}
           <p dir="auto">{{ item.question }}</p>
-          <form method="post" action="{{ base }}{{ pagePath }}">
+          <form method="post" action="{{ flowBase }}{{ pagePath }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="caseId" value="{{ item.case_id }}">
             <input type="hidden" name="revision" value="{{ item.revision }}">
@@ -111,7 +111,7 @@
       {% endif %}
       {% if matches.length %}
         <h2>{{ messages.historicalMatches if recovery else messages.emailMatches }}</h2>
-        <form class="matches" method="post" action="{{ base }}{{ pagePath }}{{ localeQuery }}">
+        <form class="matches" method="post" action="{{ flowBase }}{{ pagePath }}{{ localeQuery }}">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="version" value="{{ version }}">
           {% if recovery %}<input type="hidden" name="recovery" value="{{ recovery }}">{% endif %}
@@ -133,7 +133,7 @@
       {% endif %}
       {% if not signupLinking %}
         <h2>{{ messages.useLegacyPassword }}</h2>
-        <form method="post" action="{{ base }}{{ pagePath }}{{ localeQuery }}">
+        <form method="post" action="{{ flowBase }}{{ pagePath }}{{ localeQuery }}">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           {% if error %}<p role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
           <div class="field">

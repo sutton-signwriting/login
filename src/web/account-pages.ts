@@ -6,7 +6,7 @@ import type { AdminShortcut } from "./admin-destinations.js";
 import type { adminPage } from "./admin-page.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
-import { errors, type default as Provider } from "oidc-provider";
+import { errors, type Provider } from "oidc-provider";
 import type { Pool } from "pg";
 import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
@@ -105,7 +105,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const emailForm = login || pagePath === "/signup" || pagePath === "/forgot-password" || pagePath === "/change-email";
     const input = emailForm && hasValidFormToken(request, response.locals.registration?.uid) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
-    response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
+    response.send(render({ pagePath, flowBase: request.baseUrl, loginUrl: base + "/login", credentials, email, task: login && returnTask(request),
       switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
       title: titles[pagePath], signupLinking: step === "link", localeQuery: step && signupQueries[step],
       csrf: formToken(request, response, response.locals.registration?.uid), ...response.locals.registration, ...fields }));
@@ -339,7 +339,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await linkingProfile(request, response);
     if (!current) return;
     const view = await legacyClaims.emailMatches(current);
-    if (current.signup && !view.matches.length) return response.redirect(303, response.locals.registration?.base ?? base + "/profile");
+    if (current.signup && !view.matches.length) return response.redirect(303, response.locals.registration?.loginUrl ?? base + "/profile");
     if (current.signup === "offer") {
       return page(request, response, {
         title: messages.signPuddleAccounts, matchCount: view.matches.length, linkQuery: signupQueries.link,

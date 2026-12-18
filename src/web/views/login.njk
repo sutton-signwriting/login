@@ -34,12 +34,12 @@
       </form>
     {% elif notice %}
       <p role="status" tabindex="-1" autofocus>{{ notice }}</p>
-      <nav><a href="{{ base }}{{ pagePath }}{{ localeQuery }}">{{ messages.login }}</a></nav>
+      <nav><a href="{{ flowBase }}{{ pagePath }}{{ localeQuery }}">{{ messages.login }}</a></nav>
     {% elif reset and not token %}
       <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
       <nav>
         <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
-        <a href="{{ base if uid else base + '/login' }}">{{ messages.login }}</a>
+        <a href="{{ loginUrl }}">{{ messages.login }}</a>
       </nav>
     {% else %}
       {% if summary %}
@@ -49,7 +49,7 @@
       {% else %}
         <p>{{ messages.loginIntro }}</p>
       {% endif %}
-      <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ base }}{{ pagePath }}{% if not reset %}{{ localeQuery }}{% endif %}{% endif %}">
+      <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ flowBase }}{{ pagePath }}{% if not reset %}{{ localeQuery }}{% endif %}{% endif %}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         {% if problem or error %}
           <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
@@ -70,7 +70,7 @@
       </form>
       <nav>
         {% if signup or reset %}
-          <a href="{{ base if uid else base + '/login' }}">{{ messages.login }}</a>
+          <a href="{{ loginUrl }}">{{ messages.login }}</a>
         {% else %}
           <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
           {% if not summary or canRegister %}<a href="{{ formAction if canRegister else base }}/signup">{{ messages.signup }}</a>{% endif %}
