@@ -236,18 +236,14 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   await page.goto(partner.origin + "/grants");
   const [before] = await partner.storedSessions();
   assert.ok(before.grantCache);
-  async function startLogout() {
-    await page.goto(partner.origin + "/logout");
-    await page.getByRole("button", { name: "Sign out of partner" }).click();
-  }
-  await startLogout();
+  await startPartnerLogout(page, partner.origin);
   assert.equal((await page.request.get(partner.origin + "/signed-out?state=invalid")).status(), 400);
   assert.match(await page.locator("main").innerText(), /participating sites on this device/);
   await page.getByRole("link", { name: "Stay signed in" }).click();
   assert.equal(page.url(), issuer.origin + "/en/account");
   assert.equal((await page.request.get(partner.origin + "/account")).status(), 200);
   assert.deepEqual((await partner.storedSessions())[0].grantCache, before.grantCache);
-  await startLogout();
+  await startPartnerLogout(page, partner.origin);
   await page.locator("summary").click();
   await page.getByRole("link", { name: "العربية" }).click();
   assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
@@ -1402,6 +1398,16 @@ test("logout rejects unsafe returns and preserves other devices and their cached
   const second = (await partner.storedSessions()).find(session => session.sid !== first.sid)!;
   assert.ok(second.grantCache);
 
+  await startPartnerLogout(page, partner.origin);
+  await startPartnerLogout(other, partner.origin);
+  const state = new URL(page.url()).searchParams.get("state");
+  assert.ok(state);
+  const swapped = await other.request.get(partner.origin + "/signed-out", { params: { state } });
+  assert.equal(swapped.status(), 400);
+  for (const device of [page, other]) {
+    assert.equal((await device.request.get(partner.origin + "/account")).status(), 200);
+  }
+
   await page.goto(endpoint + "?ui_locales=pt-BR");
   const confirm = await page.locator("form").getAttribute("action");
   assert.equal((await page.request.post(confirm!, { form: { logout: "yes", xsrf: "invalid" } })).status(), 400);
@@ -1416,6 +1422,11 @@ test("logout rejects unsafe returns and preserves other devices and their cached
   await confirmDirectLogout(other, issuer.origin);
   await until(async () => (await partner.storedSessions()).length === 0);
 });
+
+async function startPartnerLogout(page: Page, origin: string) {
+  await page.goto(origin + "/logout");
+  await page.getByRole("button", { name: "Sign out of partner" }).click();
+}
 
 async function confirmDirectLogout(page: Page, origin: string) {
   await page.goto(origin + "/en/account");
@@ -1647,8 +1658,7 @@ async function rememberedPartnerAfterExpiry(t: TestContext) {
 test("a remembered partner session can sign out after the issuer session expires", async t => {
   const { partner, issuer, page } = await rememberedPartnerAfterExpiry(t);
   await page.context().clearCookies({ domain: new URL(issuer.origin).hostname });
-  await page.goto(partner.origin + "/logout");
-  await page.getByRole("button", { name: "Sign out of partner" }).click();
+  await startPartnerLogout(page, partner.origin);
   assert.match(await page.locator("body").innerText(), /participating sites on this device/);
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   assert.equal(await page.locator("body").innerText(), "Signed out of partner");
