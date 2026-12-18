@@ -1,3 +1,6 @@
+import { createIssuer } from "../src/oidc/provider.js";
+import { Accounts } from "../src/accounts/accounts.js";
+import { Profiles } from "../src/accounts/profiles.js";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -2087,4 +2090,26 @@ test("a localized password change keeps the partner identity, Site Grants and Le
     await fresh.getByRole("button", { name: label, exact: true }).click();
   }
   assert.equal(await fresh.locator('input[type="text"]').count(), 3);
+});
+
+test("the staging issuer accepts only test sites with matching test destinations", async t => {
+  const root = await mkdtemp(join(tmpdir(), "staging-issuer-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "oidc.json");
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwks = { keys: [{ ...privateKey.export({ format: "jwk" }), kid: secret(), alg: "RS256" }] };
+  const pool = new Pool((await testPostgres(t)).config);
+  t.after(() => pool.end());
+  const now = () => new Date();
+  const configure = () => createIssuer("https://login-test.signwriting.org", file, pool,
+    new Accounts(pool, now), new Profiles(pool, now));
+  const client = { id: "test", secret: secret(), site: "test.signpuddle.org",
+    redirectUri: "https://test.signpuddle.org/callback", postLogoutUri: "https://test.signpuddle.org/logout",
+    backchannelLogoutUri: "http://127.0.0.1:3002/logout" };
+  for (const change of [{}, { site: "www.signpuddle.org" }, { redirectUri: "https://www.signpuddle.org/callback" },
+    { postLogoutUri: "https://www.signpuddle.org/logout" }]) {
+    await writeFile(file, JSON.stringify({ jwks, cookieKeys: [secret()], clients: [{ ...client, ...change }] }), { mode: 0o600 });
+    if (Object.keys(change).length) assert.throws(configure, /Could not configure OIDC/);
+    else assert.doesNotThrow(configure);
+  }
 });

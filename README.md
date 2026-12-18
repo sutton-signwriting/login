@@ -151,6 +151,8 @@ On the account page, **Review SignPuddle claims** opens pending requests for a g
 When installing or upgrading with a non-owner web role, apply these claim permissions as the schema owner after `db/accounts.sql`. Set the psql variable `web_role` to the service role name.
 
 ```sql
+REVOKE ALL ON legacy_claim_accounts, handle_reconciliation FROM :"web_role";
+REVOKE EXECUTE ON FUNCTION reconcile_handles(text[]) FROM :"web_role";
 GRANT SELECT ON handle_reconciliation, historical_handle_names TO :"web_role";
 GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
   ON legacy_claim_accounts TO :"web_role";
@@ -160,6 +162,37 @@ GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_a
   ON legacy_recovery_tokens TO :"web_role";
 GRANT SELECT, INSERT ON legacy_review_audit TO :"web_role";
 ```
+
+### Rehearse historical loading on staging
+
+Use only invented accounts and proofs. Never open a backup for this rehearsal. Production needs a separate private load. Never promote staging data, claims, grants or credentials.
+
+Build Login and apply the staging schemas and `db/web-role.sql` as above. Create a separate staging operator login with no role memberships. As schema owner on `login_test`, run `psql -v ON_ERROR_STOP=1 -v loader_role="$loader_role" -f db/historical-loader.sql`. Keep the web role outside that role and the schema owner role. Disable database parameter logging for the rehearsal. Start the gated staging issuer so it publishes its sites. Register `test.signpuddle.org` with callbacks and post-logout URLs on its own HTTPS origin. The synthetic smoke client uses `smoke.example.test` with staging Login destinations. Review and add future test partners explicitly in `src/oidc/staging.ts`.
+
+Prepare a private UTF-8 JSON file outside the checkout. Supply an independent complete inventory in `expectedNames`. Keep spelling, spaces and case exactly as supplied. Each name must occur once in each list. Optional fields are `recoveryEmail` (a synthetic address ending in `.test`) and `passwordMd5` (32 lowercase hex digits from an invented old password). Omit absent values or use null.
+
+```json
+{
+  "source": "sp20",
+  "synthetic": true,
+  "expectedNames": ["River", "RIVER", " Old "],
+  "accounts": [
+    {"username": "River", "recoveryEmail": "group@example.test"},
+    {"username": "RIVER", "recoveryEmail": "group@example.test"},
+    {"username": " Old "}
+  ]
+}
+```
+
+Connect as the staging loader through the normal PostgreSQL settings. Set any optional `PUBLIC_ORIGIN` and `OIDC_ISSUER` to the same origin as `LOGIN_ORIGIN`. Run independently of the Global Account seed.
+
+```sh
+LOGIN_ORIGIN=https://login-test.signwriting.org SIGNWRITING_ALLOW_HISTORICAL_REHEARSAL=1 \
+  npm run --silent rehearse:historical < /private/synthetic-sp20.json
+```
+
+A successful commit opens handle selection and reports total, inserted and claimed names, shared mailbox groups, unclaimed names without proof, extra eligible spellings per folded handle and distinct active handle collisions. Refer collisions to administrators privately. Failure before commit rolls back the batch and preserves the previous gate. If interrupted, rerun the complete inventory to confirm the result. Reruns can add missing names. They reject omitted names and conflicting stored proof, preserve claimed names with cleared verifiers and never undo ownership. For a fresh rehearsal use a fresh isolated staging database.
+
 
 ## Enable the Directory
 

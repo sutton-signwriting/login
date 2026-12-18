@@ -21,6 +21,8 @@ REVOKE ALL ON site_grants, web_site_grants, operator_audit FROM :"web_role";
 GRANT SELECT ON site_grants TO :"web_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON web_site_grants TO :"web_role";
 
+REVOKE ALL ON legacy_claim_accounts, handle_reconciliation FROM :"web_role";
+REVOKE EXECUTE ON FUNCTION reconcile_handles(text[]) FROM :"web_role";
 GRANT SELECT ON handle_reconciliation, historical_handle_names TO :"web_role";
 GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
   ON legacy_claim_accounts TO :"web_role";

@@ -1,3 +1,4 @@
+import { stagingHost, stagingPartnerOrigin } from "./staging.js";
 import { randomBytes } from "node:crypto";
 import Provider, { errors, interactionPolicy, type KoaContextWithOIDC, type JWK } from "oidc-provider";
 import type { Pool } from "pg";
@@ -44,14 +45,17 @@ interface IssuerFile {
   clients: Registration[];
 }
 
-function readIssuerFile(path: string): IssuerFile {
+function readIssuerFile(path: string, origin: string): IssuerFile {
   const file = readPrivateJson(path) as IssuerFile;
   if (!file.jwks?.keys?.length || !file.jwks.keys.every(key => key.kty === "RSA" && key.d && key.alg === "RS256")) {
     throw Error("Configure private RS256 signing keys.");
   }
   if (!Array.isArray(file.cookieKeys) || !file.cookieKeys.length ||
     !file.cookieKeys.every(key => typeof key === "string" && key.length >= 32)) throw Error("Configure issuer cookie keys.");
+  const staging = new URL(origin).hostname.replace(/\.$/, "") === stagingHost;
   for (const client of file.clients) {
+    if (staging && [client.redirectUri, client.postLogoutUri].some(uri =>
+      new URL(uri).origin !== stagingPartnerOrigin(client.site))) throw Error("Invalid staging partner.");
     const logout = new URL(client.backchannelLogoutUri);
     if (logout.hostname !== "127.0.0.1" || !["http:", "https:"].includes(logout.protocol) ||
         logout.username || logout.password || logout.hash) throw Error("Invalid loopback logout URI.");
@@ -66,7 +70,7 @@ function readIssuerFile(path: string): IssuerFile {
 
 export function createIssuer(origin: string, file: string, pool: Pool, accounts: Accounts, profiles: Profiles) {
   try {
-    return configureIssuer(origin, readIssuerFile(file), pool, accounts, profiles);
+    return configureIssuer(origin, readIssuerFile(file, origin), pool, accounts, profiles);
   } catch {
     // Provider validation errors can include the entire private JWK as their cause.
     throw Error("Could not configure OIDC. Check LOGIN_OIDC_FILE permissions, keys and client registrations.");

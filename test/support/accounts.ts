@@ -7,8 +7,12 @@ import { startLogin } from "../../src/server.js";
 import { importTestPlaces, testPostgres } from "./postgres.js";
 
 export async function accountFixture(t: TestContext, withPlaces = false,
-  prepareWebRole?: (owner: Pool) => Promise<string>) {
-  const { config } = await testPostgres(t);
+  prepareWebRole?: (owner: Pool) => Promise<string>, database?: "login_test") {
+  const { config, psql } = await testPostgres(t);
+  if (database) {
+    psql(["-c", "CREATE DATABASE login_test"]);
+    config.database = database;
+  }
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
   if (withPlaces) importTestPlaces(config);
@@ -59,7 +63,7 @@ export async function accountFixture(t: TestContext, withPlaces = false,
     return result.headers.getSetCookie()[0].split(";")[0];
   }
   return {
-    config, pool, mailbox, origin, post, signup, startRegistration, register, advance(ms: number) { time += ms; },
+    config, psql, pool, mailbox, origin, post, signup, startRegistration, register, advance(ms: number) { time += ms; },
     setMailAvailable(value: boolean) { mailAvailable = value; },
     nextFailedDelivery() { return once(delivery, "unavailable", { signal: AbortSignal.timeout(5000) }); },
     async waitForMail(count: number) {
