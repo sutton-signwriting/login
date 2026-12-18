@@ -281,6 +281,11 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
 
     for (const [page, component] of [[first, "fsw-sign"], [second, "sgnw-sign"]] as const) {
       assert.equal(new URL(page.url()).pathname, "/en/account");
+      const identityLink = page.getByRole("link", { name: /Edit profile.*Same Name/ });
+      assert.equal(await identityLink.count(), 1);
+      assert.equal((await identityLink.locator("bdi").allTextContents()).join(" "),
+        page === winner ? "Same Name @writer_1" : "Same Name @another-writer");
+      assert.match(await identityLink.innerText(), /SN/);
       assert.ok(await page.locator(component + " svg .sym-line").isVisible());
       await page.getByText("Sharing preview", { exact: true }).click();
       assert.match(await page.getByRole("region", { name: "Sharing preview" }).innerText(), /No details are shared/);

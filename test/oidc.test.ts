@@ -288,7 +288,7 @@ test("My account limits pending counts and shortcuts to current authority", asyn
   const issuer = await issuerFixture(t);
   const db = new Pool({ ...issuer.database, maxUses: 1 });
   t.after(() => db.end());
-  await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [subject]);
+  await db.query("UPDATE global_accounts SET profile_completed = true, username = 'river_ink' WHERE account_id = $1", [subject]);
   const other = "22222222-2222-4222-8222-222222222222";
   await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1,'other@example.test','en')", [other]);
   for (const [name, claimant] of [["Own", subject], ["Other", other], ["Another", other]]) {
@@ -304,7 +304,11 @@ test("My account limits pending counts and shortcuts to current authority", asyn
   assert.equal(redirect.headers().location, "/en/login");
   await page.goto(home);
   await enterCredentials(page);
-  assert.equal(await page.getByRole("link", { name: "SignPuddle 2 accounts 1 pending" }).count(), 1);
+  await page.getByText("Account details").click();
+  assert.ok(await page.getByText(subject, { exact: true }).isVisible());
+  assert.equal(await page.getByRole("link", { name: /Edit profile.*@river_ink/ }).count(), 1);
+  assert.doesNotMatch(await page.locator("main").innerText(), /@example\.test/);
+  assert.equal(await page.getByRole("link", { name: "SignPuddle 2 accounts", exact: true }).count(), 1);
   const grants = issuer.origin + "/en/admin/grants";
   const reviews = issuer.origin + "/en/admin/legacy-claims";
   async function checkMember() {
@@ -332,7 +336,11 @@ test("My account limits pending counts and shortcuts to current authority", asyn
   assert.match(adminHome, /2 pending/);
   assert.doesNotMatch(adminHome, /Synthetic evidence|admin\/directory/);
   assert.equal((await page.request.get(reviews)).status(), 200);
-  await db.query("DELETE FROM site_grants WHERE account_id = $1", [subject]);
+  const revoked = await readBlockedQueue(db, page, home,
+    lock => lock.query("LOCK TABLE legacy_claim_requests IN ACCESS EXCLUSIVE MODE"),
+    async () => { await db.query("DELETE FROM site_grants WHERE account_id = $1", [subject]); });
+  assert.equal(revoked.status(), 200);
+  assert.doesNotMatch(await revoked.text(), /Administration|\/admin\/|2 pending/);
   await page.reload();
   await checkMember();
 });
@@ -407,7 +415,7 @@ test("an administrator delegates country and region grants with JavaScript disab
   const management = issuer.origin + "/en/admin/grants";
   await page.goto(issuer.origin + "/en/login");
   await enterCredentials(page, adminEmail);
-  await page.getByRole("link", { name: "Manage Site-Scoped Grants" }).click();
+  await page.getByRole("link", { name: "Site privileges" }).click();
   const confirm = page.getByRole("link", { name: "Confirm sign-in" });
   assert.equal(new URL((await confirm.getAttribute("href"))!, issuer.origin).searchParams.get("max_age"), "900");
   await confirm.click();

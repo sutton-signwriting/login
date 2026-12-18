@@ -80,8 +80,15 @@ test("failed proof preserves the hash and makes an unresolved claim available fo
   const password = "synthetic legacy secret";
   await seed(f, username, password);
   const claim = (name: string, proof: string) => f.post(route, { legacyUsername: name, password: proof }, undefined, session);
+  await f.post("profile", { action: "skip" }, undefined, session);
+  async function checkPrivateShortcut() {
+    const home = await fetch(f.origin + "/en/account", { headers: { cookie: session } });
+    assert.match(await home.text(), /href="\/en\/connect-signpuddle">SignPuddle 2 accounts</);
+  }
   const unknown = await claim("Absent", password);
+  await checkPrivateShortcut();
   const denied = await claim(username, "incorrect");
+  await checkPrivateShortcut();
   assert.equal(denied.status, 303);
   assert.equal(denied.status, unknown.status);
   assert.equal(denied.headers.get("location"), unknown.headers.get("location"));

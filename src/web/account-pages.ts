@@ -322,14 +322,29 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
   }
 
+  async function adminShortcuts(accountId: string) {
+    if (!administration) return [];
+    const { grants, reviews } = administration;
+    let admins = await grants.adminGrants(accountId);
+    let pending = 0;
+    if (reviews.authorized(admins)) {
+      pending = await legacyClaims.pendingReviewsForOthers(accountId);
+      // The queue read may have waited while a grant was revoked.
+      admins = await grants.adminGrants(accountId);
+    }
+    return adminLinks.filter(link => link.shortcut && link.allowed(admins))
+      .map(link => ({ path: link.path, title: link.title, pending: link.shortcut === "reviews" ? pending : 0 }));
+  }
+
   router.get("/account", async (request, response) => {
     const current = await currentProfile(request, response);
     if (!current) return;
     if (!current.profile.profile_completed) return response.redirect(303, base + "/profile");
 
     const shared = sharedProfile(current.profile);
-    const name = current.profile.display_name ?? current.profile.username ?? current.profile.verified_email;
-    const initials = name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
+    const { username, display_name, verified_email } = current.profile;
+    const displayName = display_name ?? (username ? null : verified_email);
+    const initials = (displayName ?? username ?? "").split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
     let location;
     if (shared.country) {
       const options = await profilePlaces(shared.country, shared.region ?? "");
@@ -337,16 +352,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
       const region = options?.subdivisions.find(({ code }) => code === shared.region)?.name ?? shared.region;
       location = [country, region].filter(Boolean).join(", ");
     }
-    const admins = await administration?.grants.adminGrants(current.id) ?? [];
-    const shortcuts = adminLinks.filter(link => link.shortcut && link.allowed(admins));
-    const review = shortcuts.find(link => link.shortcut === "reviews");
-    const pending = await legacyClaims.pendingCounts(current.id, !!review);
     page(request, response, {
-      shared, location, initials, username: current.profile.username,
-      pendingClaims: pending.personal,
-      displayName: current.profile.display_name ?? (current.profile.username ? null : current.profile.verified_email),
-      accountId: current.id,
-      adminLinks: shortcuts.map(link => ({ ...link, pending: link === review ? pending.reviews : 0 })),
+      shared, location, initials, username, displayName,
+      accountId: current.id, adminLinks: await adminShortcuts(current.id),
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });
   });

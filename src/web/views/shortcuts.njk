@@ -9,14 +9,12 @@
     </style>
   {% endif %}
 {% endblock %}
-{% macro shortcut(path, label, pending) %}
-  <a href="{{ path }}">{{ label }}{% if pending %} <span>{{ pending }} {{ messages.pendingCount }}</span>{% endif %}</a>
-{% endmacro %}
 {% block card %}
 <main>
   <div class="rail">
     <h1>{{ title }}</h1>
-    <a class="identity" href="{{ base }}/profile" aria-label="{{ messages.profile }}">
+    <a class="identity" href="{{ base }}/profile">
+      <span class="visually-hidden">{{ messages.profile }}</span>
       <span class="avatar" aria-hidden="true">{{ initials }}</span>
       <span>
         {% if displayName %}<bdi>{{ displayName }}</bdi>{% endif %}
@@ -51,11 +49,11 @@
     <h2>{{ messages.security }}</h2>
     <a href="{{ base }}/change-email">{{ messages.emailAddress }}</a>
     <h2>{{ messages.linkedIdentities }}</h2>
-    {{ shortcut(base + "/connect-signpuddle", messages.signPuddleAccounts, pendingClaims) }}
+    <a href="{{ base }}/connect-signpuddle">{{ messages.signPuddleAccounts }}</a>
     {% if adminLinks.length %}
       <h2>{{ messages.administration }}</h2>
       {% for link in adminLinks %}
-        {{ shortcut(link.path, link.title, link.pending) }}
+        <a href="{{ link.path }}">{{ link.title }}{% if link.pending %} <span>{{ link.pending }} {{ messages.pendingCount }}</span>{% endif %}</a>
       {% endfor %}
     {% endif %}
   </div>

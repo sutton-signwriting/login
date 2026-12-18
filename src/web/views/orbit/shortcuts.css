@@ -31,6 +31,7 @@ h2::after { content: ""; flex: 1; border-top: 1px solid #e8e7f2 }
   font-size: 18px;
   font-weight: 750;
 }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .identity:hover { background: #e8e4ff }
 .identity bdi { display: block; text-align: start }
 .identity bdi[dir=ltr] { color: var(--accent); font-size: 15px }
