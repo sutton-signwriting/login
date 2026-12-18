@@ -523,9 +523,11 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
       }
     }
     await Promise.all([first, second].map(page => page.getByRole("button", { name: "Save", exact: true }).click()));
-    const winner = first.url().endsWith("/account") ? first : second;
-    const other = winner === first ? second : first;
-    assert.ok(winner);
+    const firstSaved = first.url() === origin + "/en/account";
+    const secondSaved = await second.getByText("Profile saved.", { exact: true }).isVisible();
+    assert.notEqual(firstSaved, secondSaved, "Exactly one holder acquired the Community Handle");
+    const winner = firstSaved ? first : second;
+    const other = firstSaved ? second : first;
     assert.match(await other.getByRole("alert").innerText(), /handle.*in use/i);
     await other.getByLabel("Community Handle").fill("another-writer");
     await other.getByRole("button", { name: "Save", exact: true }).click();
