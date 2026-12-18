@@ -136,12 +136,17 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
 
   server = await start();
   async function restart() { await server.stop(); server = await start(); }
+  async function disableClaimReceiver() {
+    issuerSettings.clients[0].receiveClaims = false;
+    await writeFile(file, JSON.stringify(issuerSettings));
+    await restart();
+  }
   async function configureKeys(keys: JsonWebKey[]) {
     await writeFile(file, JSON.stringify({ ...issuerSettings, jwks: { keys } }));
     await restart();
   }
   return { origin, mail, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config,
-    startDatabase, stopDatabase, configureKeys, setTime: (now: number) => server.setTime(now), restart };
+    startDatabase, stopDatabase, configureKeys, disableClaimReceiver, setTime: (now: number) => server.setTime(now), restart };
 }
 
 async function enterCredentials(page: Page, address = email, passphrase = password) {
@@ -3976,7 +3981,11 @@ test("operators backfill missing deliveries only for the paired issuer and prese
   partner.claims.delivery.offline = true;
   reconcile(1);
   await until(async () => partner.claims.requests.length === 1, "Expected interrupted delivery");
+  const deliveries = async () => (await db.query(`SELECT claim_id, issuer, legacy_username, next_attempt, acknowledged_at
+    FROM legacy_claim_deliveries ORDER BY legacy_username`)).rows;
+  const interrupted = await deliveries();
   reconcile(0);
+  assert.deepEqual(await deliveries(), interrupted);
   await page.reload();
   assert.equal(await links.first().innerText(), "Earlier · SignPuddle restoration pending");
   await issuer.restart();
@@ -3985,7 +3994,9 @@ test("operators backfill missing deliveries only for the paired issuer and prese
   await db.query("UPDATE legacy_claim_deliveries SET next_attempt = now() WHERE legacy_username = 'Earlier'");
   await until(async () => (await db.query("SELECT FROM legacy_claim_deliveries WHERE issuer = $1 AND acknowledged_at IS NOT NULL",
     [issuer.origin])).rowCount === 1, "Expected receipt after restart");
+  const completed = await deliveries();
   reconcile(0);
+  assert.deepEqual(await deliveries(), completed);
   await page.reload();
   assert.deepEqual(await links.allInnerTexts(), ["Earlier · SignPuddle restoration complete", "Private · SignPuddle restoration pending"]);
   const [first, retry] = partner.claims.requests.map(token => decodeJwt(token));
@@ -3993,6 +4004,11 @@ test("operators backfill missing deliveries only for the paired issuer and prese
   assert.ok(retry.iat! > first.iat!);
   assert.deepEqual((await partner.pool.query("SELECT legacy_username FROM received_claims")).rows, [{ legacy_username: "Earlier" }]);
   assert.equal((await db.query("SELECT FROM site_grants")).rowCount, 0);
+  await issuer.disableClaimReceiver();
+  const disabled = operator.run("reconcile-claims", issuer.origin);
+  assert.equal(disabled.status, 1);
+  assert.equal(disabled.stderr, "No matching SignPuddle pairing.\n");
+  assert.deepEqual(await deliveries(), completed);
 });
 
 for (const order of [["Manager", "Admin"], ["Admin", "Manager"]]) {
@@ -4011,11 +4027,15 @@ for (const order of [["Manager", "Admin"], ["Admin", "Manager"]]) {
     await until(async () => (await partner.pool.query("SELECT FROM received_claims")).rowCount === 2, "Second claim missing");
     const expected = [{ collection: "A", level: 3, changes: 2 }, { collection: "B", level: 2, changes: 1 }];
     assert.deepEqual(await access(), expected);
+    assert.equal(await acknowledged(order[1]), false);
+    const original = decodeJwt(partner.claims.requests[1]);
     await partner.pool.query("DELETE FROM restored_permissions WHERE collection = 'A'");
     partner.claims.delivery.receipt = undefined;
     await issuer.setTime(Date.now());
     await db.query("UPDATE legacy_claim_deliveries SET next_attempt = now() WHERE acknowledged_at IS NULL");
     await until(() => acknowledged(order[1]), "Repeat receipt missing");
+    assert.equal(partner.claims.requests.length, 3);
+    assert.equal(decodeJwt(partner.claims.requests[2]).claim_id, original.claim_id);
     assert.deepEqual(await access(), [expected[1]]);
     await claim("Another");
     await until(() => acknowledged("Another"), "Distinct claim missing");
