@@ -1,6 +1,6 @@
 import { coversSite, type ActingSession, type DelegatedGrants } from "../delegated-grants.js";
 import type { SiteGrant } from "../site-grants.js";
-import { linkLegacyIdentity, lockLegacyAccount } from "./legacy-claims.js";
+import { linkLegacyIdentity, lockClaim } from "./legacy-claims.js";
 
 type Decision = { caseId: string; revision: string; assessment: string; outcome: "approved" | "denied" | "unresolved" };
 
@@ -24,17 +24,20 @@ export class LegacyReviews {
 
   async decide(session: ActingSession, decision: Decision) {
     return this.grants.review(session, this.authorized, async db => {
-      const { rows: [request] } = await db.query<{ legacy_username: string }>(`SELECT legacy_username
+      const { rows: [request] } = await db.query<{ legacy_username: string; account_id: string }>(`SELECT legacy_username, account_id
         FROM legacy_claim_requests WHERE case_id = $1 AND source = 'sp20'`, [decision.caseId]);
       if (!request) return "changed";
-      await lockLegacyAccount(db, request.legacy_username);
+      const claim = await lockClaim(db, request.legacy_username, request.account_id);
+      if (!claim) return "changed";
       const { rows: [pending] } = await db.query<{ account_id: string; evidence: string }>(`SELECT account_id, evidence
-        FROM legacy_claim_requests WHERE case_id = $1 AND revision = $2 FOR UPDATE`, [decision.caseId, decision.revision]);
+        FROM legacy_claim_requests WHERE case_id = $1 AND revision = $2 AND source = 'sp20'
+          AND legacy_username = $3 AND account_id = $4 FOR UPDATE`,
+      [decision.caseId, decision.revision, claim.username, claim.claimant]);
       if (!pending) return "changed";
       if (session.accountId === pending.account_id) return "forbidden";
 
       const writeAfterAuthentication = async () => {
-        const outcome = decision.outcome === "approved" && !await linkLegacyIdentity(db, request.legacy_username, pending.account_id, this.now())
+        const outcome = decision.outcome === "approved" && !await linkLegacyIdentity(db, claim, this.now())
           ? "conflict" : decision.outcome;
         await db.query(`INSERT INTO legacy_review_audit
           (case_id, source, legacy_username, claimant, reviewer, evidence, assessment, outcome, recorded_at)

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import type { PoolClient } from "pg";
 import { accountFixture, prepareLegacyWebRole, verificationLink } from "./support/accounts.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
@@ -55,6 +56,143 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
   const connected = await fetch(url, { headers: { cookie: session } });
   assert.match(await connected.text(), /Synthetic One[\s\S]*Synthetic Two/);
 });
+
+test("one holder protects several eligible handles without changing the active handle or historical spellings", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "holder@example.test");
+  await f.pool.query("UPDATE global_accounts SET username = 'current'");
+  const names = ["River", "North-2", "Admin", "Kelvin", " Old "];
+  for (const legacyUsername of names) {
+    await seed(f, legacyUsername, "synthetic password");
+    assert.equal((await f.post(route, { legacyUsername, password: "synthetic password" }, undefined, session)).status, 303);
+  }
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username, username, protected_handle FROM legacy_identities
+    JOIN global_accounts USING (account_id) ORDER BY legacy_username`)).rows, [
+    { legacy_username: " Old ", username: "current", protected_handle: null },
+    { legacy_username: "Admin", username: "current", protected_handle: null },
+    { legacy_username: "North-2", username: "current", protected_handle: "north-2" },
+    { legacy_username: "River", username: "current", protected_handle: "river" },
+    { legacy_username: "Kelvin", username: "current", protected_handle: null },
+  ]);
+});
+
+async function waitForBlockedWrites(db: PoolClient, count: number) {
+  const deadline = Date.now() + 5000;
+  while ((await db.query("SELECT DISTINCT pid FROM pg_locks WHERE NOT granted")).rows.length < count) {
+    assert.ok(Date.now() < deadline, `Expected ${count} blocked writes`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+test("case variants race for one folded handle while both exact Legacy Identities survive", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const earlier = await registerHolder(f, "earlier@example.test");
+  const later = await registerHolder(f, "later@example.test");
+  for (const name of ["River", "RIVER"]) await seed(f, name, "synthetic password");
+  const claim = (legacyUsername: string, session: string) =>
+    f.post(route, { legacyUsername, password: "synthetic password" }, undefined, session);
+  const barrier = await f.pool.connect();
+  try {
+    await barrier.query("BEGIN");
+    await barrier.query("LOCK TABLE legacy_identities IN SHARE MODE");
+    const first = claim("River", later);
+    await waitForBlockedWrites(barrier, 1);
+    const second = claim("RIVER", earlier);
+    await waitForBlockedWrites(barrier, 2);
+    await barrier.query("COMMIT");
+    assert.deepEqual([(await first).status, (await second).status], [303, 303]);
+  } finally {
+    await barrier.query("ROLLBACK");
+    barrier.release();
+  }
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username, verified_email, protected_handle, password_md5
+    FROM legacy_identities JOIN global_accounts USING (account_id)
+    JOIN legacy_claim_accounts USING (source, legacy_username) ORDER BY legacy_username`)).rows, [
+    { legacy_username: "RIVER", verified_email: "earlier@example.test", protected_handle: null, password_md5: null },
+    { legacy_username: "River", verified_email: "later@example.test", protected_handle: "river", password_md5: null },
+  ]);
+});
+
+test("profile selection waits for the claim and respects the committed handle owner", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const holder = await registerHolder(f, "holder@example.test");
+  const other = await registerHolder(f, "other@example.test");
+  await seed(f, "River", "synthetic password");
+  await f.pool.query("SELECT reconcile_handles(ARRAY['River'])");
+  const save = (session: string, username: string) =>
+    f.post("profile", { action: "save", preferred_locale: "en", username }, undefined, session);
+  const barrier = await f.pool.connect();
+  try {
+    await barrier.query("BEGIN");
+    await barrier.query("LOCK TABLE legacy_identities IN SHARE MODE");
+    const claim = f.post(route, { legacyUsername: "River", password: "synthetic password" }, undefined, holder);
+    await waitForBlockedWrites(barrier, 1);
+    const attempt = save(other, "RIVER");
+    await waitForBlockedWrites(barrier, 2);
+    await barrier.query("COMMIT");
+    assert.equal((await claim).status, 303);
+    assert.equal((await attempt).status, 422);
+  } finally {
+    await barrier.query("ROLLBACK");
+    barrier.release();
+  }
+  assert.equal((await save(holder, "riVER")).status, 303);
+  assert.deepEqual((await f.pool.query("SELECT verified_email, username FROM global_accounts ORDER BY verified_email")).rows, [
+    { verified_email: "holder@example.test", username: "river" },
+    { verified_email: "other@example.test", username: null },
+  ]);
+  assert.equal((await f.pool.query("SELECT * FROM historical_handle_collisions")).rowCount, 0);
+});
+
+test("a password claim cannot outlive the signed-in claimant while waiting for the Legacy Account", async t => {
+  await using f = await accountFixture(t);
+  const session = await registerHolder(f, "holder@example.test");
+  await seed(f, "River", "synthetic password");
+  const barrier = await f.pool.connect();
+  try {
+    await barrier.query("BEGIN");
+    await barrier.query("SELECT FROM legacy_claim_accounts FOR UPDATE");
+    const claim = f.post(route, { legacyUsername: "River", password: "synthetic password" }, undefined, session);
+    await waitForBlockedWrites(barrier, 1);
+    await barrier.query("DELETE FROM account_sessions");
+    await barrier.query("COMMIT");
+    assert.equal((await claim).status, 303);
+    assert.deepEqual((await f.pool.query(`SELECT password_md5, account_id FROM legacy_claim_accounts
+      LEFT JOIN legacy_identities USING (source, legacy_username)`)).rows,
+    [{ password_md5: syntheticHash("synthetic password"), account_id: null }]);
+    assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
+  } finally {
+    await barrier.query("ROLLBACK");
+    barrier.release();
+  }
+});
+
+for (const stale of ["session", "proof"]) {
+  test(`mailbox redemption rechecks the ${stale} after waiting for a lock`, async t => {
+    await using f = await accountFixture(t, false, prepareLegacyWebRole);
+    const session = await registerHolder(f, "holder@example.test");
+    await seed(f, "River", "synthetic password");
+    await f.post("recover-signpuddle", { legacyUsername: "River" }, undefined, session);
+    await f.waitForMail(2);
+    const token = verificationLink(f.mailbox[1]).searchParams.get("token")!;
+    const barrier = await f.pool.connect();
+    try {
+      await barrier.query("BEGIN");
+      await barrier.query("SELECT FROM legacy_recovery_tokens FOR UPDATE");
+      const claim = f.post("verify-signpuddle", { token }, undefined, session);
+      await waitForBlockedWrites(barrier, 1);
+      if (stale === "session") await barrier.query("DELETE FROM account_sessions");
+      else f.advance(20 * 60_000);
+      await barrier.query("COMMIT");
+      assert.equal((await claim).status, 303);
+      assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+      assert.equal((await f.pool.query("SELECT FROM legacy_recovery_tokens")).rowCount, 1);
+    } finally {
+      await barrier.query("ROLLBACK");
+      barrier.release();
+    }
+  });
+}
 
 test("failed proof preserves the hash and makes an unresolved claim available for review", async t => {
   await using f = await accountFixture(t);
@@ -128,8 +266,8 @@ test("simultaneous password claims leave one owner and the conflicting claim ava
   assert.equal(owners.rows[0].password_md5, null);
   const loser = winner === first ? second : first;
   for (const session of sessions) assert.equal((await claim(session)).status, 303);
-  assert.deepEqual((await f.pool.query(`SELECT verified_email FROM legacy_identities
-    JOIN global_accounts USING (account_id)`)).rows, [{ verified_email: winner }]);
+  assert.deepEqual((await f.pool.query(`SELECT verified_email, protected_handle FROM legacy_identities
+    JOIN global_accounts USING (account_id)`)).rows, [{ verified_email: winner, protected_handle: "historical" }]);
   assert.deepEqual((await f.pool.query(`SELECT verified_email FROM legacy_claim_requests
     JOIN global_accounts USING (account_id)`)).rows, [{ verified_email: loser }]);
 });
@@ -146,8 +284,12 @@ test("a failure to clear the legacy hash rolls back ownership so the claim can b
   assert.equal((await f.pool.query("SELECT password_md5 FROM legacy_claim_accounts")).rows[0].password_md5, syntheticHash(fields.password));
   await f.pool.query("ALTER TABLE legacy_claim_accounts DROP CONSTRAINT synthetic_failure");
   assert.equal((await claim()).status, 303);
-  assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 1);
-  assert.equal((await f.pool.query("SELECT password_md5 FROM legacy_claim_accounts")).rows[0].password_md5, null);
+  assert.equal((await claim()).status, 303);
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username, protected_handle, password_md5, verified_email
+    FROM legacy_identities JOIN global_accounts USING (account_id)
+    JOIN legacy_claim_accounts USING (source, legacy_username)`)).rows,
+    [{ legacy_username: "Retry", protected_handle: "retry", password_md5: null, verified_email: "retry@example.test" }]);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
 });
 
 test("an unshared legacy mailbox proves only its named username for the authenticated claimant", async t => {
@@ -212,9 +354,9 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   const proof = (await opened.text()).match(proofField)![1];
   const results = await Promise.all([confirm(proof), confirm(proof)]);
   assert.deepEqual(results.map(r => r.status), [303, 303]);
-  assert.deepEqual((await f.pool.query(`SELECT verified_email, password_md5 FROM legacy_identities
+  assert.deepEqual((await f.pool.query(`SELECT verified_email, password_md5, protected_handle FROM legacy_identities
     JOIN global_accounts USING (account_id) JOIN legacy_claim_accounts USING (source, legacy_username)`)).rows,
-    [{ verified_email: email, password_md5: null }]);
+    [{ verified_email: email, password_md5: null, protected_handle: "historical" }]);
   assert.equal((await f.pool.query("SELECT * FROM legacy_recovery_tokens")).rowCount, 0);
 });
 
@@ -258,10 +400,11 @@ test("concurrent mailbox and password proof leave one owner and a review case fo
   const results = await Promise.all([f.post(route, { ...fields, password: "synthetic password" }, undefined, byPassword),
     f.post("verify-signpuddle", { token }, undefined, byMail)]);
   assert.deepEqual(results.map(r => r.status), [303, 303]);
-  const { rows } = await f.pool.query(`SELECT verified_email, password_md5 FROM legacy_identities
+  const { rows } = await f.pool.query(`SELECT verified_email, password_md5, protected_handle FROM legacy_identities
     JOIN legacy_claim_accounts USING (source, legacy_username) JOIN global_accounts USING (account_id)`);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].password_md5, null);
+  assert.equal(rows[0].protected_handle, "contested");
   const mailWon = rows[0].verified_email === "mail@example.test";
   assert.deepEqual((await f.pool.query(`SELECT verified_email, evidence FROM legacy_claim_requests
     JOIN global_accounts USING (account_id)`)).rows, [{

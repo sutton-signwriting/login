@@ -1804,7 +1804,7 @@ test("legacy reviews require recent authentication and current global Login auth
   await db.query("INSERT INTO account_passwords VALUES ($1,$2)", [reviewer, await argon2.hash(password)]);
   await db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global',$2,'admin')",
     [reviewer, new URL(issuer.origin).hostname]);
-  for (const name of ["Approve me", "Deny me", "Claimed elsewhere"]) {
+  for (const name of ["ApproveMe", "Deny me", "Claimed elsewhere"]) {
     await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username, password_md5) VALUES ('sp20',$1,md5('synthetic'))", [name]);
     await db.query(`INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence)
       VALUES ('sp20',$1,$2,'Synthetic contribution details')`, [name, subject]);
@@ -1823,7 +1823,7 @@ test("legacy reviews require recent authentication and current global Login auth
   assert.equal(new URL(page.url()).pathname, new URL(url).pathname);
   assert.equal(new URL(page.url()).searchParams.has("error"), false);
   const form = (name: string) => page.locator("form").filter({ hasText: name });
-  const first = form("Approve me");
+  const first = form("ApproveMe");
   const fields = {
     csrf: await first.locator("[name=csrf]").inputValue(),
     caseId: await first.locator("[name=caseId]").inputValue(),
@@ -1833,7 +1833,7 @@ test("legacy reviews require recent authentication and current global Login auth
   const post = () => page.request.post(url, { form: fields, maxRedirects: 0 });
   const denied = await readDuringRevocation(db, reviewer, page, url);
   assert.equal(denied.status(), 403);
-  assert.doesNotMatch(await denied.text(), /Synthetic contribution details|Approve me/);
+  assert.doesNotMatch(await denied.text(), /Synthetic contribution details|ApproveMe/);
   await db.query("INSERT INTO site_grants (account_id, scope, site, role, country) VALUES ($1,'country','*','admin','US')", [reviewer]);
   assert.equal((await post()).status(), 403);
   const blocked = await page.request.get(url);
@@ -1849,7 +1849,7 @@ test("legacy reviews require recent authentication and current global Login auth
   assert.equal(expired.status(), 200);
   const html = await expired.text();
   assert.match(html, /Confirm sign-in/);
-  assert.doesNotMatch(html, /Synthetic contribution details|Approve me/);
+  assert.doesNotMatch(html, /Synthetic contribution details|ApproveMe/);
   assert.equal((await post()).status(), 403);
   assert.equal((await db.query("SELECT * FROM legacy_review_audit")).rowCount, 0);
   await page.goto(url);
@@ -1859,17 +1859,32 @@ test("legacy reviews require recent authentication and current global Login auth
     await form(name).getByLabel("Evidence assessment").fill(assessment);
     await form(name).locator('button[value="' + outcome + '"]').click();
   }
-  await decide("Approve me", "unresolved", "More evidence needed");
+  await decide("ApproveMe", "unresolved", "More evidence needed");
   assert.equal((await db.query("SELECT * FROM legacy_identities WHERE account_id = $1", [subject])).rowCount, 0);
   assert.equal((await post()).status(), 409);
   // If an assessment cannot be recorded, the pending case, hash and ownership survive for retry.
+  await db.query(`INSERT INTO legacy_recovery_tokens
+    (token_hash, source, legacy_username, account_id, evidence, recipient, expires_at)
+    VALUES ($1, 'sp20', 'ApproveMe', $2, '', 'history@example.test', $3)`,
+  [randomBytes(32), subject, new Date(clock + 1800_000)]);
+  const pendingWork = async () => (await db.query(`
+    SELECT case_id, revision, token_hash FROM legacy_claim_requests
+    JOIN legacy_recovery_tokens USING (source, legacy_username, account_id)
+    WHERE legacy_username = 'ApproveMe'`)).rows;
+  const beforeApproval = await pendingWork();
+  assert.equal(beforeApproval.length, 1);
   await db.query("ALTER TABLE legacy_review_audit ADD CONSTRAINT synthetic_failure CHECK (outcome <> 'approved')");
-  await decide("Approve me", "approved", "Verified independent records");
+  await decide("ApproveMe", "approved", "Verified independent records");
   assert.equal((await db.query("SELECT * FROM legacy_identities WHERE account_id = $1", [subject])).rowCount, 0);
-  assert.equal((await db.query("SELECT password_md5 IS NOT NULL AS retained FROM legacy_claim_accounts WHERE legacy_username = 'Approve me'")).rows[0].retained, true);
+  assert.equal((await db.query("SELECT password_md5 IS NOT NULL AS retained FROM legacy_claim_accounts WHERE legacy_username = 'ApproveMe'")).rows[0].retained, true);
+  assert.deepEqual(await pendingWork(), beforeApproval);
   await db.query("ALTER TABLE legacy_review_audit DROP CONSTRAINT synthetic_failure");
   await page.goto(url);
-  await decide("Approve me", "approved", "Verified independent records");
+  await decide("ApproveMe", "approved", "Verified independent records");
+  assert.equal((await db.query("SELECT FROM legacy_recovery_tokens")).rowCount, 0);
+  assert.equal((await db.query("SELECT FROM legacy_claim_requests WHERE legacy_username = 'ApproveMe'")).rowCount, 0);
+  assert.deepEqual((await db.query("SELECT account_id, protected_handle FROM legacy_identities WHERE protected_handle IS NOT NULL")).rows,
+    [{ account_id: subject, protected_handle: "approveme" }]);
   await decide("Deny me", "denied", "Records belong to another contributor");
   await decide("Claimed elsewhere", "approved", "Reviewed competing records");
   const audit = await db.query("SELECT outcome, assessment, claimant, reviewer, evidence FROM legacy_review_audit ORDER BY event_id");
@@ -1880,7 +1895,7 @@ test("legacy reviews require recent authentication and current global Login auth
   assert.ok(audit.rows.every(r => r.claimant === subject && r.reviewer === reviewer && r.evidence === "Synthetic contribution details"));
   assert.deepEqual((await db.query(`SELECT legacy_username, account_id, password_md5 IS NULL AS cleared FROM legacy_claim_accounts
     LEFT JOIN legacy_identities USING (source, legacy_username) ORDER BY legacy_username`)).rows,
-    [{ legacy_username: "Approve me", account_id: subject, cleared: true },
+    [{ legacy_username: "ApproveMe", account_id: subject, cleared: true },
       { legacy_username: "Claimed elsewhere", account_id: reviewer, cleared: true },
       { legacy_username: "Deny me", account_id: null, cleared: false }]);
 });

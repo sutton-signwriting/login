@@ -1,5 +1,6 @@
 import { urlencoded } from "express";
-import { handlePattern, reservedHandles, type ProfileFields } from "../accounts/profiles.js";
+import { handleError } from "../accounts/handles.js";
+import type { ProfileFields } from "../accounts/profiles.js";
 import metadata from "./locales.json" with { type: "json" };
 import { signWritingName } from "./signwriting-name.js";
 
@@ -34,8 +35,8 @@ export const signLanguageCodes = ["ase", "bzs", "bfi", "fsl", "lsq"];
 
 export function profileError(fields: ProfileFields) {
   const { username, display_name, signwriting_name, preferred_locale, preferred_sign_languages } = fields;
-  if (username && !handlePattern.test(username)) return "invalidHandle";
-  if (username && reservedHandles.has(username.toLowerCase())) return "reservedHandle";
+  const error = username && handleError(username);
+  if (error) return error;
   if (display_name && (display_name.includes("\0") || Array.from(display_name).length > 80)) return "profileNameInvalid";
   if (signwriting_name && (signwriting_name.length > 512 || !signWritingName(signwriting_name))) return "invalidSignName";
   if (!metadata.locales.some(({ bcp47 }) => bcp47 === preferred_locale)) return "invalidProfileLocale";

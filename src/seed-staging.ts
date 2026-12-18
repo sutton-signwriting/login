@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { text } from "node:stream/consumers";
 import { Client, Pool, type PoolClient } from "pg";
 import { canonicalEmail, hashPassword, hasPassword } from "./accounts/accounts.js";
-import { handlePattern, reservedHandles } from "./accounts/profiles.js";
+import { handleError } from "./accounts/handles.js";
 import { inTransaction } from "./database.js";
 import { flushJournal, recordOperation } from "./operator/audit.js";
 import { isRegisteredSite } from "./site-grants.js";
@@ -27,8 +27,7 @@ async function readAccount(value: Record<string, unknown>) {
   const { displayName, username, preferredLocale, profileCompleted = true, globalAdmin = false, siteAdmins = [] } = value;
   if (!email || typeof globalAdmin !== "boolean" || typeof profileCompleted !== "boolean" ||
       !Array.isArray(siteAdmins) || !siteAdmins.every(isRegisteredSite)) throw Error();
-  if (username !== undefined && (typeof username !== "string" || !handlePattern.test(username) ||
-      reservedHandles.has(username.toLowerCase()))) throw Error();
+  if (username !== undefined && (typeof username !== "string" || handleError(username))) throw Error();
   if (displayName !== undefined && (typeof displayName !== "string" || Array.from(displayName).length > 80)) throw Error();
   if (preferredLocale !== undefined && !metadata.locales.some(locale => locale.bcp47 === preferredLocale)) throw Error();
 

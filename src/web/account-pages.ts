@@ -270,7 +270,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const token = browserToken(request, sessionCookie);
     const id = token && await accounts.session(token);
     const profile = id ? await profiles.get(id) : undefined;
-    if (id && profile) return { id, profile };
+    if (token && id && profile) return { id, token, profile };
     response.redirect(303, request.path === "/verify-signpuddle" && browserToken(request, legacyProofCookie)
       ? base + "/login?task=verify-signpuddle" : signInPath(base, request.path));
   }
@@ -293,7 +293,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!username || username.includes("\0")) error = messages.legacyUsernameRequired;
     else if (typeof password !== "string" || !password) error = messages.passwordRequired;
     if (error) return page(request, response.status(422), { error, identities: await legacyClaims.usernames(current.id) });
-    await legacyClaims.prove(current.id, username, password);
+    await legacyClaims.prove(current, username, password);
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
 
@@ -344,7 +344,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const pending = browserToken(request, legacyProofCookie);
     const confirmed = pending && request.body.proof === digest(pending).toString("hex");
     const token = confirmed ? pending : validToken(request.body.token);
-    if (token) await legacyClaims.redeem(current.id, token);
+    if (token) await legacyClaims.redeem(current, token);
     if (confirmed) response.clearCookie(legacyProofCookie, { path: "/", secure: true });
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });

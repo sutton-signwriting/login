@@ -137,10 +137,6 @@ CREATE OR REPLACE VIEW historical_handle_names AS
   SELECT legacy_username, lower(legacy_username) AS folded
   FROM legacy_claim_accounts WHERE source = 'sp20';
 
-CREATE OR REPLACE VIEW historical_handle_collisions AS
-  SELECT a.account_id, a.username, h.legacy_username
-  FROM global_accounts a JOIN historical_handle_names h ON a.username = h.folded;
-
 CREATE TABLE IF NOT EXISTS handle_reconciliation (
   ready boolean PRIMARY KEY CHECK (ready)
 );
@@ -187,7 +183,19 @@ CREATE TABLE IF NOT EXISTS legacy_identities (
   PRIMARY KEY (source, legacy_username),
   FOREIGN KEY (source, legacy_username) REFERENCES legacy_claim_accounts
 );
+-- The exact identity that won the folded handle keeps it even while inactive.
+ALTER TABLE legacy_identities ADD COLUMN IF NOT EXISTS protected_handle text COLLATE "C"
+  CHECK (protected_handle IS NULL OR (source = 'sp20' AND protected_handle = lower(legacy_username)
+    AND protected_handle ~ '^[a-z0-9][a-z0-9_-]{2,31}$'));
+CREATE UNIQUE INDEX IF NOT EXISTS protected_handle_owner ON legacy_identities (protected_handle)
+  WHERE protected_handle IS NOT NULL;
 CREATE INDEX IF NOT EXISTS legacy_identity_owner ON legacy_identities (account_id);
+
+CREATE OR REPLACE VIEW historical_handle_collisions AS
+  SELECT a.account_id, a.username, h.legacy_username
+  FROM global_accounts a JOIN historical_handle_names h ON a.username = h.folded
+  WHERE NOT EXISTS (SELECT FROM legacy_identities i
+    WHERE i.protected_handle = h.folded AND i.account_id = a.account_id);
 
 -- Outstanding requests for evidence-based review, one per claimant and named Legacy Account.
 CREATE TABLE IF NOT EXISTS legacy_claim_requests (

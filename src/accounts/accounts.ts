@@ -20,6 +20,15 @@ export function liveAccountSession(at: "$2" | "$3" | "$4") {
     ${at}::timestamptz - ${defaultLimits.idle} * interval '1 second'`;
 }
 
+export async function lockLiveSession(db: PoolClient, session: string, id: string, now: () => Date) {
+  const token = digest(session);
+  await db.query("SELECT 1 FROM account_sessions WHERE token_hash = $1 FOR UPDATE", [token]);
+  const live = await db.query(`
+    SELECT 1 FROM account_sessions WHERE token_hash = $1 AND account_id = $3 AND ${liveAccountSession("$2")}
+  `, [token, now(), id]);
+  return live.rowCount === 1;
+}
+
 export function hasPassword(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -293,20 +302,11 @@ export class Accounts {
       if (!account.rowCount) return "stale";
       const credential = await db.query("SELECT 1 FROM account_passwords WHERE account_id = $1 FOR UPDATE", [id]);
       if (!credential.rowCount) return "stale";
-      if (!await this.lockLiveSession(db, session, id)) return "stale";
+      if (!await lockLiveSession(db, session, id, this.now)) return "stale";
       await db.query("UPDATE global_accounts SET credential_version = credential_version + 1 WHERE account_id = $1", [id]);
       await db.query("UPDATE account_passwords SET password_hash = $2 WHERE account_id = $1", [id, passwordHash]);
       return "changed";
     });
-  }
-
-  private async lockLiveSession(db: PoolClient, session: string, id: string) {
-    const token = digest(session);
-    await db.query("SELECT 1 FROM account_sessions WHERE token_hash = $1 FOR UPDATE", [token]);
-    const live = await db.query(`
-      SELECT 1 FROM account_sessions WHERE token_hash = $1 AND account_id = $3 AND ${liveAccountSession("$2")}
-    `, [token, this.now(), id]);
-    return live.rowCount === 1;
   }
 
   async emailStatus(accountId: string, db: Database = this.pool) {
@@ -330,7 +330,7 @@ export class Accounts {
   async cancelEmailChange(session: string, accountId: string, cancellation: string) {
     return inTransaction(this.pool, async db => {
       await db.query("SELECT 1 FROM global_accounts WHERE account_id = $1 FOR UPDATE", [accountId]);
-      if (!await this.lockLiveSession(db, session, accountId)) return false;
+      if (!await lockLiveSession(db, session, accountId, this.now)) return false;
       const status = await this.emailStatus(accountId, db);
       if (status?.cancellation !== cancellation) return false;
       await this.clearEmailChanges(db, accountId);
@@ -349,7 +349,7 @@ export class Accounts {
       const owner = await db.query(
         "SELECT 1 FROM global_accounts WHERE account_id = $1 AND credential_version = $2 FOR UPDATE",
         [accountId, auth.version]);
-      if (!owner.rowCount || !await this.lockLiveSession(db, session, accountId)) return { status: "stale" } as const;
+      if (!owner.rowCount || !await lockLiveSession(db, session, accountId, this.now)) return { status: "stale" } as const;
       await this.clearEmailChanges(db, accountId);
       // Keep the same pending view for unavailable addresses, but never send them a link.
       const token = newToken();

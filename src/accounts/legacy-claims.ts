@@ -1,22 +1,43 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { inTransaction } from "../database.js";
-import { canonicalEmail, countAttempt } from "./accounts.js";
+import { canonicalEmail, countAttempt, lockLiveSession } from "./accounts.js";
+import { handleError, lockHandle } from "./handles.js";
 import { digest, newToken, verificationLifetime } from "./proofs.js";
 
-// Every claim path holds the same historical username lock until ownership and proof commit.
-export async function lockLegacyAccount(db: PoolClient, username: string) {
-  const { rows } = await db.query<{ recovery_mailbox: string | null }>(`
-    SELECT recovery_mailbox FROM legacy_claim_accounts
+type Claimant = { id: string; token: string };
+
+async function lockLegacyAccount(db: PoolClient, username: string, hash?: string) {
+  const { rows } = await db.query<{ recovery_mailbox: string | null; matches: boolean | null }>(`
+    SELECT recovery_mailbox, password_md5 = $2 AS matches FROM legacy_claim_accounts
     WHERE source = 'sp20' AND legacy_username = $1 FOR UPDATE
-  `, [username]);
+  `, [username, hash]);
   return rows[0];
 }
 
-export async function linkLegacyIdentity(db: PoolClient, username: string, claimant: string, now: Date) {
+// Lock the claimant before the folded handle, as in profile saves. Check the
+// session or review decision after these waits and keep the locks through commit.
+export async function lockClaim(db: PoolClient, username: string, claimant: string, hash?: string) {
+  const account = await db.query("SELECT FROM global_accounts WHERE account_id = $1 FOR NO KEY UPDATE", [claimant]);
+  if (!account.rowCount) return;
+  await lockLegacyMembership(db);
+  const candidate = await lockLegacyAccount(db, username, hash);
+  if (!candidate) return;
+  const handle = handleError(username) ? null : username.toLowerCase();
+  if (handle) await lockHandle(db, handle);
+  return { username, claimant, handle, ...candidate };
+}
+
+type LockedClaim = NonNullable<Awaited<ReturnType<typeof lockClaim>>>;
+
+export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now: Date) {
+  const { username, claimant, handle } = claim;
   const key = [username, claimant];
-  const linked = await db.query(`INSERT INTO legacy_identities (source, legacy_username, account_id)
-    VALUES ('sp20', $1, $2) ON CONFLICT DO NOTHING`, key);
+  const linked = await db.query(`INSERT INTO legacy_identities (source, legacy_username, account_id, protected_handle)
+    SELECT 'sp20', $1, $2, CASE WHEN NOT EXISTS (
+      SELECT FROM legacy_identities WHERE protected_handle = $3
+    ) THEN $3 END
+    ON CONFLICT (source, legacy_username) DO NOTHING`, [...key, handle]);
   if (!linked.rowCount) return false;
   await db.query(`UPDATE legacy_claim_accounts SET password_md5 = NULL
     WHERE source = 'sp20' AND legacy_username = $1`, [username]);
@@ -89,16 +110,13 @@ export class LegacyClaims {
     return rows.map(row => row.legacy_username);
   }
 
-  async prove(accountId: string, username: string, password: string) {
+  async prove({ id: accountId, token }: Claimant, username: string, password: string) {
     const hash = createHash("md5").update(password).digest("hex");
     await inTransaction(this.pool, async db => {
-      const { rows: [candidate] } = await db.query<{ matches: boolean | null }>(`
-        SELECT password_md5 = $2 AS matches FROM legacy_claim_accounts
-        WHERE source = 'sp20' AND legacy_username = $1 FOR UPDATE
-      `, [username, hash]);
-      if (!candidate) return;
+      const candidate = await lockClaim(db, username, accountId, hash);
+      if (!candidate || !await lockLiveSession(db, token, accountId, this.now)) return;
       const now = this.now();
-      if (candidate.matches && await linkLegacyIdentity(db, username, accountId, now)) return;
+      if (candidate.matches && await linkLegacyIdentity(db, candidate, now)) return;
       if (await competingClaims(db, username, accountId, now)) await queueMailboxClaimants(db, username, now);
       await queueRequest(db, username, accountId);
     });
@@ -130,22 +148,26 @@ export class LegacyClaims {
     });
   }
 
-  async redeem(accountId: string, token: string) {
+  async redeem({ id: accountId, token: session }: Claimant, token: string) {
     const key = [digest(token), accountId];
     await inTransaction(this.pool, async db => {
       const { rows: [proof] } = await db.query<{ legacy_username: string }>(`SELECT legacy_username FROM legacy_recovery_tokens
         WHERE token_hash = $1 AND account_id = $2 AND source = 'sp20'`, key);
       if (!proof) return;
       const username = proof.legacy_username;
-      await lockLegacyMembership(db);
-      const candidate = await lockLegacyAccount(db, username);
-      const { rows: [spent] } = await db.query<{ recipient: string; evidence: string }>(`DELETE FROM legacy_recovery_tokens
-        WHERE token_hash = $1 AND account_id = $2 AND expires_at > $3 RETURNING recipient, evidence`, [...key, this.now()]);
-      if (!spent || !candidate) return;
-      if (candidate.recovery_mailbox !== spent.recipient || !await unsharedMailbox(db, username, spent.recipient)
-        || await competingClaims(db, username, accountId, this.now()) || !await linkLegacyIdentity(db, username, accountId, this.now())) {
-        await queueMailboxClaimants(db, username, this.now());
-        await queueRequest(db, username, accountId, spent.evidence);
+      const candidate = await lockClaim(db, username, accountId);
+      if (!candidate) return;
+      const { rows: [current] } = await db.query<{ recipient: string; expires_at: Date }>(`
+        SELECT recipient, expires_at FROM legacy_recovery_tokens
+        WHERE token_hash = $1 AND account_id = $2 AND source = 'sp20' AND legacy_username = $3 FOR UPDATE
+      `, [...key, username]);
+      if (!current || !await lockLiveSession(db, session, accountId, this.now)) return;
+      const now = this.now();
+      if (current.expires_at <= now) return;
+      // Both outcomes consume the locked proof, retaining evidence only for non-owners.
+      if (candidate.recovery_mailbox !== current.recipient || !await unsharedMailbox(db, username, current.recipient)
+        || await competingClaims(db, username, accountId, now) || !await linkLegacyIdentity(db, candidate, now)) {
+        await queueMailboxClaimants(db, username, now);
       }
     });
   }

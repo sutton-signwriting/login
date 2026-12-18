@@ -1,11 +1,7 @@
 import type { Pool } from "pg";
+import { lockHandle } from "./handles.js";
 import { lockLegacyMembership } from "./legacy-claims.js";
 import { inTransaction, type Database } from "../database.js";
-
-export const handlePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$/;
-export const reservedHandles = new Set([
-  "admin", "login", "logout", "api", "oauth", "oidc", "account", "directory", "map", "support", "healthz",
-]);
 
 export interface ProfileFields {
   username: string | null;
@@ -59,17 +55,23 @@ export class Profiles {
   async save(accountId: string, fields: ProfileFields, updateLocation: boolean) {
     try {
       return await inTransaction(this.pool, async db => {
-        if (fields.username) {
-          const { rows: [current] } = await db.query("SELECT username FROM global_accounts WHERE account_id = $1 FOR UPDATE", [accountId]);
-          if (fields.username !== current.username) {
-            await lockLegacyMembership(db);
-            const { rows: [selection] } = await db.query(`
-              SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready,
-                EXISTS (SELECT FROM historical_handle_names WHERE folded = $1) AS reserved
-            `, [fields.username]);
-            if (!selection.ready) return "handlesClosed";
-            if (selection.reserved) return "historicalHandle";
-          }
+        const { rows: [current] } = await db.query<{ username: string | null }>(
+          "SELECT username FROM global_accounts WHERE account_id = $1 FOR NO KEY UPDATE", [accountId]);
+        const selecting = fields.username && fields.username !== current.username;
+        if (selecting) await lockLegacyMembership(db);
+        // Lock both ends of a switch in a stable order, including a handle being cleared.
+        for (const handle of [...new Set([current.username, fields.username])].sort()) {
+          if (handle) await lockHandle(db, handle);
+        }
+        if (selecting) {
+          const { rows: [selection] } = await db.query(`
+            SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready,
+              EXISTS (SELECT FROM historical_handle_names WHERE folded = $1) AS reserved,
+              (SELECT account_id FROM legacy_identities WHERE protected_handle = $1) AS owner
+          `, [fields.username]);
+          if (!selection.ready) return "handlesClosed";
+          if (selection.owner && selection.owner !== accountId) return "handleInUse";
+          if (selection.reserved && !selection.owner) return "historicalHandle";
         }
         await db.query(`
           UPDATE global_accounts SET username = $2, display_name = $3, signwriting_name = $4,
