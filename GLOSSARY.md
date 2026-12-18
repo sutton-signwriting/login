@@ -26,9 +26,15 @@ _Avoid_: Legacy Identity
 
 _Avoid_: Legacy Account
 
-**Account Claim** — The one-time process of proving ownership of a Legacy Account and linking it to a signed-in person's Global Account. Ambiguous recovery requires audited review.
+**Account Claim** — The one-time process of proving ownership of a Legacy Account and linking it to a signed-in person's Global Account. A shared mailbox alone does not require review under [ADR 0012](docs/adr/0012-shared-legacy-recovery-email.md). Login records the link before SignPuddle restores access.
 
 _Avoid_: Account merge
+
+**Protected Community Handle** — A handle reserved for a Global Account after a qualifying Account Claim. Protection survives changing or clearing the active handle. Historical usernames keep their exact spelling even when they compete for the same case-insensitive handle.
+
+**Assistance review** — An audited decision on a request to link an unclaimed Legacy Account when the requester cannot prove ownership through the usual password or mailbox checks.
+
+**Ownership dispute** — A challenge to an existing Legacy Identity. Referral leaves the current owner in place.
 
 ## Grants and sessions
 

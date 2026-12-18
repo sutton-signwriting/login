@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Read the initial platform spec in `docs/spec.md`. Track future specs and tickets under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+Read the initial platform spec in `docs/spec.md`. For Orbit, historical claims and SignPuddle integration, consult the [redesign spec](.scratch/redesign/spec.md) and [ticket reviews](.scratch/redesign/issues/). Track future specs and tickets under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -16,7 +16,7 @@ Before exploring, consult `GLOSSARY.md`, `docs/adr/`, and `docs/agents/domain.md
 
 ### Testing
 
-See [testing guidance](docs/agents/testing.md) for pre-agreed test seams, focused runs and ticket verification.
+See [testing guidance](docs/agents/testing.md) for pre-agreed test seams, focused runs and ticket verification. If `pg_config` is missing, see [local PostgreSQL setup](README.md#tests).
 
 ### Code review
 

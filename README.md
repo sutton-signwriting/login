@@ -408,4 +408,11 @@ Country geometry comes from [Natural Earth 110m Admin 0 Countries](https://www.n
 
 ## Tests
 
-Run `npx playwright install chromium` after `npm ci`. Run `npm test` as a non-root user with PostgreSQL server binaries and OpenSSL installed. Tests create disposable database clusters over private Unix sockets and remove them afterward. Set `POSTGRES_BIN` to the directory containing `initdb` and `pg_ctl` if `pg_config --bindir` does not locate them.
+Run `npx playwright install chromium` after `npm ci`. Run `npm test` as a non-root user with PostgreSQL server binaries and OpenSSL installed. Tests create disposable database clusters over private Unix sockets and remove them afterward. If `pg_config` is missing or points to a client-only installation, set `POSTGRES_BIN` to the directory containing `initdb`, `pg_ctl`, `postgres` and `psql`.
+
+For a workspace with PostgreSQL 16 unpacked under `work/postgres`, run this from the repository root before focused tests or ticket verification.
+
+```sh
+export POSTGRES_BIN="$PWD/work/postgres/usr/lib/postgresql/16/bin"
+npm run build && node --test dist/test/health.test.js
+```
