@@ -1,7 +1,7 @@
 {% extends "orbit.njk" %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
-  <script defer src="/assets/orbit/assistance.js"></script>
+  <script type="module" src="/assets/orbit/assistance.js"></script>
 {% endblock %}
 {% block card %}
 <main class="identities">
@@ -23,7 +23,7 @@
         {% for entry in entries %}
           <label><input type="checkbox" name="chosen" value="{{ entry.username }}"{% if entry.selected %} checked{% endif %}><bdi>{{ entry.username }}</bdi></label>
         {% endfor %}
-        <label class="writing">{{ messages.assistanceNames }}<textarea name="names" dir="auto" maxlength="8000"></textarea></label>
+        <label class="writing">{{ messages.assistanceNames }}<textarea name="names" dir="auto" maxlength="8000">{{ typed }}</textarea></label>
         <p role="status" hidden data-selected="{{ messages.assistanceSelected }}"></p>
         <button type="submit" name="action" value="select">{{ messages.addEvidence }}</button>
       {% elif step == "evidence" %}

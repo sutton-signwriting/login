@@ -421,7 +421,13 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     const draft = await legacyClaims.assistanceDraft(current, reference);
     if (!draft) return stale();
-    const error = updateAssistance(draft, request.body);
+    let error = updateAssistance(draft, request.body);
+    if (!error && request.body.action === "select") {
+      if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, "", "assistance-selection")) {
+        return page(request, response.status(429), { problem: messages.tooManyAttempts });
+      }
+      error = await legacyClaims.checkAssistance(current.id, draft);
+    }
     if (error === "invalidRequest") return page(request, response.status(422), { problem: messages.invalidRequest });
     const next = await legacyClaims.saveAssistance(current, reference, draft);
     if (!next) return stale();

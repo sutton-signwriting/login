@@ -70,6 +70,7 @@
   "useLegacyMailbox": "Use the old email address",
   "requestAssistance": "Request manual assistance",
   "assistanceSelected": "Selected",
+  "assistanceUnavailable": "None of these names is available for a new request. Check the spelling or your pending requests.",
   "assistanceSent": "Submitted",
   "assistanceOmitted": "Left out",
   "assistancePending": "Pending review",

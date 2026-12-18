@@ -538,7 +538,7 @@ test("shared mailboxes receive proof while missing proof and competing claimants
   for (const name of ["Shared A", "No mailbox"]) assert.equal((await recover(name, claimant, { evidence })).status, 303);
   assert.equal(f.mailbox[2]?.to, "shared@example.test");
   const review = await assistance(f, claimant, "Inaccessible", { source0: "Notebook", detail0: evidence });
-  await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, claimant);
+  await submitAssistance(f, claimant, review);
   await recover("Disputed", claimant);
   await f.waitForMail(4);
   const disputedToken = verificationLink(f.mailbox[3]).searchParams.get("token")!;
@@ -683,7 +683,7 @@ test("Linked identities counts only the holder's exact names and keeps claim det
   }
   await seed(f, "Unclaimed", "unrelated secret");
   const review = await assistance(f, second, "Unclaimed", { source0: "Book", detail0: "Private proof for reviewer" });
-  await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, second);
+  await submitAssistance(f, second, review);
 
   async function read(cookie: string) {
     const response = await fetch(f.origin + "/en/" + route + "?account_id=other", { headers: { cookie } });
@@ -776,6 +776,7 @@ test("Linked identities keeps assistance selected and safe fields intact after v
   const missing = await f.post(path, { action: "select", names: "" }, undefined, session);
   assert.equal(missing.status, 422);
   assert.match(await missing.text(), /Select or enter 1 to 10 usernames/);
+  await seed(f, "Brook", "old");
   const tooLong = await assistance(f, session, "Brook", { source0: "A synthetic entry", detail0: "x".repeat(1001) });
   assert.equal(tooLong.status, 422);
   const html = await tooLong.text();
@@ -1223,6 +1224,11 @@ test("large signup reviews and receipts switch language within the ordinary form
   assert.equal(result.match(/Still unclaimed <bdi>Writer/g)?.length, 1499);
 });
 
+async function submitAssistance(f: Fixture, session: string, review: Response) {
+  const draft = matchField(await review.text(), "draft");
+  return f.post("assist-signpuddle", { action: "submit", draft }, undefined, session);
+}
+
 async function assistance(f: Fixture, session: string, names: string, evidence: Record<string, string>) {
   const post = (fields: Record<string, string>) => f.post("assist-signpuddle", fields, undefined, session);
   const selection = await post({ action: "select", names });
@@ -1315,6 +1321,7 @@ test("enhanced manual assistance counts selected and typed usernames in Portugue
   const email = "shared@example.test";
   await registerHolder(f, email);
   await seed(f, "Lago", "old");
+  await f.pool.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20','Rio')");
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -1339,7 +1346,7 @@ test("manual assistance adds reviewed evidence to a missing-mailbox case exactly
   await recover();
   const { rows: [before] } = await f.pool.query("SELECT case_id, revision FROM legacy_claim_requests");
   const review = await assistance(f, holder, "River", riverEvidence);
-  const receipt = await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, holder);
+  const receipt = await submitAssistance(f, holder, review);
   assert.ok((await receipt.text()).includes("Submitted (1)"));
   await recover();
   const { rows } = await f.pool.query("SELECT case_id, revision, evidence FROM legacy_claim_requests");
@@ -1358,7 +1365,7 @@ test("manual assistance submits exact names independently and omits unavailable 
     ...riverEvidence, source1: "Map", detail1: "My other River contribution.",
     source2: "Index", detail2: "My missing contribution.",
   });
-  const receipt = await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, holder);
+  const receipt = await submitAssistance(f, holder, review);
   const html = await receipt.text();
   assert.ok(html.includes("Submitted (2)"));
   assert.match(html, /Left out \(1\)[\s\S]*Missing/);
@@ -1368,4 +1375,82 @@ test("manual assistance submits exact names independently and omits unavailable 
   ]);
   assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
   assert.equal((await identities(f, holder)).match(/Pending review/g)?.length, 2);
+});
+
+test("manual assistance upgrades unclaimed cases and leaves mailbox proof available to another holder", async t => {
+  await using f = await accountFixture(t);
+  const requester = await registerHolder(f, "requester@example.test");
+  const holder = await registerHolder(f, "holder@example.test");
+  for (const name of ["River", "Owned"]) await seed(f, name, "old");
+  await f.pool.query(`ALTER TABLE legacy_claim_requests DROP COLUMN manual_assistance;
+    INSERT INTO legacy_identities (source, legacy_username, account_id)
+      SELECT 'sp20', 'Owned', account_id FROM global_accounts WHERE verified_email = 'holder@example.test';
+    INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence)
+      SELECT source, legacy_username, account_id, 'Private note' FROM legacy_claim_accounts
+      CROSS JOIN global_accounts WHERE verified_email = 'requester@example.test'`);
+  await f.pool.query(await readFile("db/accounts.sql", "utf8"));
+  const linked = await identities(f, requester);
+  assert.ok(linked.includes("Pending review") && linked.includes("River"));
+  assert.doesNotMatch(linked, /Owned/);
+  await f.post("recover-signpuddle", { legacyUsername: "River" }, undefined, holder);
+  assert.equal(f.mailbox[2]?.to, "shared@example.test");
+  const token = verificationLink(f.mailbox[2]).searchParams.get("token")!;
+  const offered = await (await f.post("verify-signpuddle", { token }, undefined, holder)).text();
+  assert.doesNotMatch(offered, /Private note|requester@example/);
+  const review = await reviewMatches(f, holder, { choice1: "link" }, offered);
+  assert.equal((await review.decide()).status, 200);
+  assert.match(await identities(f, holder), /River/);
+  assert.deepEqual((await f.pool.query("SELECT evidence FROM legacy_claim_requests WHERE legacy_username = 'River'")).rows,
+    [{ evidence: "Private note" }]);
+});
+
+test("manual assistance preserves a long list for correction and accepts full multiline explanations", async t => {
+  await using f = await accountFixture(t);
+  const holder = await registerHolder(f, "holder@example.test");
+  const names = Array.from({ length: 11 }, (_, i) => "Name" + i).join("\n");
+  const invalid = await f.post("assist-signpuddle", { action: "select", names }, undefined, holder);
+  assert.equal(invalid.status, 422);
+  assert.ok((await invalid.text()).includes(names));
+  await seed(f, "River", "old");
+  const review = await assistance(f, holder, "River", { source0: "Atlas", detail0: "First\r\n" + "a".repeat(994) });
+  assert.equal(review.status, 200);
+  assert.ok((await review.text()).includes("First\n" + "a".repeat(994)));
+});
+
+test("manual assistance leaves owned and already pending names out before asking for evidence", async t => {
+  await using f = await accountFixture(t);
+  const holder = await registerHolder(f, "holder@example.test");
+  const other = await registerHolder(f, "owner@example.test");
+  for (const name of ["River", "Lake", "Hill"]) await seed(f, name, "old");
+  await (await prepareConfirmation(f, other, "Hill", "old"))();
+  await submitAssistance(f, holder, await assistance(f, holder, "River", riverEvidence));
+  const selected = await f.post("assist-signpuddle", { action: "select", names: "Lake\nRiver\nHill\nUnknown" }, undefined, holder);
+  const html = await selected.text();
+  assert.equal(html.match(/<fieldset>/g)?.length, 1);
+  assert.match(html, /<legend><bdi>Lake/);
+  assert.doesNotMatch(html, /owner@example|shared@example|Atlas/);
+  const review = await f.post("assist-signpuddle", {
+    action: "review", draft: matchField(html, "draft"), source0: "Atlas", detail0: "I created Lake in the Atlas.",
+  }, undefined, holder);
+  assert.match(await review.text(), /Left out[\s\S]*River[\s\S]*Hill[\s\S]*Unknown/);
+});
+
+test("manual assistance throttles lookups and submissions independently without opening a case", async t => {
+  await using f = await accountFixture(t);
+  const holder = await registerHolder(f, "holder@example.test");
+  await seed(f, "River", "old");
+  const post = (fields: Record<string, string>) => f.post("assist-signpuddle", fields, undefined, holder);
+  for (let i = 0; i < 5; i++) {
+    const unavailable = await post({ action: "select", names: "Missing" + i });
+    assert.equal(unavailable.status, 422);
+    assert.ok((await unavailable.text()).includes("available for a new request"));
+  }
+  assert.equal((await post({ action: "select", names: "River" })).status, 429);
+  f.advance(10 * 60_000);
+  const review = await assistance(f, holder, "River", riverEvidence);
+  const draft = matchField(await review.text(), "draft");
+  for (let i = 0; i < 5; i++) assert.equal((await post({ action: "submit", draft: "0".repeat(64) })).status, 409);
+  assert.equal((await post({ action: "submit", draft })).status, 429);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
+  assert.doesNotMatch(await identities(f, holder), /Pending review/);
 });

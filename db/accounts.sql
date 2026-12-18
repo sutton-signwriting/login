@@ -242,10 +242,18 @@ CREATE OR REPLACE TRIGGER legacy_mailbox_import
   FOR EACH STATEMENT EXECUTE FUNCTION serialize_legacy_mailbox_import();
 
 ALTER TABLE legacy_claim_requests
-  ADD COLUMN IF NOT EXISTS manual_assistance boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS manual_assistance boolean,
   ADD COLUMN IF NOT EXISTS case_id uuid NOT NULL DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS revision uuid NOT NULL DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS evidence text NOT NULL DEFAULT '';
+-- Older cases did not record their intake path. Keep unclaimed requests
+-- visible to their requester, without presenting disputes as assistance.
+UPDATE legacy_claim_requests r SET manual_assistance = NOT EXISTS (
+  SELECT FROM legacy_identities i WHERE i.source = r.source AND i.legacy_username = r.legacy_username
+) WHERE manual_assistance IS NULL;
+ALTER TABLE legacy_claim_requests
+  ALTER COLUMN manual_assistance SET DEFAULT false,
+  ALTER COLUMN manual_assistance SET NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS legacy_request_id ON legacy_claim_requests (case_id);
 
 -- Keep the assessed evidence and actual outcome after the pending request is closed.

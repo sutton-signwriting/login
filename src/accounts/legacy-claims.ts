@@ -132,6 +132,22 @@ async function unclaimedMatches(db: Database, id: string, mailbox?: string) {
   return rows;
 }
 
+function selectedNames(draft: AssistanceDraft) {
+  return draft.entries.filter(entry => entry.selected).map(entry => entry.username);
+}
+
+async function eligibleAssistance(db: Database, accountId: string, names: string[]) {
+  const { rows } = await db.query<{ legacy_username: string }>(`
+    SELECT c.legacy_username FROM legacy_claim_accounts c
+    LEFT JOIN legacy_identities i USING (source, legacy_username)
+    LEFT JOIN legacy_claim_requests r ON r.source = c.source AND r.legacy_username = c.legacy_username
+      AND r.account_id = $2 AND r.manual_assistance
+    WHERE c.source = 'sp20' AND c.legacy_username = ANY($1::text[])
+      AND i.account_id IS NULL AND r.case_id IS NULL
+  `, [names, accountId]);
+  return new Set(rows.map(row => row.legacy_username));
+}
+
 export class LegacyClaims {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -143,6 +159,15 @@ export class LegacyClaims {
     })) };
   }
 
+  async checkAssistance(accountId: string, draft: AssistanceDraft) {
+    const eligible = await eligibleAssistance(this.pool, accountId, selectedNames(draft));
+    for (const entry of draft.entries) entry.selected = eligible.has(entry.username);
+    if (!eligible.size) {
+      draft.step = "choose";
+      return "assistanceUnavailable";
+    }
+  }
+
   saveAssistance(holder: AccountSession, reference: string, draft?: AssistanceDraft) {
     return replaceDraft(this.pool, holder, reference, draft);
   }
@@ -151,8 +176,8 @@ export class LegacyClaims {
     return inTransaction(this.pool, async db => {
       const draft = await readDraft(db, holder, reference);
       if (draft?.step !== "review" || !await lockClaimant(db, holder.id)) return;
-      const names = draft.entries.filter(entry => entry.selected).map(entry => entry.username);
-      const candidates = await lockLegacyAccounts(db, names);
+      const candidates = await lockLegacyAccounts(db, selectedNames(draft));
+      const eligible = await eligibleAssistance(db, holder.id, candidates.map(row => row.username));
       if (!await lockLiveSession(db, holder.token, holder.id, this.now)
         || !await replaceDraft(db, holder, reference)) return;
 
@@ -160,12 +185,11 @@ export class LegacyClaims {
       const omitted: string[] = [];
       for (const entry of draft.entries) {
         const { username, source, detail } = entry;
-        if (entry.selected && candidates.some(candidate => candidate.username === username)) {
+        if (eligible.has(username)) {
           const result = await db.query(`INSERT INTO legacy_claim_requests
             (source, legacy_username, account_id, evidence, manual_assistance)
-            SELECT 'sp20', $1, $2, $3, true WHERE NOT EXISTS (
-              SELECT FROM legacy_identities WHERE source = 'sp20' AND legacy_username = $1
-            ) ON CONFLICT (source, legacy_username, account_id) DO UPDATE
+            VALUES ('sp20', $1, $2, $3, true)
+            ON CONFLICT (source, legacy_username, account_id) DO UPDATE
               SET manual_assistance = true, revision = gen_random_uuid(),
                 evidence = concat_ws(chr(10), nullif(legacy_claim_requests.evidence, ''), EXCLUDED.evidence)
               WHERE NOT legacy_claim_requests.manual_assistance`,

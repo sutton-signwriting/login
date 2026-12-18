@@ -70,6 +70,7 @@
   "useLegacyMailbox": "استخدام البريد الإلكتروني القديم",
   "requestAssistance": "طلب مساعدة يدوية",
   "assistanceSelected": "المحدد",
+  "assistanceUnavailable": "لا يتوفر أي من هذه الأسماء لطلب جديد. تحقق من الكتابة أو من طلباتك المعلقة.",
   "assistanceSent": "تم الإرسال",
   "assistanceOmitted": "لم تُدرج",
   "assistancePending": "قيد المراجعة",

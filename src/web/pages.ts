@@ -33,6 +33,8 @@ export function createPages(places: Places, directory: Directory, activityMap: A
   pages.use("/assets/orbit", serveStatic(fileURLToPath(new URL("./views/orbit/", import.meta.url))));
   pages.use("/assets/signwriting", signWritingAssets());
 
+  const namesScript = fileURLToPath(new URL("../assistance-names.js", import.meta.url));
+  pages.get("/assets/assistance-names.js", (_request, response) => response.sendFile(namesScript));
   const pickerScript = fileURLToPath(new URL("./location-picker.js", import.meta.url));
   pages.get("/assets/location-picker.js", (_request, response) => response.sendFile(pickerScript));
   const mapScript = fileURLToPath(new URL("./activity-map-picker.js", import.meta.url));
