@@ -305,11 +305,21 @@ test("Orbit offers localized lost-mailbox intake without JavaScript", async t =>
     const previous = page.getByLabel("E-mail de acesso anterior");
     const contact = page.getByLabel("E-mail para contato");
     await previous.fill("previous@example.test");
+    const submit = page.getByRole("button", { name: "Solicitar análise para recuperar a conta" });
+    await contact.fill("a".repeat(245) + "@example.test");
+    await submit.click();
+    assert.equal(await page.getByRole("alert").innerText(), "Informe um e-mail de acesso e um e-mail de contato válidos.");
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/recovery-review");
+    assert.equal(await previous.inputValue(), "previous@example.test");
     await contact.fill("contact@example.test");
-    await page.getByRole("button", { name: "Solicitar análise para recuperar a conta" }).click();
+    await submit.click();
     assert.equal(await page.getByRole("status").innerText(), "Seu pedido foi registrado para análise.");
     await page.getByRole("link", { name: "Entrar" }).click();
     assert.equal(new URL(page.url()).pathname, "/pt-BR/login");
+    const enhanced = await browser.newPage({ javaScriptEnabled: true });
+    await enhanced.goto(page.url());
+    await enhanced.getByRole("button", { name: "Mostrar senha" }).click();
+    assert.equal(await enhanced.getByLabel("Senha", { exact: true }).getAttribute("type"), "text");
   } finally {
     await browser.close();
   }

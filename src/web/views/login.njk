@@ -4,7 +4,6 @@
 {% elif switching %}{% set localeQuery = "?switch=1" %}{% endif %}
 {% set signup = pagePath == "/signup" %}
 {% set reset = pagePath == "/reset-password" %}
-{% if reset and token %}{% set localeQuery = "?token=" + token %}{% endif %}
 {% macro passwordField(name, label, show, hide) %}
   <div class="field">
     <label for="{{ name }}">{{ label }}</label>

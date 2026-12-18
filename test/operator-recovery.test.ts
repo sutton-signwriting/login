@@ -42,10 +42,13 @@ test("only an operator can resolve established ownership after the replacement m
   assert.equal(before.status, 303);
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({ javaScriptEnabled: true, viewport: { width: 390, height: 844 } });
-    await page.goto(f.origin + "/en/verify-recovery-mailbox?token=" + token);
-    await page.locator("body > details summary").click();
-    await page.locator('a[lang="ar"]').click();
+    const enhanced = await browser.newPage({ javaScriptEnabled: true });
+    const link = verificationLink(message);
+    await enhanced.goto(f.origin + link.pathname + link.search);
+    await enhanced.locator("body > details summary").click();
+    await enhanced.locator('a[lang="ar"]').click();
+    const page = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+    await page.goto(enhanced.url());
     assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
     await page.getByRole("button", { name: "تأكيد البريد الإلكتروني للاسترداد" }).click();
     assert.match(await page.getByRole("status").innerText(), /سُجّل تأكيد بريدك الإلكتروني/);

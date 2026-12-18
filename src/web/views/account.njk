@@ -1,5 +1,4 @@
 {% extends "layout.njk" %}
-{% if token %}{% set localeQuery = "?token=" + token %}{% endif %}
 {% if resume %}{% set localeQuery = "?resume=" + resume %}{% endif %}
 {% block content %}
   <h1>{{ title }}</h1>
