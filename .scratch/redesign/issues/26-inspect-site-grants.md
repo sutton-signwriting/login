@@ -4,7 +4,9 @@
 
 **Blocked by:** [02: Open My account with Shortcuts](02-my-account-shortcuts.md)
 
-**Status:** ready-for-agent
+**Status:** done
+
+**Model used:** `gpt-6.3-astra` (medium reasoning effort, as reported in the Codex session log).
 
 **User stories:** [Spec stories 32, 36](../spec.md#user-stories)
 
@@ -14,9 +16,9 @@
 
 ## Acceptance criteria
 
-- [ ] Open Site privileges from Administration. Extend Account UUID lookup to display name and Community Handle. Disambiguate matches by Account UUID and show distinct no-match and no-visible-grant states.
-- [ ] Filter assignments and selectable destinations by current site and geographic authority. Exclude private contact details and out-of-scope grants from the response.
-- [ ] Show the administrator’s own applicable assignments read-only. Reject all self-targeted changes on the server and direct them to another authorized administrator. Preserve the Operator CLI boundary for global administration.
+- [x] Open Site privileges from Administration. Extend Account UUID lookup to display name and Community Handle. Disambiguate matches by Account UUID and show distinct no-match and no-visible-grant states.
+- [x] Filter assignments and selectable destinations by current site and geographic authority. Exclude private contact details and out-of-scope grants from the response.
+- [x] Show the administrator’s own applicable assignments read-only. Reject all self-targeted changes on the server and direct them to another authorized administrator. Preserve the Operator CLI boundary for global administration.
 
 ## Test requirements
 

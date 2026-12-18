@@ -19,13 +19,23 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
     "grants.njk", messages.manageGrants, admins => admins.length > 0);
 
   router.get(pagePath, async (request, response) => {
-    const { admins }: { admins: SiteGrant[] } = response.locals.admin;
-    const target = uuid(request.query.target);
-    if (!target) {
-      const problem = request.query.target !== undefined ? messages.grantAccountRequired : undefined;
-      return render(request, response, problem ? 422 : 200, { problem });
+    const { session } = response.locals.admin;
+    const search = typeof request.query.search === "string" ? request.query.search.trim() : "";
+    const target = uuid(request.query.target ?? search);
+    if (request.query.target !== undefined && !target || !target && request.query.search !== undefined &&
+        (!search || search.includes("\0") || Array.from(search).length > 80)) {
+      return render(request, response, 422, { problem: messages.grantAccountRequired });
     }
-    const assignments = await grants.assignments(target, admins);
+    if (!target && !search) return render(request, response, 200, {});
+    const result = await grants.inspect(session, search, target);
+    if (result === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
+    if (result === "reauthenticate") return render(request, response, 200, { authorize });
+    const [{ matches, admins, sites: registered, assignments }] = result;
+    if (!target || !matches.length) return render(request, response, 200, { matches, search: search || target });
+    const person = matches[0];
+    if (target === session.accountId) {
+      return render(request, response, 200, { person, target, assignments, self: true });
+    }
     const grantId = uuid(request.query.grant);
     const selected = assignments.find(grant => grant.grant_id === grantId);
     if (request.query.grant !== undefined && !selected) {
@@ -38,16 +48,24 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
     const countries = options.countries.filter(({ code }) => admins.some(admin => includesCountry(admin, code)));
     const selectedCountry = countries.find(option => option.code === options.selectedCountry?.code);
     if (country !== undefined && !selectedCountry) {
-      return render(request, response, 422, { target, problem: messages.invalidCountry, assignments, countries, selected });
+      return render(request, response, 422, { person, target, problem: messages.invalidCountry, assignments, countries, selected });
     }
-    const sites = ["*", ...(await grants.registeredSites()).sort()].filter(site =>
+    const destinations = ["*", ...registered.sort()].filter(site =>
       admins.some(admin => coversSite(admin, site) && (!selectedCountry || includesCountry(admin, selectedCountry.code))));
+    // Different sites can cover different regions of the same country.
+    const chooseSite = selectedCountry && destinations.length > 1 && admins.some(admin => admin.site !== "*");
+    const site = request.query.site ?? (chooseSite ? selected?.site : undefined);
+    if (site !== undefined && (typeof site !== "string" || !destinations.includes(site))) {
+      return render(request, response, 403, { target, problem: messages.grantForbidden });
+    }
+    const sites = site !== undefined || chooseSite ? destinations.filter(value => value === site) : destinations;
     const wholeCountry = selectedCountry && sites.some(site =>
       canDelegate(admins, { scope: "country", country: selectedCountry.code, role: "admin", site }));
     const subdivisions = options.subdivisions.filter(({ code }) => selectedCountry && sites.some(site =>
       canDelegate(admins, { scope: "region", country: selectedCountry.code, region: code, role: "admin", site })));
     render(request, response, 200, {
-      target, assignments, selected, countries, selectedCountry, subdivisions, sites, roles, wholeCountry, region,
+      person, target, assignments, selected, countries, selectedCountry, subdivisions, sites, roles, wholeCountry, region,
+      siteChoices: chooseSite ? destinations : undefined,
       notice: request.query.saved === "1" ? messages.grantSaved : undefined,
     });
   });
@@ -65,6 +83,7 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
       return render(request, response, 422, { target, problem: messages.grantInvalid });
     }
     const result = await grants.mutate(response.locals.admin.session, target, mutation);
+    if (result === "self") return render(request, response, 403, { target, problem: messages.grantSelf });
     if (result === "saved") return response.redirect(303, path + "?target=" + target + "&saved=1");
     if (result === "reauthenticate") return render(request, response, 403, { authorize });
     const [status, problem] = result === "forbidden" ? [403, messages.grantForbidden]

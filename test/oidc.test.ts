@@ -398,6 +398,99 @@ test("localized admin links lead to registered step-up returns without JavaScrip
   }
 });
 
+test("Site privileges inspection limits a regional administrator to current assignments", async t => {
+  const issuer = await issuerFixture(t, undefined, { restrictedWebRole: true, second: await testPartner(t) });
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const other = "11111111-1111-4111-8111-111111111111";
+  await db.query("UPDATE global_accounts SET profile_completed = true, display_name = 'River', username = 'river_admin'");
+  await db.query(`INSERT INTO global_accounts (account_id, verified_email, preferred_locale, display_name, username)
+    VALUES ($1, 'private@example.test', 'en', 'River', 'river_ink')`, [other]);
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region)
+    VALUES ($1,'region','partner.example.test','admin','US','US-CA')`, [subject]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+  await page.getByRole("link", { name: "Site privileges" }).click();
+  await page.getByRole("link", { name: "Confirm sign-in" }).click();
+  await enterCredentials(page);
+  const path = issuer.origin + "/pt-BR/admin/grants";
+  await page.goto(path);
+  await page.locator("#target").fill("river");
+  await page.getByRole("button", { name: "Buscar permissões" }).click();
+  assert.deepEqual(await page.locator('main a[href*="?target="]').allTextContents()
+    .then(labels => labels.map(label => label.trim().replace(/\s+/g, " "))),
+  [`River @river_ink ${other}`, `River @river_admin ${subject}`]);
+  assert.doesNotMatch(await page.content(), /@example\.test/);
+  await page.getByRole("link", { name: new RegExp(other) }).click();
+  assert.equal(await page.getByText("Nenhuma permissão visível para esta conta.").innerText(), "Nenhuma permissão visível para esta conta.");
+  await page.locator("#target").fill("@RIVER_INK");
+  await page.getByRole("button", { name: "Buscar permissões" }).click();
+  assert.equal(await page.locator('main a[href*="?target="]').count(), 1);
+  assert.match(await page.locator("main").innerText(), new RegExp(other));
+  await page.locator("#target").fill("missing");
+  await page.getByRole("button", { name: "Buscar permissões" }).click();
+  assert.equal(await page.getByRole("status").innerText(), "Nenhuma conta encontrada.");
+  const own = path + "?target=" + subject.toUpperCase();
+  await page.goto(own);
+  assert.match(await page.locator("main").innerText(), /US-CA.*partner.example.test.*Administrar/s);
+  assert.equal(await page.locator('a[href*="grant="], #country, form[method=post]').count(), 0);
+  assert.match(await page.locator("main").innerText(), /outro administrador autorizado/);
+  const before = await page.locator("main").innerText();
+  const { rows: [admin] } = await db.query("SELECT grant_id FROM site_grants WHERE account_id = $1", [subject]);
+  const inspect = path + "?target=" + other + "&country=US";
+  await page.goto(inspect);
+  const csrf = await page.locator("input[name=csrf]").inputValue();
+  for (const action of ["create", "update", "remove"]) {
+    const response = await page.request.post(path, { maxRedirects: 0, form: {
+      csrf, action, target: subject.toUpperCase(), grant: admin.grant_id,
+      country: "US", region: "US-CA", site: "partner.example.test", role: "edit",
+    } });
+    assert.equal(response.status(), 403);
+    assert.match(await response.text(), /outro administrador autorizado/);
+    await page.goto(own);
+    assert.equal(await page.locator("main").innerText(), before);
+  }
+  const { rows: hidden } = await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES
+    ($1,'region','partner.example.test','manage','US','US-TX'),
+    ($1,'region','second.example.test','edit','US','US-CA'),
+    ($1,'country','*','add','US',NULL), ($1,'global','*','admin',NULL,NULL) RETURNING grant_id`, [other]);
+  await page.goto(inspect);
+  const html = await page.content();
+  assert.doesNotMatch(html, /US-TX|second.example.test|@example\.test|País inteiro|Todos os sites/);
+  assert.match(html, /Nenhuma permissão visível/);
+  for (const { grant_id } of hidden) {
+    assert.ok(!html.includes(grant_id));
+    const denied = await page.request.get(inspect + "&grant=" + grant_id);
+    assert.equal(denied.status(), 403);
+    assert.doesNotMatch(await denied.text(), /river_ink|US-TX|second.example.test/);
+  }
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES
+    ($1,'region','second.example.test','admin','US','US-TX')`, [subject]);
+  await page.goto(inspect + "&site=partner.example.test");
+  assert.deepEqual(await page.locator("#region option").evaluateAll(options => options.map(o => o.getAttribute("value"))), ["", "US-CA"]);
+  await page.goto(inspect);
+  await page.getByRole("button", { name: "second.example.test" }).click();
+  assert.deepEqual(await page.locator("#region option").evaluateAll(options => options.map(o => o.getAttribute("value"))), ["", "US-TX"]);
+  const enhanced = await browser.newPage({ ignoreHTTPSErrors: true, storageState: await page.context().storageState() });
+  await enhanced.goto(path + "?search=River");
+  assert.equal(await enhanced.getByLabel("Filtrar resultados").count(), 1);
+  await enhanced.getByLabel("Filtrar resultados").fill("ink");
+  assert.deepEqual(await enhanced.locator('main a:visible').evaluateAll(links =>
+    links.map(link => link.getAttribute("href")).filter(href => href?.includes("target="))),
+  ["/pt-BR/admin/grants?target=" + other]);
+  const revoked = await readBlockedQueue(db, page, inspect,
+    lock => lock.query("LOCK TABLE global_accounts IN ACCESS EXCLUSIVE MODE"),
+    async () => { await db.query("DELETE FROM site_grants WHERE account_id = $1", [subject]); });
+  assert.equal(revoked.status(), 403);
+  assert.doesNotMatch(await revoked.text(), /river_ink|partner.example.test/);
+  const forbidden = await page.request.get(path + "?search=River");
+  assert.equal(forbidden.status(), 403);
+  assert.doesNotMatch(await forbidden.text(), /river_ink|river_admin/);
+});
+
 test("an administrator delegates country and region grants with JavaScript disabled", async t => {
   const partner = await testPartner(t);
   const second = await testPartner(t);

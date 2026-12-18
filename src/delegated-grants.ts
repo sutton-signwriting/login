@@ -38,10 +38,18 @@ export class DelegatedGrants {
     return row?.sites ?? [];
   }
 
-  async assignments(target: string, admins: SiteGrant[]) {
-    const { rows } = await this.pool.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
-      FROM web_site_grants WHERE account_id = $1 ORDER BY country, region, site, role`, [target]);
-    return rows.filter(grant => canDelegate(admins, grant));
+  async inspect(session: ActingSession, search: string, accountId?: string) {
+    const { rows } = await this.pool.query<{ account_id: string; display_name: string | null; username: string | null }>(
+      `SELECT account_id, display_name, username FROM global_accounts
+       WHERE account_id = $1 OR ($1 IS NULL AND (lower(display_name) = lower($2) OR username = $3))
+       ORDER BY account_id`, [accountId, search, search.replace(/^@/, "").toLowerCase()]);
+    // Recheck authority after the account lookup, before releasing even a list of names.
+    return this.review(session, admins => admins.length > 0, async (db, admins) => {
+      const assignments = accountId ? (await db.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
+        FROM web_site_grants WHERE account_id = $1 ORDER BY country, region, site, role`, [accountId])).rows : [];
+      const sites = accountId ? await this.registeredSites(db) : [];
+      return [{ matches: rows, admins, sites, assignments: assignments.filter(grant => canDelegate(admins, grant)) }];
+    });
   }
 
   async recent(session: ActingSession, db?: PoolClient) {
@@ -73,6 +81,7 @@ export class DelegatedGrants {
   }
 
   async mutate(session: ActingSession, target: string, mutation: Mutation) {
+    if (target === session.accountId) return "self";
     const db = await this.pool.connect();
     try {
       await db.query("BEGIN");

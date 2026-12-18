@@ -1,0 +1,17 @@
+main { width: min(100%, 760px); text-align: start; overflow-wrap: anywhere }
+h2 { font-size: 1.15rem }
+main > * + * { margin-top: 20px }
+main a { color: var(--accent); font-weight: 700 }
+main ul { list-style: none; padding: 0 }
+main li { padding-block: 6px; border-bottom: 1px solid #deddeb }
+form, fieldset { display: grid; gap: 10px; min-width: 0 }
+fieldset { padding: 0; border: 0; margin: 0 }
+legend { font-weight: 700; margin-bottom: 12px }
+label { color: var(--muted); font-weight: 650; font-size: .9rem }
+main :is(input, select, button) {
+  width: 100%; min-width: 0; padding: 12px; border: 1px solid #d6d5e4;
+  border-radius: 12px; font: inherit; background: #f8f8fd;
+}
+main button { color: var(--accent); font-weight: 700 }
+main button.primary { background: var(--accent); color: white; border-radius: 32px }
+[role=alert] { color: #992445 }
