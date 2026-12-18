@@ -1,0 +1,26 @@
+# 34: Retry and reconcile historical claim delivery
+
+**What to build:** Let operators reconcile missed deliveries and let members distinguish a linked username from completed SignPuddle restoration.
+
+**Blocked by:** [17: Manage SignPuddle 2 accounts in Linked identities](17-linked-identities.md), [33: Deliver a verified Account Claim to SignPuddle](33-deliver-verified-claim.md)
+
+**Status:** ready-for-agent
+
+**User stories:** [Spec stories 41, 42, 43](../spec.md#user-stories)
+
+**Execution profile:** `default`
+
+**Wayfinder:** 08 · Restored rights, 22 · Linking stays in Login
+
+## Acceptance criteria
+
+- [ ] Show saved links with restoration pending in Linked identities until the paired service acknowledges them. An outage never reverses ownership or implies restoration succeeded.
+- [ ] Retry interrupted or unacknowledged delivery using the same claim reference and fresh authentication. Reconcile existing Legacy Identities lacking an acknowledgement without manufacturing new claims.
+- [ ] Handle a lost acknowledgement, restart and repeated reconciliation without duplicate effects. Distinguish a distinct new qualifying claim that can restore revoked access from a replay that cannot.
+- [ ] Keep operational output free of private proof material. Preserve environment isolation. Never create Site Grants or introduce linking prompts on individual Entries.
+
+## Test requirements
+
+Use the synthetic receiver to simulate downtime, lost acknowledgement, a restart, backfill and two claim orders. Check pending and confirmed states via account reads. Replay the original claim after revocation and verify that access stays revoked. Deliver a distinct qualifying claim and verify that the receiver can restore access once.
+
+Use synthetic data only. Check the localized flow in Chromium with JavaScript off and enhanced controls with it on.
