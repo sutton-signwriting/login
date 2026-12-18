@@ -292,8 +292,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
       const decidedUsername = (action === "confirm" || action === "cancel") && typeof proof === "string"
         && await legacyClaims.decidePasswordClaim(current, proof, action);
       if (!decidedUsername) return page(request, response.status(409), { problem: messages.legacyProofStale });
+      const { handleChoices } = await profiles.handleChoices(current.id);
       return page(request, response, {
-        decidedUsername, canceled: action === "cancel", identities: await legacyClaims.usernames(current.id),
+        decidedUsername, canceled: action === "cancel", identities: handleChoices.map(choice => choice.spelling),
+        protection: handleChoices.find(choice => choice.spelling === decidedUsername),
       });
     }
     const username = typeof legacyUsername === "string" ? legacyUsername : "";

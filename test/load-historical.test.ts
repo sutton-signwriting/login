@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { importTestPlaces } from "./support/postgres.js";
-import { accountFixture, prepareLegacyWebRole } from "./support/accounts.js";
+import { accountFixture, passwordProof, prepareLegacyWebRole } from "./support/accounts.js";
 
 const password = "invented old password";
 const passwordMd5 = createHash("md5").update(password).digest("hex");
@@ -134,7 +134,7 @@ test("reruns after a claim preserve its owner and cleared proof, rejecting confl
   const profile = await fetch(f.origin + "/en/profile", { headers: { cookie: session } });
   assert.match(await profile.text(), /administrator/);
   const claim = await f.post("connect-signpuddle", { legacyUsername: "River", password }, undefined, session);
-  const proof = (await claim.text()).match(/name="proof" value="([^"]+)"/)![1];
+  const proof = passwordProof(await claim.text());
   assert.equal((await f.post("connect-signpuddle", { proof, action: "confirm" }, undefined, session)).status, 200);
   const repeat = JSON.parse(f.load().stdout);
   assert.equal(repeat.claimed, 1);

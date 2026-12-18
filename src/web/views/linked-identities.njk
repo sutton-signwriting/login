@@ -24,6 +24,12 @@
       {% if decidedUsername %}
         <p role="status" tabindex="-1" autofocus>{{ messages.legacyCanceled if canceled else messages.legacyLinked }} <bdi>{{ decidedUsername }}</bdi></p>
       {% endif %}
+      {% if protection %}
+        <p>
+          {% if protection.handle %}{{ messages.protectedHandles }} <bdi dir="ltr">@{{ protection.handle }}</bdi>{% endif %}
+          {% if protection.reason %}{{ messages[protection.reason] }}{% endif %}
+        </p>
+      {% endif %}
       {% if submitted %}<p role="status" tabindex="-1" autofocus>{{ messages.legacyClaimResult }}</p>{% endif %}
       <h2>{{ messages.signPuddleAccounts }} ({{ identities.length }})</h2>
       {% if identities.length %}

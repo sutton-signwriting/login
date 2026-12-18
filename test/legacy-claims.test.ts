@@ -4,22 +4,16 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import type { PoolClient } from "pg";
 import { chromium } from "playwright";
-import { accountFixture, prepareLegacyWebRole, verificationLink } from "./support/accounts.js";
+import { accountFixture, passwordProof, prepareLegacyWebRole, verificationLink } from "./support/accounts.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const route = "connect-signpuddle";
-
-function passwordProof(html: string) {
-  const proof = html.match(/name="proof" value="([^"]+)"/);
-  assert.ok(proof);
-  return proof[1];
-}
 
 async function prepareConfirmation(f: Fixture, session: string, legacyUsername: string, password = "synthetic password") {
   const response = await f.post(route, { legacyUsername, password }, undefined, session);
   assert.equal(response.status, 200);
   const proof = passwordProof(await response.text());
-  return () => f.post(route, { proof, action: "confirm" }, undefined, session);
+  return (cookie = session) => f.post(route, { proof, action: "confirm" }, undefined, cookie);
 }
 
 async function registerHolder(f: Fixture, email: string) {
@@ -221,6 +215,8 @@ test("case variants race for one folded handle while both exact Legacy Identitie
     await waitForBlockedWrites(barrier, 2);
     await barrier.query("COMMIT");
     assert.deepEqual([(await first).status, (await second).status], [200, 200]);
+    assert.match(await (await first).text(), /Protected handles[\s\S]*@river/);
+    assert.match(await (await second).text(), /Another spelling secured this handle first/);
   });
   assert.deepEqual((await f.pool.query(`SELECT legacy_username, verified_email, protected_handle, password_md5
     FROM legacy_identities JOIN global_accounts USING (account_id)
@@ -303,6 +299,10 @@ test("a password claim cannot outlive the signed-in claimant while waiting for t
     [{ password_md5: syntheticHash("synthetic password"), account_id: null }]);
     assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
   });
+  const login = await f.post("login", { email: "holder@example.test", password: "synthetic global password" });
+  const fresh = login.headers.getSetCookie()[0].split(";")[0];
+  assert.equal((await confirm(fresh)).status, 200);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 1);
 });
 
 test("a password proof that expires while confirmation waits cannot link the name", async t => {

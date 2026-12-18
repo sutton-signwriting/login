@@ -132,13 +132,17 @@ export class LegacyClaims {
       if (!pending) return;
       const claim = await lockClaim(db, pending.legacy_username, id);
       if (!claim) return;
-      const { rows: [consumed] } = await db.query<{ expires_at: Date }>(`DELETE FROM legacy_password_proofs
-        WHERE token_hash = $1 AND account_id = $2 AND source = 'sp20' AND legacy_username = $3
-        RETURNING expires_at`, [...key, claim.username]);
-      if (!consumed || !await lockLiveSession(db, token, id, this.now)) return;
+      const { rows: [current] } = await db.query<{ expires_at: Date }>(`SELECT expires_at FROM legacy_password_proofs
+        WHERE token_hash = $1 AND account_id = $2 AND source = 'sp20' AND legacy_username = $3 FOR UPDATE`,
+      [...key, claim.username]);
+      if (!current || !await lockLiveSession(db, token, id, this.now)) return;
       const now = this.now();
-      if (consumed.expires_at <= now) return;
-      if (action === "cancel" || await linkLegacyIdentity(db, claim, now)) return claim.username;
+      if (current.expires_at <= now) return;
+      if (action === "cancel") {
+        await db.query("DELETE FROM legacy_password_proofs WHERE token_hash = $1", [key[0]]);
+        return claim.username;
+      }
+      if (await linkLegacyIdentity(db, claim, now)) return claim.username;
     });
   }
 

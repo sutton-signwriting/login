@@ -77,6 +77,12 @@ export async function accountFixture(t: TestContext, withPlaces = false,
   };
 }
 
+export function passwordProof(html: string) {
+  const proof = html.match(/name="proof" value="([^"]+)"/);
+  assert.ok(proof);
+  return proof[1];
+}
+
 export function registrationCode(message: { text: string }) {
   const digits = message.text.match(/\b[0-9]{6}\b/g);
   assert.equal(digits?.length, 1);
@@ -106,7 +112,7 @@ export async function grantLegacyPermissions(owner: Pool) {
     GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
       ON legacy_claim_accounts TO login_web;
     GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at) ON legacy_recovery_tokens TO login_web;
-    GRANT SELECT, INSERT, DELETE ON legacy_password_proofs TO login_web;
+    GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON legacy_password_proofs TO login_web;
     GRANT SELECT, INSERT ON legacy_identities TO login_web;
     GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO login_web;
     GRANT SELECT, INSERT ON legacy_review_audit TO login_web;
