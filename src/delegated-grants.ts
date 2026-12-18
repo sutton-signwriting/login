@@ -9,7 +9,7 @@ import { covers, type SiteGrant } from "./site-grants.js";
 export type LocalGrant = Exclude<SiteGrant, { scope: "global" }>;
 type Assignment = LocalGrant & { grant_id: string };
 type Mutation =
-  | { action: "create"; proposed: LocalGrant }
+  | { action: "create"; proposed: LocalGrant; version: string }
   | { action: "update"; grantId: string; proposed: LocalGrant }
   | { action: "remove"; grantId: string };
 type ReviewWrite<T> = { writeAfterAuthentication: () => Promise<T> };
@@ -54,21 +54,57 @@ export class DelegatedGrants {
        ORDER BY account_id`, [accountId, search || null, search.replace(/^@/, "").toLowerCase()]);
     // Recheck authority after the account lookup, before releasing even a list of names.
     return this.review(session, canInspectGrants, async (db, admins, sites) => {
-      const assignments = accountId ? (await db.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
-        FROM web_site_grants WHERE account_id = $1
-        ORDER BY country, region, site, role`, [accountId])).rows : [];
-      const visible = assignments.filter(grant => currentSite(grant, sites) && canDelegate(admins, grant));
+      const visible = accountId ? await this.assignments(db, accountId, admins, sites) : [];
       return [{ matches: rows, admins, sites, assignments: visible }];
     });
   }
 
+  private async assignments(db: PoolClient, target: string, admins: SiteGrant[], sites: string[]) {
+    const { rows } = await db.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
+      FROM web_site_grants WHERE account_id = $1 ORDER BY country, region, site, role`, [target]);
+    return rows.filter(grant => currentSite(grant, sites) && canDelegate(admins, grant));
+  }
+
+  private async validateProposal(db: PoolClient, admins: SiteGrant[], sites: string[], grant: LocalGrant) {
+    if (!canDelegate(admins, grant)) return "forbidden";
+    if (!currentSite(grant, sites)) return "invalid";
+    const selection = await new Places(db).validate(grant.country, grant.scope === "region" ? grant.region : undefined);
+    if (!selection.valid) return "invalid";
+  }
+
+  private async addition(db: PoolClient, target: string, admins: SiteGrant[], sites: string[], proposed: LocalGrant) {
+    const problem = await this.validateProposal(db, admins, sites, proposed);
+    if (problem) return problem;
+    const { rows: [person] } = await db.query(`SELECT account_id, display_name, username
+      FROM global_accounts WHERE account_id = $1 FOR SHARE`, [target]);
+    if (!person) return "invalid";
+    const assignments = await this.assignments(db, target, admins, sites);
+    if (assignments.some(item => item.site === proposed.site && item.role === proposed.role &&
+      item.country === proposed.country && item.scope === proposed.scope &&
+      (item.scope === "country" || (proposed.scope === "region" && item.region === proposed.region)))) return "duplicate";
+    const affected = proposed.site === "*" ? sites.sort() : [proposed.site];
+    const version = digest(JSON.stringify([person, assignments, affected])).toString("hex");
+    return [{ person, assignments, affected, version }];
+  }
+
+  async previewAddition(session: ActingSession, target: string, proposed: LocalGrant) {
+    if (target === session.accountId) return "self" as const;
+    return this.review(session, canInspectGrants, (db, admins, sites) =>
+      this.addition(db, target, admins, sites, proposed));
+  }
+
   async recent(session: ActingSession, db?: PoolClient) {
     const connection = db ?? this.pool;
+    const params = [digest(session.token), session.accountId, session.uid];
+    if (db) {
+      const locked = await db.query(`SELECT 1 FROM account_sessions JOIN oidc_session_bindings USING (token_hash)
+        WHERE token_hash = $1 AND account_id = $2 AND uid = $3 FOR SHARE OF account_sessions, oidc_session_bindings`, params);
+      if (!locked.rowCount) return false;
+    }
     const now = this.now();
     const { rowCount } = await connection.query(`SELECT 1 FROM account_sessions
       JOIN oidc_session_bindings USING (token_hash)
-      WHERE token_hash = $1 AND account_id = $3 AND uid = $4 AND ${liveAccountSession("$2")}
-      ${db ? "FOR SHARE OF account_sessions, oidc_session_bindings" : ""}`,
+      WHERE token_hash = $1 AND account_id = $3 AND uid = $4 AND ${liveAccountSession("$2")}`,
     [digest(session.token), now, session.accountId, session.uid]);
     return rowCount === 1 && hasRecentAuthentication(session.authTime, Math.floor(this.now().getTime() / 1000));
   }
@@ -99,6 +135,11 @@ export class DelegatedGrants {
       // with other web changes and operator revocations using the same table lock.
       await db.query("LOCK TABLE web_site_grants IN SHARE ROW EXCLUSIVE MODE");
       const outcome = await this.change(db, session, target, mutation);
+      // Foreign-key checks may have waited for a concurrent place import.
+      if (outcome === "saved" && !await this.recent(session, db)) {
+        await db.query("ROLLBACK");
+        return "reauthenticate";
+      }
       await db.query("COMMIT");
       return outcome;
     } catch (error) {
@@ -119,12 +160,13 @@ export class DelegatedGrants {
         FROM web_site_grants WHERE account_id = $1 AND grant_id = $2`, [target, mutation.grantId]);
       if (!existing || !currentSite(existing, sites) || !canDelegate(admins, existing)) return "forbidden";
     }
-    if (mutation.action !== "remove") {
-      const grant = mutation.proposed;
-      if (!canDelegate(admins, grant)) return "forbidden";
-      if (!currentSite(grant, sites)) return "invalid";
-      const selection = await new Places(db).validate(grant.country, grant.scope === "region" ? grant.region : undefined);
-      if (!selection.valid) return "invalid";
+    if (mutation.action === "create") {
+      const review = await this.addition(db, target, admins, sites, mutation.proposed);
+      if (typeof review === "string") return review;
+      if (review[0].version !== mutation.version) return "stale";
+    } else if (mutation.action === "update") {
+      const problem = await this.validateProposal(db, admins, sites, mutation.proposed);
+      if (problem) return problem;
     }
     // Check after waiting on authority and reference data, immediately before writing.
     if (!await this.recent(session, db)) return "reauthenticate";

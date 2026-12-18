@@ -19,40 +19,49 @@
     <p><a href="{{ path }}{% if target %}?target={{ target }}{% endif %}">{{ messages.manageGrants }}</a></p>
   {% else %}
     {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
-    <form method="get" action="{{ path }}">
-      {% if searchError %}<p role="alert">{{ searchError }}</p>{% endif %}
-      <label for="target">{{ messages.grantSearch }}</label>
-      <input id="target" name="search" value="{{ search }}" maxlength="160" dir="auto" required>
-      <button class="primary">{{ messages.grantFind }}</button>
-    </form>
-    {% if matches %}
-      {% if matches.length > 1 %}
-        <p hidden>
-          <label for="grant-filter">{{ messages.grantFilter }}</label>
-          <input type="search" id="grant-filter" dir="auto">
-        </p>
+    {% if not review and not adding %}
+      <form method="get" action="{{ path }}">
+        {% if searchError %}<p role="alert">{{ searchError }}</p>{% endif %}
+        <label for="target">{{ messages.grantSearch }}</label>
+        <input id="target" name="search" value="{{ search }}" maxlength="160" dir="auto" required>
+        <button class="primary">{{ messages.grantFind }}</button>
+      </form>
+      {% if matches %}
+        {% if matches.length > 1 %}
+          {% include "grant-filter.njk" %}
+        {% endif %}
+        <ul id="grant-matches">
+          {% for match in matches %}
+            <li><a href="{{ path }}?target={{ match.account_id }}">{{ identity(match) }}</a></li>
+          {% else %}
+            <li role="status">{{ messages.grantNoMatch }}</li>
+          {% endfor %}
+        </ul>
       {% endif %}
-      <ul id="grant-matches">
-        {% for match in matches %}
-          <li><a href="{{ path }}?target={{ match.account_id }}">{{ identity(match) }}</a></li>
-        {% else %}
-          <li role="status">{{ messages.grantNoMatch }}</li>
-        {% endfor %}
-      </ul>
     {% endif %}
     {% if target %}
       <h2>{{ identity(person) }}</h2>
-      {% if assignments.length %}
+      {% if review %}
+        <h2>3 / 3 · {{ messages.grantReview }}</h2>
+        <p><strong>{{ messages.grantRoleLabels[proposed.role] }}</strong> · <bdi>{{ proposed.region or proposed.country }}</bdi>
+          {% if proposed.scope == "country" %}({{ messages.grantWholeCountry }}){% endif %}</p>
+        {% if proposed.site == "*" %}<p>{{ messages.grantFuture }}</p>{% endif %}
+        <ul>{% for site in affected %}<li><bdi>{{ site }}</bdi></li>{% endfor %}</ul>
+        <h2>{{ messages.grantUnchanged }}</h2>
+      {% endif %}
+      {% if adding %}
+        {% include "grant-add.njk" %}
+      {% elif assignments.length %}
         <ul>
           {% for assignment in assignments %}
             <li>
-              {% if not self %}
+              {% if not self and not review %}
                 <a href="{{ path }}?target={{ target }}&amp;grant={{ assignment.grant_id }}">{{ messages.grantEdit }}
               {% endif %}
               <bdi>{{ assignment.region or assignment.country }}</bdi> ·
                 {% if assignment.site == "*" %}{{ messages.grantAllSites }}{% else %}<bdi>{{ assignment.site }}</bdi>{% endif %} ·
                 {{ messages.grantRoleLabels[assignment.role] }}
-              {% if not self %}</a>{% endif %}
+              {% if not self and not review %}</a>{% endif %}
             </li>
           {% endfor %}
         </ul>
@@ -63,72 +72,59 @@
         <p>{{ messages.grantSelf }}</p>
       {% endif %}
     {% endif %}
-    {% if target and not self %}
+    {% if review %}
+      <p>{{ messages.grantCollections }}</p>
+      <form method="post" action="{{ path }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="review" value="{{ review }}">
+        <button class="primary" name="action" value="confirm">{{ messages.grantConfirm }}</button>
+      </form>
+      <p><a href="{{ path }}?target={{ target }}">{{ messages.grantCancel }}</a></p>
+    {% elif target and not self and not adding %}
+      <p><a href="{{ path }}?target={{ target }}&amp;add=1">{{ messages.grantAssign }}</a></p>
       {% if selected %}
         <h2>{{ messages.grantEdit }}</h2>
-        <p><a href="{{ path }}?target={{ target }}">{{ messages.grantAssign }}</a></p>
-      {% else %}
-        <h2>{{ messages.grantAssign }}</h2>
-      {% endif %}
-      {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
-      <form method="get" action="{{ path }}">
-        <input type="hidden" name="target" value="{{ target }}">
-        {% if selected %}<input type="hidden" name="grant" value="{{ selected.grant_id }}">{% endif %}
-        {% include "country-field.njk" %}
-        <button>{{ messages.useCountry }}</button>
-      </form>
-      {% if siteChoices %}
+        {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
         <form method="get" action="{{ path }}">
           <input type="hidden" name="target" value="{{ target }}">
-          <input type="hidden" name="country" value="{{ selectedCountry.code }}">
-          {% if selected %}<input type="hidden" name="grant" value="{{ selected.grant_id }}">{% endif %}
-          <fieldset>
-            <legend>{{ messages.grantSite }}</legend>
-            {% for choice in siteChoices %}
-              <button name="site" value="{{ choice }}">{{ messages.grantAllSites if choice == "*" else choice }}</button>
-            {% endfor %}
-          </fieldset>
+          <input type="hidden" name="grant" value="{{ selected.grant_id }}">
+          {% include "country-field.njk" %}
+          <button>{{ messages.useCountry }}</button>
         </form>
-      {% endif %}
-      {% if selectedCountry and sites.length %}
-        <form method="post" action="{{ path }}">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="target" value="{{ target }}">
-          <input type="hidden" name="country" value="{{ selectedCountry.code }}">
-          {% if selected %}<input type="hidden" name="grant" value="{{ selected.grant_id }}">{% endif %}
-          <fieldset>
-            <legend>{{ selectedCountry.name }}</legend>
-            <label for="region">{{ messages.subdivision }}</label>
-            <select id="region" name="region"{% if not wholeCountry %} required{% endif %}>
-              {% if wholeCountry %}<option value="">{{ messages.grantWholeCountry }}</option>
-              {% else %}<option value="" disabled{% if not region %} selected{% endif %}>{{ messages.noSelection }}</option>{% endif %}
-              {% for option in subdivisions %}
-                <option value="{{ option.code }}"{% if option.code == region %} selected{% endif %}>{{ option.name }}</option>
+        {% if siteChoices %}
+          <form method="get" action="{{ path }}">
+            <input type="hidden" name="target" value="{{ target }}">
+            <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+            <input type="hidden" name="grant" value="{{ selected.grant_id }}">
+            <fieldset>
+              <legend>{{ messages.grantSite }}</legend>
+              {% for choice in siteChoices %}
+                <button name="site" value="{{ choice }}">{{ messages.grantAllSites if choice == "*" else choice }}</button>
               {% endfor %}
-            </select>
-            <label for="site">{{ messages.grantSite }}</label>
-            <select id="site" name="site" required>
-              <option value="">{{ messages.noSelection }}</option>
-              {% for site in sites %}
-                <option value="{{ site }}"{% if site == selected.site or sites.length == 1 %} selected{% endif %}>{% if site == "*" %}{{ messages.grantAllSites }}{% else %}{{ site }}{% endif %}</option>
-              {% endfor %}
-            </select>
-            <label for="role">{{ messages.grantRole }}</label>
-            <select id="role" name="role" required>
-              <option value="">{{ messages.noSelection }}</option>
-              {% for role in roles %}
-                <option value="{{ role }}"{% if role == selected.role %} selected{% endif %}>{{ messages.grantRoleLabels[role] }}</option>
-              {% endfor %}
-            </select>
-            {% if selected %}
+            </fieldset>
+          </form>
+        {% endif %}
+        {% if selectedCountry and sites.length %}
+          <form method="post" action="{{ path }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="target" value="{{ target }}">
+            <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+            <input type="hidden" name="grant" value="{{ selected.grant_id }}">
+            <fieldset>
+              <legend>{{ selectedCountry.name }}</legend>
+              {% include "grant-region.njk" %}
+              <label for="site">{{ messages.grantSite }}</label>
+              <select id="site" name="site" required>
+                <option value="">{{ messages.noSelection }}</option>
+                {% for site in sites %}
+                  <option value="{{ site }}"{% if site == selected.site or sites.length == 1 %} selected{% endif %}>{% if site == "*" %}{{ messages.grantAllSites }}{% else %}{{ site }}{% endif %}</option>
+                {% endfor %}
+              </select>
+              {% include "grant-role.njk" %}
               <button name="action" value="update">{{ messages.grantUpdate }}</button>
-            {% else %}
-              <button name="action" value="create">{{ messages.grantAssign }}</button>
-            {% endif %}
-          </fieldset>
-        </form>
-      {% endif %}
-      {% if selected %}
+            </fieldset>
+          </form>
+        {% endif %}
         <form method="post" action="{{ path }}">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="target" value="{{ target }}">

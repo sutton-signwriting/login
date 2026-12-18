@@ -444,8 +444,9 @@ test("Site privileges inspection limits a regional administrator to current assi
   assert.match(await page.locator("main").innerText(), /outro administrador autorizado/);
   const before = await page.locator("main").innerText();
   const { rows: [admin] } = await db.query("SELECT grant_id FROM site_grants WHERE account_id = $1", [subject]);
-  const inspect = path + "?target=" + other + "&country=US";
-  await page.goto(inspect);
+  const inspect = path + "?target=" + other;
+  const picker = inspect + "&country=US";
+  await page.goto(picker + "&site=partner.example.test&region=US-CA");
   const csrf = await page.locator("input[name=csrf]").inputValue();
   for (const action of ["create", "update", "remove"]) {
     const response = await page.request.post(path, { maxRedirects: 0, form: {
@@ -465,7 +466,7 @@ test("Site privileges inspection limits a regional administrator to current assi
   const html = await page.content();
   assert.doesNotMatch(html, /US-TX|second.example.test|@example\.test|País inteiro|Todos os sites/);
   assert.match(html, /Nenhuma permissão visível/);
-  const wrongSite = await page.request.get(inspect + "&site=second.example.test");
+  const wrongSite = await page.request.get(picker + "&site=second.example.test");
   assert.equal(wrongSite.status(), 403);
   assert.doesNotMatch(await wrongSite.text(), /river_ink|second.example.test|@example\.test/);
   for (const { grant_id } of hidden) {
@@ -476,10 +477,10 @@ test("Site privileges inspection limits a regional administrator to current assi
   }
   await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES
     ($1,'region','second.example.test','admin','US','US-TX')`, [subject]);
-  await page.goto(inspect + "&site=partner.example.test");
+  await page.goto(picker + "&site=partner.example.test");
   assert.equal(await page.locator("#site").inputValue(), "partner.example.test");
   assert.deepEqual(await page.locator("#region option").evaluateAll(options => options.map(o => o.getAttribute("value"))), ["", "US-CA"]);
-  await page.goto(inspect);
+  await page.goto(picker);
   await page.getByRole("button", { name: "second.example.test" }).click();
   assert.deepEqual(await page.locator("#region option").evaluateAll(options => options.map(o => o.getAttribute("value"))), ["", "US-TX"]);
   const enhanced = await browser.newPage({ ignoreHTTPSErrors: true, storageState: await page.context().storageState() });
@@ -489,6 +490,12 @@ test("Site privileges inspection limits a regional administrator to current assi
   assert.deepEqual(await enhanced.locator('main a:visible').evaluateAll(links =>
     links.map(link => link.getAttribute("href")).filter(href => href?.includes("target="))),
   ["/pt-BR/admin/grants?target=" + other]);
+  await enhanced.goto(inspect + "&add=1");
+  assert.equal(await enhanced.getByLabel("Filtrar resultados").count(), 1);
+  await enhanced.getByLabel("Filtrar resultados").fill("partner");
+  assert.equal(await enhanced.getByRole("button", { name: "second.example.test" }).count(), 0);
+  await enhanced.getByRole("button", { name: "partner.example.test" }).click();
+  assert.deepEqual(await enhanced.locator("#country option").evaluateAll(options => options.map(o => o.getAttribute("value"))), ["", "US"]);
   await db.query("UPDATE global_accounts SET display_name = $1 WHERE account_id = $2", [other, subject]);
   await page.goto(path + "?search=" + other);
   assert.equal(await page.locator("#grant-matches a").count(), 2);
@@ -579,14 +586,55 @@ test("an administrator delegates country and region grants with JavaScript disab
   await enterCredentials(page, adminEmail);
   await page.getByLabel("Account UUID").fill(subject);
   await page.getByRole("button", { name: "Find grants" }).click();
+  await page.getByRole("link", { name: "Assign grant" }).click();
+  await page.getByRole("button", { name: /All sites/ }).click();
   await page.getByLabel("Country", { exact: true }).selectOption("US");
   await page.getByRole("button", { name: "Use this country" }).click();
-  await page.getByLabel("Site scope").selectOption("*");
+  await page.getByRole("button", { name: "Choose role" }).click();
   await page.getByLabel("Role", { exact: true }).selectOption("edit");
-  await page.getByRole("button", { name: "Assign grant" }).click();
+  await page.getByRole("button", { name: "Review change" }).click();
+  assert.match(await page.locator("main").innerText(), /All sites includes future sites/);
+  assert.deepEqual(await grants(), []);
+  await page.getByRole("button", { name: "Confirm change" }).click();
   assert.deepEqual(await grants(), [{ scope: "country", country: "US", site: "*", role: "edit" }]);
   assert.deepEqual(await grants(secondConfig, secondSession.accessToken), await grants());
 
+  const localized = issuer.origin + "/pt-BR/admin/grants";
+  await page.goto(localized + "?target=" + subject);
+  await page.getByRole("link", { name: "Atribuir permissão" }).click();
+  await page.getByRole("button", { name: "partner.example.test" }).click();
+  await page.locator("#country").selectOption("US");
+  await page.getByRole("button", { name: "Usar este país" }).click();
+  await page.locator("#region").selectOption("US-CA");
+  await page.getByRole("button", { name: "Escolher papel" }).click();
+  await page.locator("#role").selectOption("add");
+  await page.getByRole("button", { name: "Revisar alteração" }).click();
+  assert.match(await page.locator("main").innerText(), /Adicionar.*US-CA.*partner.example.test.*Permissões inalteradas.*Editar/s);
+  const review = await page.locator("input[name=review]").inputValue();
+  const confirmation = { csrf: await page.locator("input[name=csrf]").inputValue(), action: "confirm", review };
+  const submit = (extra: Record<string, string>) => page.request.post(localized, { form: { ...confirmation, ...extra }, maxRedirects: 0 });
+  assert.equal((await submit({ role: "admin" })).status(), 422);
+  assert.equal((await submit({ review: review + "x" })).status(), 422);
+  await db.query("UPDATE oidc_registered_sites SET sites = array_remove(sites, 'partner.example.test')");
+  assert.equal((await submit({})).status(), 422);
+  await db.query("UPDATE oidc_registered_sites SET sites = array_append(sites, 'partner.example.test')");
+  await db.query("UPDATE site_grants SET country = 'CA' WHERE account_id = $1", [administrator]);
+  assert.equal((await submit({})).status(), 403);
+  await db.query("UPDATE site_grants SET country = 'US' WHERE account_id = $1", [administrator]);
+  await db.query("UPDATE global_accounts SET display_name = 'New name' WHERE account_id = $1", [subject]);
+  assert.equal((await submit({})).status(), 409);
+  const universal = { scope: "country", country: "US", site: "*", role: "edit" };
+  assert.deepEqual(await grants(), [universal]);
+  await page.reload();
+  await page.getByRole("button", { name: "Confirmar alteração" }).click();
+  assert.equal(await page.getByRole("status").innerText(), "Alterações nas permissões salvas.");
+  assert.deepEqual(new Set(await grants()), new Set([universal,
+    { scope: "region", country: "US", region: "US-CA", site: "partner.example.test", role: "add" }]));
+  assert.deepEqual(await grants(secondConfig, secondSession.accessToken), [universal]);
+  assert.equal((await submit({})).status(), 409);
+  await page.getByRole("link", { name: /Editar permissão US-CA/ }).click();
+  await page.locator("button[value=remove]").click();
+  await page.goto(management + "?target=" + subject);
   await page.getByRole("link", { name: /Edit grant US.* Edit/ }).click();
   await page.getByLabel("Subdivision").selectOption("US-CA");
   await page.getByLabel("Site scope").selectOption("partner.example.test");
@@ -636,13 +684,20 @@ test("an administrator delegates country and region grants with JavaScript disab
   await db.query("INSERT INTO site_grants (account_id, scope, site, role, country, region) VALUES ($1, 'region', $2, 'admin', 'US', 'US-CA')",
     [administrator, fields.site]);
 
+  await page.goto(management + "?target=" + subject + "&site=partner.example.test&country=US&region=US-CA");
+  await page.locator("#role").selectOption("view");
+  await page.getByRole("button", { name: "Review change" }).click();
+  assert.match(await page.locator("main").innerText(), /Unchanged assignments.*US-CA.*Manage/s);
   await issuer.setTime(clock + 901_000);
   const stale = await post({ action: "remove", grant });
   assert.equal(stale.status(), 403);
   assert.match(await stale.text(), /Confirm sign-in/);
-  await page.goto(management);
+  await page.getByRole("button", { name: "Confirm change" }).click();
   await confirm.click();
   await enterCredentials(page, adminEmail);
+  assert.match(await page.locator("main").innerText(), /Review change.*View.*US-CA.*partner.example.test/s);
+  await page.getByRole("link", { name: "Cancel", exact: true }).click();
+  assert.equal(await page.locator('a[href*="grant="]').count(), 1);
   await page.getByLabel("Account UUID").fill(subject);
   await page.getByRole("button", { name: "Find grants" }).click();
   await page.getByRole("link", { name: /Edit grant US-CA/ }).click();

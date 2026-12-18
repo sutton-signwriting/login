@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
+**Model used:** `gpt-6.3-astra` (medium reasoning effort, as reported in the Codex session log).
+
 **User stories:** [Spec stories 33, 35](../spec.md#user-stories)
 
 **Execution profile:** `default`

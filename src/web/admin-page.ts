@@ -21,7 +21,8 @@ export interface AdminServices {
 }
 
 export function adminPage(context: AdminPageContext, { accounts, issuer, grants }: AdminServices,
-  template: string, title: string, allowed: (admins: SiteGrant[]) => boolean, parse = parseForm) {
+  template: string, title: string, allowed: (admins: SiteGrant[]) => boolean, parse = parseForm,
+  resume?: (request: Request, session: ActingSession) => Promise<string | undefined>) {
   const router = Router();
   const { base, messages } = context;
   const { pagePath, path } = context.destination;
@@ -31,6 +32,12 @@ export function adminPage(context: AdminPageContext, { accounts, issuer, grants 
     response.status(status).send(templates.render(template, {
       ...context, title, pagePath, path, csrf: formToken(request, response), ...fields,
     }));
+  }
+
+  async function reauthenticate(request: Request, response: Response, session: ActingSession) {
+    const state = await resume?.(request, session);
+    const url = state ? authorize + "&state=" + encodeURIComponent(state) : authorize;
+    render(request, response, request.method === "GET" ? 200 : 403, { authorize: url });
   }
 
   router.all(pagePath, (_request, response, next) => {
@@ -50,7 +57,7 @@ export function adminPage(context: AdminPageContext, { accounts, issuer, grants 
     const issuerSession = await issuer.Session.get(issuer.createContext(request, response));
     const session = { token, accountId, uid: issuerSession.uid, authTime: issuerSession.authTime() };
     if (issuerSession.accountId !== accountId || !await grants.recent(session)) {
-      return render(request, response, request.method === "GET" ? 200 : 403, { authorize });
+      return reauthenticate(request, response, session);
     }
     response.locals.admin = { session, admins };
     next();
@@ -70,5 +77,5 @@ export function adminPage(context: AdminPageContext, { accounts, issuer, grants 
     if (error.type === "entity.too.large") return render(request, response, 413, { problem: messages.accountFormTooLarge });
     render(request, response, 503, { problem: messages.accountUnavailable });
   };
-  return { link: { path, title, allowed }, router, render, reviewQueue, path, authorize, failure };
+  return { link: { path, title, allowed }, router, render, reviewQueue, path, authorize, reauthenticate, failure };
 }

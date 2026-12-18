@@ -1,0 +1,58 @@
+{% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
+{% if choosingRole %}
+  <h2>2 / 3 · {{ messages.grantRole }}</h2>
+  <p><bdi>{{ messages.grantAllSites if site == "*" else site }}</bdi> · {{ selectedCountry.name }} ·
+    <bdi>{{ region or messages.grantWholeCountry }}</bdi></p>
+  <form method="post" action="{{ path }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="target" value="{{ target }}">
+    <input type="hidden" name="site" value="{{ site }}">
+    <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+    <input type="hidden" name="region" value="{{ region }}">
+    {% include "grant-role.njk" %}
+    <button class="primary" name="action" value="create">{{ messages.grantReview }}</button>
+  </form>
+{% else %}
+  <h2>1 / 3 · {{ messages.grantPlace }}</h2>
+  {% if not site %}
+    <form method="get" action="{{ path }}">
+      <input type="hidden" name="target" value="{{ target }}">
+      {% if selectedCountry %}<input type="hidden" name="country" value="{{ selectedCountry.code }}">{% endif %}
+      <fieldset>
+        <legend>{{ messages.grantSite }}</legend>
+        {% if siteChoices.length > 1 %}{% include "grant-filter.njk" %}{% endif %}
+        <ul id="grant-matches">
+        {% for choice in siteChoices %}
+          <li>
+          <button name="site" value="{{ choice }}">{{ messages.grantAllSites if choice == "*" else choice }}</button>
+          {% if choice == "*" %}<p>{{ messages.grantFuture }}</p>{% endif %}
+          </li>
+        {% endfor %}
+        </ul>
+      </fieldset>
+    </form>
+  {% else %}
+    <p><bdi>{{ messages.grantAllSites if site == "*" else site }}</bdi></p>
+    {% if site == "*" %}<p>{{ messages.grantFuture }}</p>{% endif %}
+    <form method="get" action="{{ path }}">
+      <input type="hidden" name="target" value="{{ target }}">
+      <input type="hidden" id="site" name="site" value="{{ site }}">
+      {% set countryRequired = true %}
+      {% include "country-field.njk" %}
+      <button>{{ messages.useCountry }}</button>
+    </form>
+    {% if selectedCountry %}
+      <form method="get" action="{{ path }}">
+        <input type="hidden" name="target" value="{{ target }}">
+        <input type="hidden" name="site" value="{{ site }}">
+        <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+        <fieldset>
+          <legend>{{ selectedCountry.name }}</legend>
+          {% include "grant-region.njk" %}
+          <button class="primary">{{ messages.grantChooseRole }}</button>
+        </fieldset>
+      </form>
+    {% endif %}
+  {% endif %}
+{% endif %}
+<p><a href="{{ path }}?target={{ target }}">{{ messages.grantCancel }}</a></p>

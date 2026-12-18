@@ -1,0 +1,8 @@
+<label for="region">{{ messages.subdivision }}</label>
+<select id="region" name="region"{% if not wholeCountry %} required{% endif %}>
+  {% if wholeCountry %}<option value="">{{ messages.grantWholeCountry }}</option>
+  {% else %}<option value="" disabled{% if not region %} selected{% endif %}>{{ messages.noSelection }}</option>{% endif %}
+  {% for option in subdivisions %}
+    <option value="{{ option.code }}"{% if option.code == region %} selected{% endif %}>{{ option.name }}</option>
+  {% endfor %}
+</select>
