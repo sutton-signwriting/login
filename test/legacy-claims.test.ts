@@ -1081,6 +1081,11 @@ test("the deployed web role can review every choice on a large shared mailbox", 
     SELECT 'sp20', 'Name' || n, 'shared@example.test' FROM generate_series(100, 399) n`);
   const choices = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ["choice" + (i + 1), i ? "decline" : "link"]));
   const { decide } = await reviewMatches(f, session, choices);
+  const excess = Object.fromEntries(Array.from({ length: 4097 }, (_, i) => ["x" + i, "1"]));
+  const oversized = await f.post(route, { action: "reviewMatches", ...excess }, undefined, session);
+  assert.equal(oversized.status, 413);
+  assert.match(await oversized.text(), /too large/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
   const receipt = await (await decide()).text();
   assert.match(receipt, /Linked <bdi>Name100/);
   assert.equal(receipt.match(/Declined <bdi>Name/g)?.length, 299);
