@@ -474,7 +474,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     return uid && issuer ? issuer.pathFor("resume", { uid }) : base + "/account";
   }
   function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
-    options: ProfilePlaces, { error, preview }: { error?: string; preview?: boolean } = {}) {
+    options: ProfilePlaces, { error, preview, linkLegacy }: { error?: string; preview?: boolean; linkLegacy?: boolean } = {}) {
     const languageRows = [...fields.preferred_sign_languages];
     if (!languageRows.length || (request.body?.action === "addSign" && languageRows.length < signLanguageCodes.length)) {
       languageRows.push("");
@@ -482,7 +482,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const shared = preview ? sharedProfile(fields) : undefined;
     page(request, response, {
       shared, location: shared && locationName(shared, options),
-      ...options, languageRows, signLanguageCodes, fields, onboarding, error, resume: resumeInteraction(request),
+      ...options, languageRows, signLanguageCodes, fields, onboarding, error, linkLegacy, resume: resumeInteraction(request),
       locationProblem: options ? undefined : messages.locationUnavailable,
       region: options?.selection.valid ? options.selection.region : undefined,
     });
@@ -560,21 +560,23 @@ export function accountPages(locale: string, messages: typeof english, render: R
       } else if (action === "preview") {
         const place = options ? { country, region } : { country: profile.country, region: profile.region };
         return editProfile(request, response, { ...fields, ...place }, onboarding, options, { preview: true });
-      } else if (await profiles.save(current.id, {
-        ...fields,
-        username: fields.username.toLowerCase() || null,
-        display_name: fields.display_name || null,
-        signwriting_name: fields.signwriting_name || null,
-        country: country || null,
-        region: region || null,
-      }, locationSubmitted && !!options)) {
+      } else {
+        const failure = await profiles.save(current.id, {
+          ...fields,
+          username: fields.username.toLowerCase() || null,
+          display_name: fields.display_name || null,
+          signwriting_name: fields.signwriting_name || null,
+          country: country || null,
+          region: region || null,
+        }, locationSubmitted && !!options);
+        if (failure) return editProfile(request, response.status(422), fields, onboarding, options, {
+          error: messages[failure], linkLegacy: failure === "historicalHandle",
+        });
         if (onboarding || resumeInteraction(request)) return response.redirect(303, afterProfile(request));
         response.cookie(savedCookie, savedMarker(request), {
           secure: true, httpOnly: true, sameSite: "strict", path: "/", maxAge: 30_000,
         });
         return response.redirect(303, base + "/profile");
-      } else {
-        error = messages.handleInUse;
       }
     }
     editProfile(request, response.status(422), fields, onboarding, options, { error });

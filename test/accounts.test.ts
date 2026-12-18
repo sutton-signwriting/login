@@ -481,6 +481,8 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
 
     await join(first, "first@example.test");
     await join(second, "second@example.test");
+    await pool.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'Historical')");
+    await pool.query("SELECT reconcile_handles(ARRAY['Historical'])");
     const { rows: [identity] } = await pool.query(
       "SELECT account_id FROM global_accounts WHERE verified_email = 'first@example.test'");
     assert.equal(await first.getByLabel("Preferred UI language").inputValue(), "en");

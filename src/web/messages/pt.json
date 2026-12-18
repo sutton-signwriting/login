@@ -197,6 +197,8 @@
   "handleHint": "Use de 3 a 32 letras ASCII, dígitos, sublinhados ou hífens. Comece com uma letra ou um dígito.",
   "invalidHandle": "Informe um nome de usuário no formato indicado.",
   "reservedHandle": "Este nome de usuário é reservado. Escolha outro.",
+  "handlesClosed": "A escolha de nome de usuário ainda não está disponível. Você pode salvar outras alterações no perfil.",
+  "historicalHandle": "Este nome de usuário está reservado para uma conta do SignPuddle 2.",
   "handleInUse": "Este nome de usuário já está em uso. Escolha outro.",
   "profileNameInvalid": "Informe um nome de exibição com até 80 caracteres.",
   "signName": "Nome em SignWriting",

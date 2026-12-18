@@ -57,20 +57,29 @@ export class Profiles {
 
   async save(accountId: string, fields: ProfileFields, updateLocation: boolean) {
     try {
-      await this.pool.query(`
-        UPDATE global_accounts SET username = $2, display_name = $3, signwriting_name = $4,
-          preferred_locale = $5, preferred_sign_languages = $6,
-          country = CASE WHEN $12 THEN $7 ELSE country END,
-          region = CASE WHEN $12 THEN $8 ELSE region END,
-          share_display_name = $9, share_sign_languages = $10, share_location = $11, profile_completed = true
-        WHERE account_id = $1
+      const { rows: [result] } = await this.pool.query<{ ready: boolean; saved: boolean }>(`
+        WITH readiness AS (SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready),
+        saved AS (
+          UPDATE global_accounts SET username = $2, display_name = $3, signwriting_name = $4,
+            preferred_locale = $5, preferred_sign_languages = $6,
+            country = CASE WHEN $12 THEN $7 ELSE country END,
+            region = CASE WHEN $12 THEN $8 ELSE region END,
+            share_display_name = $9, share_sign_languages = $10, share_location = $11, profile_completed = true
+          WHERE account_id = $1 AND ($2::text IS NULL OR username = $2 OR (
+            (SELECT ready FROM readiness) AND NOT EXISTS (
+              SELECT FROM legacy_claim_accounts WHERE source = 'sp20' AND lower(legacy_username) = $2
+            )
+          ))
+          RETURNING account_id
+        )
+        SELECT ready, EXISTS (SELECT FROM saved) AS saved FROM readiness
       `, [accountId, fields.username, fields.display_name, fields.signwriting_name,
         fields.preferred_locale, fields.preferred_sign_languages, fields.country, fields.region,
         fields.share_display_name, fields.share_sign_languages, fields.share_location, updateLocation]);
-      return true;
+      if (!result.saved) return result.ready ? "historicalHandle" : "handlesClosed";
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "23505" &&
-          "constraint" in error && error.constraint === "global_accounts_username_unique") return false;
+          "constraint" in error && error.constraint === "global_accounts_username_unique") return "handleInUse";
       throw error;
     }
   }

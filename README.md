@@ -129,6 +129,8 @@ Use **Request a password reset** on the sign-in page for a reset link or to open
 
 Verifying the code signs you in and opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Choose your preferred UI language by name. Select a sign language and use **Add sign language** for each additional preference, or leave **No preference** selected. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
 
+Registration and other profile edits remain available while Community Handle selection is closed. To open selection, the schema owner calls `SELECT reconcile_handles($1::text[])` with the complete, independently supplied list of exact SignPuddle 2 usernames. Include incompatible names and case variants. An empty or mismatched list returns false and leaves selection closed. Changes to historical names require reconciliation again. Administrators with schema owner access can query `historical_handle_collisions` for existing Account UUIDs, handles and conflicting spellings. Resolve these privately without automatically transferring handles.
+
 From the account page, choose **Connect your existing SignPuddle account** to prove an exact SignPuddle 2.0 username with its original password. Each ten-minute window allows five submissions per claimant’s Verified Email, five per historical username and twenty per IP. The private list on the form shows the holder’s connected usernames.
 
 The account schema keeps imported `sp20` records in `legacy_claim_accounts`. A successful proof writes to `legacy_identities` and clears the corresponding `password_md5` in one transaction. Choose **Recover a SignPuddle username** to request a 20-minute link at the saved address or submit evidence for manual review. Shared addresses, missing proof and conflicting claims go to the review queue. The link must be confirmed while signed in to the requesting Global Account.
@@ -138,6 +140,7 @@ On the account page, **Review SignPuddle claims** opens pending requests for a g
 When installing or upgrading with a non-owner web role, apply these claim permissions as the schema owner after `db/accounts.sql`. Set the psql variable `web_role` to the service role name.
 
 ```sql
+GRANT SELECT ON handle_reconciliation TO :"web_role";
 GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
   ON legacy_claim_accounts TO :"web_role";
 GRANT SELECT, INSERT ON legacy_identities TO :"web_role";

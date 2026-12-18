@@ -224,3 +224,64 @@ test("older sign language names require explicit replacement or removal", async 
   assert.doesNotMatch(summary, /Other name/);
   await page.context().close();
 });
+
+test("historical reservations block forged handle selection while registration and other edits stay open", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await f.register("writer@example.test", "synthetic profile password");
+  const save = (username: string, display_name: string) => f.post("profile", {
+    action: "save", preferred_locale: "en", username, display_name,
+  }, undefined, cookie);
+  const read = async () => (await fetch(f.origin + "/en/profile", { headers: { cookie } })).text();
+  const closed = await save("NewWriter", "Rejected");
+  assert.equal(closed.status, 422);
+  assert.match(await closed.text(), /Handle selection is not open/);
+  assert.doesNotMatch(await read(), /Rejected|NewWriter/i);
+  assert.equal((await save("", "River")).status, 303);
+  assert.match(await read(), /<bdi>River<\/bdi>/);
+  const names = ["River", "RIVER", " two ", "Kelvin", "@writer", "Admin"];
+  await f.pool.query("INSERT INTO legacy_claim_accounts (source, legacy_username) SELECT 'sp20', unnest($1::text[])", [names]);
+  const reconcile = (expected: string[]) => f.pool.query("SELECT reconcile_handles($1)", [expected]);
+  await reconcile(names.slice(1));
+  assert.equal((await save("NewWriter", "Rejected")).status, 422);
+  await reconcile(["river", ...names.slice(1)]);
+  assert.equal((await save("NewWriter", "Rejected")).status, 422);
+  await reconcile(names);
+  assert.equal((await save("NewWriter", "River")).status, 303);
+  assert.match(await read(), /@newwriter/);
+  const denied = await save("rIvEr", "Rejected");
+  assert.equal(denied.status, 422);
+  const alert = await denied.text();
+  assert.match(alert, /reserved.*SignPuddle/i);
+  assert.match(alert, /href="\/en\/connect-signpuddle"/);
+  assert.doesNotMatch(await read(), /Rejected/);
+  assert.match(await read(), /@newwriter/);
+  for (const name of ["two", "kelvin", "writer", "X".repeat(32)]) {
+    assert.equal((await save(name, "River")).status, 303);
+    assert.ok((await read()).includes("@" + name.toLowerCase()));
+  }
+  for (const name of ["ADMIN", "@valid", "ab", "x".repeat(33)]) {
+    assert.equal((await save(name, "Rejected")).status, 422);
+    assert.doesNotMatch(await read(), /Rejected/);
+  }
+});
+
+test("historical reservations flag exact collisions for administrators without reassigning a handle", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await f.register("existing@example.test", "synthetic profile password");
+  const { rows: [holder] } = await f.pool.query("UPDATE global_accounts SET username = 'river' RETURNING account_id");
+  const save = (username: string) => f.post("profile", {
+    action: "save", preferred_locale: "en", username, display_name: "Existing writer",
+  }, undefined, cookie);
+  assert.equal((await save("River")).status, 303);
+  await f.pool.query(`
+    INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'River'), ('sp20', 'RIVER');
+    SELECT reconcile_handles(ARRAY['RIVER', 'River']);
+  `);
+  const collisions = await f.pool.query("SELECT account_id, legacy_username FROM historical_handle_collisions ORDER BY legacy_username");
+  assert.deepEqual(collisions.rows, [{ ...holder, legacy_username: "RIVER" }, { ...holder, legacy_username: "River" }]);
+  assert.equal((await save("river")).status, 303);
+  const summary = await fetch(f.origin + "/en/profile", { headers: { cookie } });
+  assert.match(await summary.text(), /Existing writer[\s\S]*@river/);
+  await f.pool.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'NewName')");
+  assert.equal((await save("unrelated")).status, 422);
+});

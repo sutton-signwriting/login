@@ -198,6 +198,8 @@
   "handleHint": "Use 3–32 ASCII letters, digits, underscores or hyphens. Start with a letter or digit.",
   "invalidHandle": "Enter a handle that follows the format shown.",
   "reservedHandle": "This handle is reserved. Choose another.",
+  "handlesClosed": "Handle selection is not open yet. You can still save other profile changes.",
+  "historicalHandle": "This handle is reserved for a SignPuddle 2 account.",
   "handleInUse": "This handle is already in use. Choose another.",
   "profileNameInvalid": "Enter a display name of 80 characters or fewer.",
   "signName": "SignWriting Name",
