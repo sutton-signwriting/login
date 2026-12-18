@@ -64,7 +64,7 @@
   "matchAlready": "Já vinculada",
   "legacyProofStale": "Esta confirmação não está mais disponível. Confira suas identidades vinculadas ou tente novamente.",
   "legacyProofFailed": "Não foi possível verificar esse nome de usuário e senha. Tente novamente ou solicite ajuda.",
-  "legacyClaimResult": "Os nomes de usuário conectados aparecem abaixo. Se o seu não aparecer, confira o nome de usuário e a senha do SignPuddle e tente novamente.",
+  "legacyClaimResult": "Não foi possível verificar este e-mail. Entre na conta que solicitou o link ou peça um novo link de recuperação.",
   "noLinkedAccounts": "Nenhuma conta do SignPuddle 2 vinculada ainda.",
   "useLegacyPassword": "Usar a senha antiga",
   "useLegacyMailbox": "Usar o e-mail antigo",
