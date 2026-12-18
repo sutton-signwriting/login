@@ -25,3 +25,21 @@
 Exercise no-match, successful linking, skip and cancellation through captured mail and the synthetic partner. Check the returning subject, persisted claim choices and the absence of an automatic save.
 
 Use synthetic data only. Check the localized flow in Chromium with JavaScript off and enhanced controls with it on.
+
+## Verification
+
+`npm run check:ticket -- 40bfef0bf9ee6defae9944c119a5bb0aa558fc98` exited 0 in a clean local copy of `83be65d`. Lint and typechecking passed. All 247 tests passed with zero failures, skips or cancellations.
+
+All 24 focused SignPuddle Entry tests passed in Chromium. The seven new registration tests also passed with the issuer pool limited to one PostgreSQL connection.
+
+With JavaScript disabled, the Brazilian Portuguese flow returned to Entry 42 with the same reading position and required a separate save. With JavaScript enabled, the Login window preserved a partial selection across a language change. Captured synthetic mail supplied the verification code. Tests checked the returning subject, linked and deferred names, cancellation, a competing claim, action expiry and rollback when authorization expired during verification.
+
+## Review
+
+### Standards
+
+Reused the locked database connection for verification checks, centralized the session binding and login URL, and asserted zero saves after expiry. No outstanding findings on re-review.
+
+### Spec
+
+Fixed the localized dispute link after a competing claim. Checked the returning subject after linking and after skipping with both live and expired actions. No outstanding findings on re-review.
