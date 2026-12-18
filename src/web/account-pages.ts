@@ -18,6 +18,7 @@ import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
 import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern, uuid } from "./form-protection.js";
 
+const linkingCookie = "__Host-login-linking";
 const registrationCookie = "__Host-login-registration";
 const legacyProofCookie = "__Host-login-legacy-proof";
 
@@ -83,6 +84,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
   function switchingAccount(request: Request) {
     return accountPath(request) === "/login" && request.query.switch === "1";
   }
+  function signupLinking(request: Request) {
+    return accountPath(request) === "/connect-signpuddle" && request.query.signup === "link";
+  }
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     const pagePath = accountPath(request);
     const login = pagePath === "/login";
@@ -92,7 +96,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
     response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
       switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
-      title: titles[pagePath],
+      title: titles[pagePath], signupLinking: signupLinking(request),
       csrf: formToken(request, response), ...fields }));
   }
 
@@ -252,7 +256,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     setSession(response, result.session);
     response.clearCookie(registrationCookie, { path: "/", secure: true });
-    response.redirect(303, base + "/profile");
+    const { matches } = await legacyClaims.emailMatches({ id: result.id, token: result.session });
+    if (!matches.length) return response.redirect(303, base + "/profile");
+    response.cookie(linkingCookie, linkingMarker(result.session), {
+      httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: sessionLifetime,
+    });
+    response.redirect(303, base + "/connect-signpuddle?signup=offer");
   });
 
   async function signIn(request: Request, response: Response) {
@@ -280,15 +289,38 @@ export function accountPages(locale: string, messages: typeof english, render: R
       ? base + "/login?task=verify-signpuddle" : signInPath(base, request.path));
   }
 
-  router.get("/connect-signpuddle", async (request, response) => {
+  function linkingMarker(session: string) {
+    return digest("signup-linking:" + session).toString("hex");
+  }
+
+  async function linkingProfile(request: Request, response: Response) {
     const current = await currentProfile(request, response);
-    if (current) page(request, response, {
-      ...await legacyClaims.emailMatches(current),
+    if (!current) return;
+    const signup = request.query.signup === "offer" || signupLinking(request);
+    if (signup && (current.profile.profile_completed || browserToken(request, linkingCookie) !== linkingMarker(current.token))) {
+      response.redirect(303, base + "/account");
+      return;
+    }
+    return { ...current, signup };
+  }
+
+  router.get("/connect-signpuddle", async (request, response) => {
+    const current = await linkingProfile(request, response);
+    if (!current) return;
+    const view = await legacyClaims.emailMatches(current);
+    if (current.signup && !view.matches.length) return response.redirect(303, base + "/profile");
+    if (request.query.signup === "offer") {
+      return page(request, response, {
+        title: messages.signPuddleAccounts, matchCount: view.matches.length, localeQuery: "?signup=offer",
+      });
+    }
+    page(request, response, {
+      ...view,
       identities: await legacyClaims.usernames(current.id), submitted: request.query.submitted === "1",
     });
   });
   router.post("/connect-signpuddle", async (request, response) => {
-    const current = await currentProfile(request, response);
+    const current = await linkingProfile(request, response);
     if (!current) return;
     const { legacyUsername, password, proof, action } = request.body;
     if ((action === "reviewMatches" || action === "confirmMatches") &&
@@ -319,7 +351,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     if (action === "cancelMatches") {
       await legacyClaims.cancelMatches(current, validToken(request.body.selection));
-      return response.redirect(303, base + "/connect-signpuddle");
+      return response.redirect(303, base + "/connect-signpuddle" + (signupLinking(request) ? "?signup=link" : ""));
     }
     if (action !== undefined || proof !== undefined) {
       const decidedUsername = (action === "confirm" || action === "cancel") && typeof proof === "string"

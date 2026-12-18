@@ -225,6 +225,22 @@ test("registration sends a six-digit code and keeps historical matches private b
   assert.equal((await f.post("login", { email, password: "synthetic registration password" })).status, 401);
   assert.equal((await f.post("profile", { action: "skip" }, undefined, pending.split(";")[0])).headers.get("location"),
     "/en/login?task=profile");
+  const verified = await f.post("verify", { code }, undefined, pending.split(";")[0]);
+  const cookie = verified.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  const offer = await fetch(f.origin + verified.headers.get("location"), { headers: { cookie } });
+  assert.equal(offer.headers.get("cache-control"), "private, no-store");
+  const denied = await fetch(offer.url, { headers: { cookie: pending.split(";")[0] }, redirect: "manual" });
+  assert.equal(denied.status, 303);
+  assert.doesNotMatch(await denied.text(), /HistoricalWriter|Matches for your verified email/);
+  const invitation = await offer.text();
+  assert.match(invitation, /Matches for your verified email \(1\)/);
+  assert.doesNotMatch(invitation, /HistoricalWriter/);
+  assert.match(invitation, /Continue to linking/);
+  const login = await f.post("login", { email, password: "synthetic registration password" });
+  const otherSession = login.headers.getSetCookie()[0].split(";")[0];
+  const reopened = await fetch(offer.url, { headers: { cookie: otherSession } });
+  assert.doesNotMatch(await reopened.text(), /Continue to linking|HistoricalWriter/);
+  assert.match(invitation, /href="\/en\/profile">Skip for now/);
 });
 
 test("registration and password recovery reject a foreign origin even with the correct cookies and form token", async t => {
@@ -889,4 +905,60 @@ test("a correction skips a code from before the last resend even if the random d
   assert.equal(registrationCode(f.mailbox[2]), fallback);
   assert.equal((await submit({ code })).status, 422);
   assert.equal((await submit({ code: fallback })).status, 303);
+});
+
+test("direct signup keeps linking and profile choices independent in Portuguese", async t => {
+  await using f = await accountFixture(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const email = javaScriptEnabled ? "several@example.test" : "one@example.test";
+    const names = javaScriptEnabled ? ["Lago", "Rio", "Vale"] : ["Serra"];
+    await f.pool.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+      SELECT 'sp20', unnest($1::text[]), $2`, [names, email]);
+    const page = await browser.newPage({ javaScriptEnabled, viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(4000);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const link = (name: string) => page.getByRole("link", { name, exact: true });
+    await page.goto(f.origin + "/pt-BR/signup");
+    await page.getByLabel("E-mail").fill(email);
+    await page.getByLabel("Senha", { exact: true }).fill("synthetic passphrase");
+    await page.getByLabel("Confirmar senha").fill("synthetic passphrase");
+    await button("Criar conta").click();
+    assert.doesNotMatch(await page.content(), /Contas com seu e-mail verificado|Serra|Lago/);
+    await page.getByLabel("Código de verificação").fill(registrationCode(f.mailbox.at(-1)!));
+    await button("Verificar e-mail").click();
+    assert.ok(await page.getByText(`Contas com seu e-mail verificado (${names.length})`).isVisible());
+    if (javaScriptEnabled) {
+      await link("Continuar para vincular contas").click();
+      const choose = async () => {
+        await page.getByRole("group", { name: "Lago" }).getByLabel("É minha", { exact: true }).check();
+        await page.getByRole("group", { name: "Rio" }).getByLabel("Não é minha").check();
+        assert.match(await page.getByRole("status").innerText(), /Vincular 1 · Não é minha 1/);
+        await button("Revisar escolhas").click();
+      };
+      await choose();
+      await button("Cancelar").click();
+      assert.equal(await link("Pular por agora").getAttribute("href"), "/pt-BR/profile");
+      assert.equal(await page.locator("main").getByRole("group").count(), 3);
+      assert.doesNotMatch(await page.content(), /Recusada anteriormente/);
+      await choose();
+      await button("Confirmar escolhas").click();
+      const receipt = await page.locator("main").innerText();
+      assert.match(receipt, /Nome vinculado Lago/);
+      assert.match(receipt, /Recusada Rio/);
+      assert.match(receipt, /Ainda sem vínculo Vale/);
+      await link("Editar perfil").click();
+    } else {
+      await link("Pular por agora").click();
+    }
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/profile");
+    await page.getByLabel("Nome de exibição", { exact: true }).fill("Synthetic member");
+    await button(javaScriptEnabled ? "Pular por agora" : "Salvar").click();
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/account");
+    assert.equal((await page.locator("main").innerText()).includes("Synthetic member"), !javaScriptEnabled);
+    await link("Contas do SignPuddle 2").click();
+    assert.ok(await page.getByRole("group", { name: javaScriptEnabled ? "Vale" : "Serra" }).isVisible());
+    assert.equal((await page.locator("main").innerText()).includes("Recusada anteriormente"), javaScriptEnabled);
+  }
 });

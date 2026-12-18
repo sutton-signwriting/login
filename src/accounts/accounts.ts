@@ -235,7 +235,7 @@ export class Accounts {
         [created.account_id, pending.password_hash]);
       const session = await this.createSession(db, created, device);
       if (!session) throw Error("Could not start registration session.");
-      return { status: "verified", session } as const;
+      return { status: "verified", session, id: created.account_id } as const;
     });
   }
 
