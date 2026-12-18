@@ -25,3 +25,19 @@
 Exercise duplicate display names, a regional administrator, revoked authority and unauthorized direct requests. Submit forged self-add, edit and removal actions and verify subsequent grant reads are unchanged.
 
 Use synthetic data only. Check the localized flow in Chromium with JavaScript off and enhanced controls with it on.
+
+## Verification
+
+`npm run check:ticket -- 26b3f058a10b0e3b4078a49b165a1a7c40fcad29` exited 0 after the review fixes. Lint and typechecking passed. All 218 tests passed with no failures, skips or cancellations.
+
+Chromium exercised Brazilian Portuguese lookup with JavaScript disabled and result filtering with it enabled. Synthetic accounts covered duplicate and UUID-shaped names, handle lookup, empty states, regional scope across sites, retired sites and concurrent revocation. Forged self-add, edit and removal requests returned 403 and subsequent reads showed unchanged grants.
+
+## Review
+
+### Standards
+
+Preserved editable search input on validation errors, checked unauthorized site requests and selected destinations, and used one registration list for authority and assignment checks. Re-review found no outstanding standards findings.
+
+### Spec
+
+Free-text lookup disambiguates UUID-shaped names. A change of country offers the sites covered there. Administrators with current authority can find a person before their first grant. The account’s optional profile location does not determine eligibility. Assignments and destinations are restricted by site and geography. Re-review found no outstanding spec findings.
