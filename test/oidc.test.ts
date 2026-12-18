@@ -525,6 +525,16 @@ test("Site privileges inspection limits a regional administrator to current assi
   await page.goto(own);
   assert.match(await page.locator("main").innerText(), /Todos os sites/);
   assert.doesNotMatch(await page.content(), /retired.example.test/);
+  const { rows: [inactive] } = await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country)
+    VALUES ($1,'country','retired.example.test','view','US') RETURNING grant_id`, [other]);
+  const removal = await page.request.post(path, { form: {
+    csrf, target: other, action: "remove", grant: inactive.grant_id,
+  }, maxRedirects: 0 });
+  assert.equal(removal.status(), 403);
+  assert.doesNotMatch(await removal.text(), /retired.example.test|river_ink/);
+  await db.query("UPDATE oidc_registered_sites SET sites = array_append(sites, 'retired.example.test')");
+  await page.goto(inspect);
+  assert.equal(await page.getByRole("link", { name: /Editar permissão US · retired.example.test · Visualizar/ }).count(), 1);
 });
 
 test("an administrator delegates country and region grants with JavaScript disabled", async t => {

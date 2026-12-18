@@ -19,6 +19,10 @@ export function coversSite(grant: SiteGrant, site: string) {
   return grant.site === "*" || grant.site === site;
 }
 
+function currentSite(grant: SiteGrant, sites: string[]) {
+  return grant.site === "*" || sites.includes(grant.site);
+}
+
 export function canInspectGrants(admins: SiteGrant[]) {
   return admins.length > 0;
 }
@@ -30,17 +34,17 @@ export function canDelegate(admins: SiteGrant[], grant: LocalGrant) {
 export class DelegatedGrants {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
-  async adminGrants(account: string, db: Pick<Pool, "query"> = this.pool) {
+  private async authority(account: string, db: Pick<Pool, "query">, lockSites = false) {
+    const { rows: [registry] } = await db.query<{ sites: string[] }>(
+      "SELECT sites FROM oidc_registered_sites WHERE singleton" + (lockSites ? " FOR SHARE" : ""));
+    const sites = registry?.sites ?? [];
     const { rows } = await db.query<SiteGrant>(`SELECT scope, site, role, country, region FROM site_grants
-      WHERE account_id = $1 AND role = 'admin'
-        AND (site = '*' OR site IN (SELECT unnest(sites) FROM oidc_registered_sites WHERE singleton))`, [account]);
-    return rows;
+      WHERE account_id = $1 AND role = 'admin'`, [account]);
+    return { admins: rows.filter(grant => currentSite(grant, sites)), sites };
   }
 
-  async registeredSites(db: Pick<Pool, "query"> = this.pool, lock = false) {
-    const { rows: [row] } = await db.query<{ sites: string[] }>(
-      "SELECT sites FROM oidc_registered_sites WHERE singleton" + (lock ? " FOR SHARE" : ""));
-    return row?.sites ?? [];
+  async adminGrants(account: string) {
+    return (await this.authority(account, this.pool)).admins;
   }
 
   async inspect(session: ActingSession, search: string, accountId?: string) {
@@ -49,12 +53,12 @@ export class DelegatedGrants {
        WHERE account_id = $1 OR lower(display_name) = lower($2) OR username = $3
        ORDER BY account_id`, [accountId, search || null, search.replace(/^@/, "").toLowerCase()]);
     // Recheck authority after the account lookup, before releasing even a list of names.
-    return this.review(session, canInspectGrants, async (db, admins) => {
-      const sites = accountId ? await this.registeredSites(db) : [];
+    return this.review(session, canInspectGrants, async (db, admins, sites) => {
       const assignments = accountId ? (await db.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
-        FROM web_site_grants WHERE account_id = $1 AND (site = '*' OR site = ANY($2))
-        ORDER BY country, region, site, role`, [accountId, sites])).rows : [];
-      return [{ matches: rows, admins, sites, assignments: assignments.filter(grant => canDelegate(admins, grant)) }];
+        FROM web_site_grants WHERE account_id = $1
+        ORDER BY country, region, site, role`, [accountId])).rows : [];
+      const visible = assignments.filter(grant => currentSite(grant, sites) && canDelegate(admins, grant));
+      return [{ matches: rows, admins, sites, assignments: visible }];
     });
   }
 
@@ -70,16 +74,16 @@ export class DelegatedGrants {
   }
 
   async review<T extends unknown[] | string>(session: ActingSession, eligible: (admins: SiteGrant[]) => boolean,
-    prepare: (db: PoolClient, admins: SiteGrant[]) => Promise<T | ReviewWrite<T>>) {
+    prepare: (db: PoolClient, admins: SiteGrant[], sites: string[]) => Promise<T | ReviewWrite<T>>) {
     return inTransaction(this.pool, async db => {
       // The view lock also covers site_grants, including Operator CLI revocations.
       await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
-      const admins = await this.adminGrants(session.accountId, db);
+      const { admins, sites } = await this.authority(session.accountId, db);
       if (!eligible(admins)) return "forbidden" as const;
 
       // Load the evidence or lock the case first. Only release rows or run the
       // decision write after checking the session again following any waits.
-      const result = await prepare(db, admins);
+      const result = await prepare(db, admins, sites);
       if (typeof result === "string") return result;
       if (!await this.recent(session, db)) return "reauthenticate" as const;
       return Array.isArray(result) ? result : result.writeAfterAuthentication();
@@ -109,16 +113,16 @@ export class DelegatedGrants {
   }
 
   private async change(db: PoolClient, session: ActingSession, target: string, mutation: Mutation) {
-    const admins = await this.adminGrants(session.accountId, db);
+    const { admins, sites } = await this.authority(session.accountId, db, true);
     if (mutation.action !== "create") {
       const { rows: [existing] } = await db.query<Assignment>(`SELECT scope, site, role, country, region
         FROM web_site_grants WHERE account_id = $1 AND grant_id = $2`, [target, mutation.grantId]);
-      if (!existing || !canDelegate(admins, existing)) return "forbidden";
+      if (!existing || !currentSite(existing, sites) || !canDelegate(admins, existing)) return "forbidden";
     }
     if (mutation.action !== "remove") {
       const grant = mutation.proposed;
       if (!canDelegate(admins, grant)) return "forbidden";
-      if (grant.site !== "*" && !(await this.registeredSites(db, true)).includes(grant.site)) return "invalid";
+      if (!currentSite(grant, sites)) return "invalid";
       const selection = await new Places(db).validate(grant.country, grant.scope === "region" ? grant.region : undefined);
       if (!selection.valid) return "invalid";
     }
