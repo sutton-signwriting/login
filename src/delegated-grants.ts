@@ -7,6 +7,7 @@ import { Places } from "./places/reference.js";
 import { covers, type SiteGrant } from "./site-grants.js";
 
 export type LocalGrant = Exclude<SiteGrant, { scope: "global" }>;
+type Authority = { admins: SiteGrant[]; sites: string[] };
 type Assignment = LocalGrant & { grant_id: string };
 type Mutation =
   | { action: "create"; proposed: LocalGrant; version: string }
@@ -54,35 +55,35 @@ export class DelegatedGrants {
        ORDER BY account_id`, [accountId, search || null, search.replace(/^@/, "").toLowerCase()]);
     // Recheck authority after the account lookup, before releasing even a list of names.
     return this.review(session, canInspectGrants, async (db, admins, sites) => {
-      const visible = accountId ? await this.assignments(db, accountId, admins, sites) : [];
+      const visible = accountId ? await this.assignments(db, accountId, { admins, sites }) : [];
       return [{ matches: rows, admins, sites, assignments: visible }];
     });
   }
 
-  private async assignments(db: PoolClient, target: string, admins: SiteGrant[], sites: string[]) {
+  private async assignments(db: PoolClient, target: string, { admins, sites }: Authority) {
     const { rows } = await db.query<Assignment>(`SELECT grant_id, scope, site, role, country, region
       FROM web_site_grants WHERE account_id = $1 ORDER BY country, region, site, role`, [target]);
     return rows.filter(grant => currentSite(grant, sites) && canDelegate(admins, grant));
   }
 
-  private async validateProposal(db: PoolClient, admins: SiteGrant[], sites: string[], grant: LocalGrant) {
+  private async validateProposal(db: PoolClient, { admins, sites }: Authority, grant: LocalGrant) {
     if (!canDelegate(admins, grant)) return "forbidden";
     if (!currentSite(grant, sites)) return "invalid";
     const selection = await new Places(db).validate(grant.country, grant.scope === "region" ? grant.region : undefined);
     if (!selection.valid) return "invalid";
   }
 
-  private async addition(db: PoolClient, target: string, admins: SiteGrant[], sites: string[], proposed: LocalGrant) {
-    const problem = await this.validateProposal(db, admins, sites, proposed);
+  private async addition(db: PoolClient, target: string, authority: Authority, proposed: LocalGrant) {
+    const problem = await this.validateProposal(db, authority, proposed);
     if (problem) return problem;
     const { rows: [person] } = await db.query(`SELECT account_id, display_name, username
       FROM global_accounts WHERE account_id = $1 FOR SHARE`, [target]);
     if (!person) return "invalid";
-    const assignments = await this.assignments(db, target, admins, sites);
+    const assignments = await this.assignments(db, target, authority);
     if (assignments.some(item => item.site === proposed.site && item.role === proposed.role &&
       item.country === proposed.country && item.scope === proposed.scope &&
       (item.scope === "country" || (proposed.scope === "region" && item.region === proposed.region)))) return "duplicate";
-    const affected = proposed.site === "*" ? sites.sort() : [proposed.site];
+    const affected = proposed.site === "*" ? [...authority.sites].sort() : [proposed.site];
     const version = digest(JSON.stringify([person, assignments, affected])).toString("hex");
     return [{ person, assignments, affected, version }];
   }
@@ -90,7 +91,7 @@ export class DelegatedGrants {
   async previewAddition(session: ActingSession, target: string, proposed: LocalGrant) {
     if (target === session.accountId) return "self" as const;
     return this.review(session, canInspectGrants, (db, admins, sites) =>
-      this.addition(db, target, admins, sites, proposed));
+      this.addition(db, target, { admins, sites }, proposed));
   }
 
   async recent(session: ActingSession, db?: PoolClient) {
@@ -154,18 +155,19 @@ export class DelegatedGrants {
   }
 
   private async change(db: PoolClient, session: ActingSession, target: string, mutation: Mutation) {
-    const { admins, sites } = await this.authority(session.accountId, db, true);
+    const authority = await this.authority(session.accountId, db, true);
+    const { admins, sites } = authority;
     if (mutation.action !== "create") {
       const { rows: [existing] } = await db.query<Assignment>(`SELECT scope, site, role, country, region
         FROM web_site_grants WHERE account_id = $1 AND grant_id = $2`, [target, mutation.grantId]);
       if (!existing || !currentSite(existing, sites) || !canDelegate(admins, existing)) return "forbidden";
     }
     if (mutation.action === "create") {
-      const review = await this.addition(db, target, admins, sites, mutation.proposed);
+      const review = await this.addition(db, target, authority, mutation.proposed);
       if (typeof review === "string") return review;
       if (review[0].version !== mutation.version) return "stale";
     } else if (mutation.action === "update") {
-      const problem = await this.validateProposal(db, admins, sites, mutation.proposed);
+      const problem = await this.validateProposal(db, authority, mutation.proposed);
       if (problem) return problem;
     }
     // Check after waiting on authority and reference data, immediately before writing.

@@ -14,11 +14,12 @@ export function sealReview(session: ActingSession, addition: Addition) {
     .setSubject(session.accountId).setExpirationTime("2h").encrypt(key);
 }
 
-export async function openReview(session: ActingSession, token: unknown, resume: boolean) {
+export async function openReview(session: ActingSession, token: unknown, purpose: "resume" | "confirm") {
   if (typeof token !== "string") return;
   try {
     const { payload } = await jwtDecrypt<Addition>(token, key, { subject: session.accountId });
-    if (resume || payload.binding === digest(session.token).toString("hex")) return payload;
+    if (purpose === "resume") return payload.version ? undefined : payload;
+    if (payload.version && payload.binding === digest(session.token).toString("hex")) return payload;
   } catch {
     // An expired or altered form cannot authorize a write.
   }

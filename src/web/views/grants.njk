@@ -42,6 +42,7 @@
     {% if target %}
       <h2>{{ identity(person) }}</h2>
       {% if review %}
+        <p><a href="{{ back }}">{{ messages.grantChooseRole }}</a></p>
         <h2>3 / 3 · {{ messages.grantReview }}</h2>
         <p><strong>{{ messages.grantRoleLabels[proposed.role] }}</strong> · <bdi>{{ proposed.region or proposed.country }}</bdi>
           {% if proposed.scope == "country" %}({{ messages.grantWholeCountry }}){% endif %}</p>

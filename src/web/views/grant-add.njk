@@ -1,5 +1,6 @@
 {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
 {% if choosingRole %}
+  <p><a href="{{ back }}">{{ messages.grantPlace }}</a></p>
   <h2>2 / 3 · {{ messages.grantRole }}</h2>
   <p><bdi>{{ messages.grantAllSites if site == "*" else site }}</bdi> · {{ selectedCountry.name }} ·
     <bdi>{{ region or messages.grantWholeCountry }}</bdi></p>
@@ -15,24 +16,24 @@
 {% else %}
   <h2>1 / 3 · {{ messages.grantPlace }}</h2>
   {% if not site %}
+    {% if siteChoices.length > 1 %}{% include "grant-filter.njk" %}{% endif %}
     <form method="get" action="{{ path }}">
       <input type="hidden" name="target" value="{{ target }}">
       {% if selectedCountry %}<input type="hidden" name="country" value="{{ selectedCountry.code }}">{% endif %}
       <fieldset>
         <legend>{{ messages.grantSite }}</legend>
-        {% if siteChoices.length > 1 %}{% include "grant-filter.njk" %}{% endif %}
         <ul id="grant-matches">
-        {% for choice in siteChoices %}
-          <li>
-          <button name="site" value="{{ choice }}">{{ messages.grantAllSites if choice == "*" else choice }}</button>
-          {% if choice == "*" %}<p>{{ messages.grantFuture }}</p>{% endif %}
-          </li>
-        {% endfor %}
+          {% for choice in siteChoices %}
+            <li>
+              <button name="site" value="{{ choice }}">{{ messages.grantAllSites if choice == "*" else choice }}</button>
+              {% if choice == "*" %}<p>{{ messages.grantFuture }}</p>{% endif %}
+            </li>
+          {% endfor %}
         </ul>
       </fieldset>
     </form>
   {% else %}
-    <p><bdi>{{ messages.grantAllSites if site == "*" else site }}</bdi></p>
+    <p><a href="{{ path }}?target={{ target }}&amp;add=1">{{ messages.grantSite }}</a> · <bdi>{{ messages.grantAllSites if site == "*" else site }}</bdi></p>
     {% if site == "*" %}<p>{{ messages.grantFuture }}</p>{% endif %}
     <form method="get" action="{{ path }}">
       <input type="hidden" name="target" value="{{ target }}">
@@ -46,6 +47,7 @@
         <input type="hidden" name="target" value="{{ target }}">
         <input type="hidden" name="site" value="{{ site }}">
         <input type="hidden" name="country" value="{{ selectedCountry.code }}">
+        {% if chosenRole %}<input type="hidden" name="role" value="{{ chosenRole }}">{% endif %}
         <fieldset>
           <legend>{{ selectedCountry.name }}</legend>
           {% include "grant-region.njk" %}
