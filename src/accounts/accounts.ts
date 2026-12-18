@@ -1,7 +1,7 @@
 import { inTransaction } from "../database.js";
-import { randomInt, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import {
-  digest, newToken, registrationCodePattern, registrationDigest, registrationPolicy, verificationLifetime,
+  digest, newRegistrationCode, newToken, registrationLifetime, registrationCodePattern, registrationDigest, registrationPolicy, verificationLifetime,
 } from "./proofs.js";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool, PoolClient } from "pg";
@@ -77,6 +77,10 @@ export async function countAttempt(db: Pick<Pool, "query">, action: AccountActio
   return counted.rowCount === 1;
 }
 
+function registrationCutoff(now: Date) {
+  return new Date(now.getTime() - (registrationLifetime - verificationLifetime));
+}
+
 export class Accounts {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -85,7 +89,8 @@ export class Accounts {
   private async clearExpired(now: Date) {
     if (now.getTime() < this.nextCleanup) return;
     this.nextCleanup = now.getTime() + 60_000;
-    for (const table of ["account_attempts", "pending_registrations", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens"]) {
+    await this.pool.query("DELETE FROM pending_registrations WHERE expires_at <= $1", [registrationCutoff(now)]);
+    for (const table of ["account_attempts", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens"]) {
       await this.pool.query(`DELETE FROM ${table} WHERE expires_at <= $1`, [now]);
     }
   }
@@ -107,12 +112,10 @@ export class Accounts {
     // Charge a proposed address only after its requester proves the current password.
     if (action === "change-email") return true;
     let email = canonicalEmail(submittedEmail);
-    if (action === "verify" || action === "verify-recovery-mailbox") {
+    if (action === "verify-recovery-mailbox") {
       if (typeof token !== "string") return true;
-      const query = action === "verify"
-        ? "SELECT email AS recipient FROM pending_registrations WHERE token_hash = $1 AND purpose = 'registration'"
-        : "SELECT contact_email AS recipient FROM account_recovery_cases WHERE mailbox_proof_hash = $1";
-      const proof = await this.pool.query<{ recipient: string }>(query, [digest(token)]);
+      const proof = await this.pool.query<{ recipient: string }>(
+        "SELECT contact_email AS recipient FROM account_recovery_cases WHERE mailbox_proof_hash = $1", [digest(token)]);
       email = proof.rows[0]?.recipient ?? "";
     }
     if (action === "reset-password" || action === "verify-email-change") {
@@ -128,8 +131,7 @@ export class Accounts {
   async register(email: string, password: string, locale: string) {
     const token = newToken();
     const passwordHash = await hashPassword(password);
-    const { codeDigits } = registrationPolicy;
-    const code = String(randomInt(10 ** codeDigits)).padStart(codeDigits, "0");
+    const code = newRegistrationCode();
     const expires = new Date(this.now().getTime() + verificationLifetime);
     await this.pool.query(`
       INSERT INTO pending_registrations (token_hash, purpose, email, password_hash, locale, expires_at, code_digest)
@@ -142,12 +144,19 @@ export class Accounts {
     const { rows: [pending] } = await this.pool.query<{ email: string }>(`
       SELECT email FROM pending_registrations
       WHERE token_hash = $1 AND purpose = 'registration' AND expires_at > $2 AND code_digest IS NOT NULL
-    `, [digest(token), this.now()]);
+    `, [digest(token), registrationCutoff(this.now())]);
     return pending?.email;
   }
 
-  async verifyRegistration(token: string | undefined, code: unknown) {
-    if (!token || typeof code !== "string" || !validRegistrationCode.test(code)) return;
+  async submitRegistration(token: string | undefined, ip: string, submission:
+    { action: "resend" } | { action: "change"; email: unknown } | { action: "verify"; code: unknown }) {
+    const action = submission.action === "verify" ? "verify" : "signup";
+    const started = this.now();
+    await this.clearExpired(started);
+    if (!await countAttempt(this.pool, action, "ip", ip, started)) {
+      return { status: "limited", email: token && await this.registrationEmail(token) } as const;
+    }
+    if (!token) return { status: "missing" } as const;
     const tokenHash = digest(token);
     return inTransaction(this.pool, async db => {
       const { rows: [pending] } = await db.query<{
@@ -156,11 +165,29 @@ export class Accounts {
         SELECT email, locale, password_hash, code_digest, expires_at, failed_attempts FROM pending_registrations
         WHERE token_hash = $1 AND purpose = 'registration' AND code_digest IS NOT NULL FOR UPDATE
       `, [tokenHash]);
-      if (!pending || pending.expires_at <= this.now() || pending.failed_attempts >= registrationPolicy.attemptLimit) return;
+      const now = this.now();
+      if (!pending || pending.expires_at <= registrationCutoff(now)) return { status: "missing" } as const;
+      const email = submission.action === "change" ? canonicalEmail(submission.email) : pending.email;
+      if (!email) return { status: "invalidEmail", email: pending.email } as const;
+      // Charge the destination under the same lock that protects the proof.
+      if (!await countAttempt(db, action, "email", email, now)) return { status: "limited", email: pending.email } as const;
+      if (pending.failed_attempts >= registrationPolicy.attemptLimit) return { status: "exhausted" } as const;
+      if (submission.action !== "verify") {
+        let code = newRegistrationCode();
+        while (pending.code_digest.equals(registrationDigest(token, pending.email, code))) code = newRegistrationCode();
+        await db.query(`
+          UPDATE pending_registrations SET code_digest = $2, expires_at = $3, email = $4 WHERE token_hash = $1
+        `, [tokenHash, registrationDigest(token, email, code), new Date(now.getTime() + verificationLifetime), email]);
+        return { status: "renewed", email, code, token } as const;
+      }
+      if (pending.expires_at <= now) return { status: "expired", email } as const;
+      const { code } = submission;
+      if (typeof code !== "string" || !validRegistrationCode.test(code)) return { status: "incomplete", email } as const;
       if (!timingSafeEqual(pending.code_digest, registrationDigest(token, pending.email, code))) {
         await db.query("UPDATE pending_registrations SET failed_attempts = failed_attempts + 1 WHERE token_hash = $1",
           [tokenHash]);
-        return;
+        return pending.failed_attempts + 1 >= registrationPolicy.attemptLimit
+          ? { status: "exhausted" } as const : { status: "wrong", email } as const;
       }
 
       // Spend this proof even when another registration or address change won the address.
@@ -169,12 +196,12 @@ export class Accounts {
         INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ($1, $2)
         ON CONFLICT (verified_email) DO NOTHING RETURNING account_id, credential_version
       `, [pending.email, pending.locale]);
-      if (!created) return;
+      if (!created) return { status: "missing" } as const;
       await db.query("INSERT INTO account_passwords (account_id, password_hash) VALUES ($1, $2)",
         [created.account_id, pending.password_hash]);
       const session = await this.createSession(db, created);
       if (!session) throw Error("Could not start registration session.");
-      return session;
+      return { status: "verified", session } as const;
     });
   }
 

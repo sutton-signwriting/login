@@ -5,7 +5,8 @@
 {% block card %}
   <main>
     <h1>{{ messages.checkMailbox }}</h1>
-    {% if email %}<p>{{ messages.codeIntro }} <strong><bdi>{{ email }}</bdi></strong></p>{% endif %}
+    {% if email %}<p>{{ messages.email if problem else messages.codeIntro }} <strong><bdi>{{ email }}</bdi></strong></p>{% endif %}
+    {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
     <form method="post" action="{{ base }}/verify">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       {% if problem or error %}
@@ -17,6 +18,24 @@
       </div>
       <button type="submit">{{ messages.verify }}</button>
     </form>
+    {% if email %}
+      <form class="resend" method="post" action="{{ base }}/verify">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" name="action" value="resend">{{ messages.resendCode }}</button>
+      </form>
+      <details {% if correction is defined %}open{% endif %}>
+        <summary>{{ messages.correctEmail }}</summary>
+        <form method="post" action="{{ base }}/verify">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <div class="field">
+            <label for="email">{{ messages.email }}</label>
+            <input id="email" name="email" type="email" dir="ltr" autocomplete="email" required
+              value="{{ correction if correction is defined else email }}">
+          </div>
+          <button type="submit" name="action" value="change">{{ messages.sendCode }}</button>
+        </form>
+      </details>
+    {% endif %}
     <nav>
       <a href="{{ base }}/signup">{{ messages.signup }}</a>
       <a href="{{ base }}/login">{{ messages.login }}</a>

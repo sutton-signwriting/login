@@ -33,7 +33,14 @@ test("registration requires matching passwords and mailbox proof in a localized 
     assert.equal(new URL(page.url()).pathname, "/pt-BR/verify");
     assert.match(mailbox[0].text, /20 minutos/);
     assert.equal(await page.getByLabel("Senha").count(), 0);
-    await page.getByLabel("Código de verificação").fill(registrationCode(mailbox[0]));
+    await page.getByText("Alterar e-mail", { exact: true }).click();
+    await page.getByLabel("E-mail", { exact: true }).fill("updated@example.test");
+    await page.getByRole("button", { name: "Enviar código", exact: true }).click();
+    assert.equal(mailbox[1].to, "updated@example.test");
+    await page.getByRole("button", { name: "Reenviar código" }).click();
+    assert.match(await page.getByRole("status").innerText(), /mensagem mais recente/);
+    assert.equal(mailbox[2].to, "updated@example.test");
+    await page.getByLabel("Código de verificação").fill(registrationCode(mailbox[2]));
     await page.getByRole("button", { name: "Verificar e-mail" }).click();
     assert.equal(new URL(page.url()).pathname, "/pt-BR/profile");
     assert.equal(await page.getByLabel("Idioma de interface preferido").inputValue(), "pt-BR");
@@ -43,7 +50,7 @@ test("registration requires matching passwords and mailbox proof in a localized 
     await page.getByRole("heading", { name: "Sua conta" }).waitFor();
     await page.reload();
     assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Sua conta");
-    assert.match(await page.locator("main").innerText(), /contributor@example\.test/);
+    assert.match(await page.locator("main").innerText(), /updated@example\.test/);
     for (const width of [1440, 768, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const identity = await page.getByRole("link", { name: "Editar perfil" }).boundingBox();
@@ -100,7 +107,7 @@ test("Orbit registration reveals each password independently and keeps code entr
   await page.getByRole("button", { name: "Show password" }).press("Enter");
   assert.equal(await password.getAttribute("type"), "text");
   await page.getByRole("button", { name: "Create account" }).click();
-  await page.locator("summary").click();
+  await page.locator("body > details > summary").click();
   await page.getByRole("link", { name: "العربية" }).click();
   assert.equal(new URL(page.url()).pathname, "/ar/verify");
   assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
@@ -113,7 +120,9 @@ test("Orbit registration reveals each password independently and keeps code entr
   await input.press("Enter");
   await page.getByRole("alert").waitFor();
   assert.equal(await input.inputValue(), "");
-  await input.fill(code);
+  await page.getByRole("button", { name: "إعادة إرسال الرمز" }).click();
+  assert.match(await page.getByRole("status").innerText(), /أحدث رسالة/);
+  await input.fill(registrationCode(f.mailbox[1]));
   await input.press("Enter");
   await page.getByRole("button", { name: "التخطي الآن" }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/ar/profile");
@@ -351,18 +360,19 @@ test("expired, wrong-purpose, misdirected and unconfirmed proofs cannot activate
     assert.ok(!html.includes(`value="${submitted}"`));
     return html;
   }
-  const notice = await denied(registration, wrongCode(code));
-  assert.equal(await denied("", code), notice);
+  assert.match(await denied(registration, wrongCode(code)), /Check the code in the latest message/);
+  const notice = await denied("", code);
+  assert.doesNotMatch(notice, /proof@example.test/);
   assert.equal((await login()).status, 401);
   await pool.query("UPDATE pending_registrations SET purpose = 'password-reset'");
   assert.equal(await denied(registration, code), notice);
   assert.equal((await login()).status, 401);
   await pool.query("UPDATE pending_registrations SET purpose = 'registration', email = 'other@example.test'");
-  assert.equal(await denied(registration, code), notice);
+  assert.match(await denied(registration, code), /Check the code in the latest message/);
   assert.equal((await post("login", { email: "other@example.test", password })).status, 401);
   const fresh = await startRegistration(email, password);
   f.advance(20 * 60_000);
-  assert.equal(await denied(fresh.registration, fresh.code), notice);
+  assert.match(await denied(fresh.registration, fresh.code), /expired/);
   assert.equal((await login()).status, 401);
   assert.equal((await post("profile", { action: "save" })).headers.get("location"), "/en/login?task=profile");
   for (const path of ["signup", "verify", "login", "logout", "profile"]) {
@@ -634,7 +644,7 @@ test("direct visits recognize a session and resume only the localized task after
   await page.goto(f.origin + "/en/change-email?token=discard-me");
   assert.equal(new URL(page.url()).pathname, "/en/login");
   assert.doesNotMatch(page.url() + await page.content(), /discard-me/);
-  await page.locator("summary").click();
+  await page.locator("body > details > summary").click();
   await page.getByRole("link", { name: "Português (Brasil)", exact: true }).click();
   assert.equal(await page.getByRole("button").count(), 1);
   await page.getByLabel("E-mail").fill(email);
@@ -676,4 +686,133 @@ test("Arabic sign-in rejects cross-site submissions and ignores forged return de
     assert.equal(response.status, 303);
     assert.equal(response.headers.get("location"), "/ar/account");
   }
+});
+
+test("resend replaces the current code and recovers an expired registration code", async t => {
+  await using f = await accountFixture(t);
+  const { registration, code } = await f.startRegistration("retry@example.test");
+  const submit = (fields: Record<string, string>) => f.post("verify", fields, undefined, registration);
+  const resent = await submit({ action: "resend" });
+  assert.equal(resent.status, 200);
+  assert.match(await resent.text(), /latest message/);
+  const second = registrationCode(f.mailbox[1]);
+  assert.notEqual(second, code);
+  assert.equal((await submit({ code })).status, 422);
+  f.advance(20 * 60_000);
+  const expired = await submit({ code: second });
+  assert.equal(expired.status, 422);
+  assert.match(await expired.text(), /expired/);
+  assert.equal((await submit({ action: "resend" })).status, 200);
+  const third = registrationCode(f.mailbox[2]);
+  assert.equal((await submit({ code: second })).status, 422);
+  assert.equal((await submit({ code: third })).status, 303);
+  assert.equal((await submit({ action: "resend" })).status, 422);
+  assert.equal(f.mailbox.length, 3);
+});
+
+test("a corrected address needs its own proof and keeps the original credential", async t => {
+  await using f = await accountFixture(t);
+  const password = "correct the typo";
+  const original = "typo@example.test";
+  const { registration, code } = await f.startRegistration(original, password);
+  const submit = (fields: Record<string, string>) => f.post("verify", fields, undefined, registration);
+  const invalid = await submit({ action: "change", email: "typo@" });
+  assert.equal(invalid.status, 422);
+  assert.match(await invalid.text(), /value="typo@"/);
+  assert.equal(f.mailbox.length, 1);
+  const corrected = await submit({ action: "change", email: " Fixed@EXAMPLE.test " });
+  assert.equal(corrected.status, 200);
+  assert.equal(f.mailbox[1].to, "fixed@example.test");
+  assert.equal((await submit({ code })).status, 422);
+  assert.equal((await submit({ code: registrationCode(f.mailbox[1]) })).status, 303);
+  assert.equal((await f.post("login", { email: original, password })).status, 401);
+  assert.equal((await f.post("login", { email: "fixed@example.test", password })).status, 303);
+});
+
+test("resends share signup throttles and a denied correction keeps the current destination", async t => {
+  await using f = await accountFixture(t);
+  const email = "busy@example.test";
+  const { registration } = await f.startRegistration(email);
+  const resend = (ip: string) => f.post("verify", { action: "resend", email: "decoy@example.test" }, ip, registration);
+  for (let i = 0; i < 4; i++) assert.equal((await resend("192.0.2." + (i + 2))).status, 200);
+  assert.equal((await resend("192.0.2.10")).status, 429);
+  assert.equal(f.mailbox.length, 5);
+  assert.ok(f.mailbox.every(message => message.to === email));
+  const pending = await f.startRegistration("current@example.test");
+  const result = await f.post("verify", { action: "change", email: " BUSY@example.test " }, undefined, pending.registration);
+  assert.equal(result.status, 429);
+  const html = await result.text();
+  assert.match(html, /<bdi>current@example.test<\/bdi>/);
+  assert.match(html, /value="BUSY@example.test"/);
+  assert.equal(f.mailbox.length, 6);
+  assert.equal((await f.post("verify", { code: pending.code }, undefined, pending.registration)).status, 303);
+});
+
+test("correcting to a Verified Email gives the same instructions and cannot replace its credential", async t => {
+  await using f = await accountFixture(t);
+  const email = "taken@example.test";
+  const password = "original password";
+  await f.register(email, password);
+  const { registration, code } = await f.startRegistration("other@example.test");
+  const change = (email: string) => f.post("verify", { action: "change", email }, undefined, registration);
+  const available = await change("available@example.test");
+  const taken = await change(email);
+  assert.equal(taken.status, 200);
+  assert.equal(await taken.text(), (await available.text()).replaceAll("available@example.test", email));
+  assert.equal(f.mailbox.at(-1)?.to, email);
+  for (const submitted of [code, registrationCode(f.mailbox.at(-1)!)]) {
+    const denied = await f.post("verify", { code: submitted }, undefined, registration);
+    assert.equal(denied.status, 422);
+    assert.equal(denied.headers.get("set-cookie"), null);
+  }
+  assert.equal((await f.post("login", { email, password: "synthetic registration password" })).status, 401);
+  assert.equal((await f.post("login", { email, password })).status, 303);
+});
+
+test("resend and correction preserve failed guesses across destinations", async t => {
+  await using f = await accountFixture(t);
+  const { registration, code } = await f.startRegistration("limit@example.test");
+  const submit = (fields: Record<string, string>) => f.post("verify", fields, undefined, registration);
+  const incomplete = await submit({ code: "012" });
+  assert.equal(incomplete.status, 422);
+  assert.match(await incomplete.text(), /Enter all six digits/);
+  for (let i = 0; i < 4; i++) assert.equal((await submit({ code: wrongCode(code) })).status, 422);
+  assert.equal((await submit({ action: "resend" })).status, 200);
+  assert.equal((await submit({ action: "change", email: "elsewhere@example.test" })).status, 200);
+  const latest = registrationCode(f.mailbox.at(-1)!);
+  assert.equal((await submit({ code: wrongCode(latest) })).status, 422);
+  f.advance(10 * 60_000);
+  assert.equal((await submit({ action: "resend" })).status, 422);
+  assert.equal(f.mailbox.length, 3);
+  assert.equal((await submit({ code: latest })).status, 422);
+  assert.equal((await f.post("login", { email: "elsewhere@example.test", password: "synthetic registration password" })).status, 401);
+});
+
+test("a resend during a mail outage offers retry without claiming delivery", async t => {
+  await using f = await accountFixture(t);
+  const { registration } = await f.startRegistration("outage@example.test");
+  const resend = () => f.post("verify", { action: "resend" }, undefined, registration);
+  f.setMailAvailable(false);
+  const failure = await resend();
+  assert.equal(failure.status, 503);
+  const html = await failure.text();
+  assert.doesNotMatch(html, /role="status"/);
+  assert.match(html, /Resend code/);
+  f.setMailAvailable(true);
+  assert.equal((await resend()).status, 200);
+  assert.equal(f.mailbox.length, 2);
+});
+
+test("changing destinations and resending share the signup IP limit", async t => {
+  await using f = await accountFixture(t);
+  const { registration } = await f.startRegistration("first@example.test");
+  for (let i = 1; i < 20; i++) {
+    const result = await f.post("verify", { action: "change", email: "new" + i + "@example.test" }, undefined, registration);
+    assert.equal(result.status, 200);
+  }
+  const denied = await f.post("verify", { action: "resend" }, undefined, registration);
+  assert.equal(denied.status, 429);
+  assert.match(await denied.text(), /new19@example.test/);
+  assert.equal(f.mailbox.length, 20);
+  assert.equal((await f.post("verify", { code: registrationCode(f.mailbox[19]) }, undefined, registration)).status, 303);
 });

@@ -38,3 +38,17 @@ nav a { padding: 10px 0 }
 main > button[type=submit] { width: 100% }
 main bdi { overflow-wrap: anywhere }
 #code { text-align: center; font-size: 24px; letter-spacing: .35em; font-variant-numeric: tabular-nums }
+.resend, main details, main details form { margin-top: 8px }
+.resend button[type=submit], main summary {
+  justify-content: center;
+  min-height: 44px;
+  margin: 0;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 700;
+  background: none;
+  box-shadow: none;
+}
+main summary::after { content: "▾" }
+main details[open] summary::after { transform: rotate(180deg) }
+main [role=status] { margin-top: 12px }

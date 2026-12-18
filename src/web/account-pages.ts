@@ -1,4 +1,4 @@
-import { digest, registrationCodePattern, registrationPolicy, verificationLifetime } from "../accounts/proofs.js";
+import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
 import type { AdminShortcut } from "./admin-destinations.js";
 import type { adminPage } from "./admin-page.js";
@@ -102,7 +102,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
 
   function throttle(action: AccountAction): RequestHandler {
     return async (request, response, next) => {
-      const token = action === "verify" ? browserToken(request, registrationCookie) : request.body.token;
+      const token = request.body.token;
       if (!await accounts.allowAttempt(action, request.ip ?? "", request.body.email, token)) {
         return page(request, response.status(429), { problem: messages.tooManyAttempts });
       }
@@ -168,12 +168,16 @@ export function accountPages(locale: string, messages: typeof english, render: R
       return page(request, response.status(422), { error: passwordHint });
     }
     const { token, code } = await accounts.register(email, password, locale);
-    await sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + code });
-    response.cookie(registrationCookie, token, {
-      httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: verificationLifetime,
-    });
+    await sendRegistrationCode(response, email, token, code);
     response.redirect(303, base + "/verify");
   });
+
+  async function sendRegistrationCode(response: Response, email: string, token: string, code: string) {
+    await sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + code });
+    response.cookie(registrationCookie, token, {
+      httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: registrationLifetime,
+    });
+  }
 
   router.get(["/reset-password", "/verify-email-change", "/verify-recovery-mailbox"], (request, response) => {
     const token = request.query.token;
@@ -190,11 +194,31 @@ export function accountPages(locale: string, messages: typeof english, render: R
       httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: sessionLifetime,
     });
   }
-  router.post("/verify", throttle("verify"), async (request, response) => {
+  router.post("/verify", async (request, response) => {
     const token = browserToken(request, registrationCookie);
-    const session = await accounts.verifyRegistration(token, request.body.code);
-    if (!session) return page(request, response.status(422), { error: messages.verifyResult });
-    setSession(response, session);
+    const { action, email, code } = request.body;
+    const result = await accounts.submitRegistration(token, request.ip ?? "",
+      action === "change" ? { action, email } : action === "resend" ? { action } : { action: "verify", code });
+    const correction = action === "change" && typeof email === "string" ? email.trim().slice(0, 254) : undefined;
+    if (result.status === "renewed") {
+      try {
+        await sendRegistrationCode(response, result.email, result.token, result.code);
+      } catch {
+        return page(request, response.status(503), { email: result.email, problem: messages.accountUnavailable });
+      }
+      return page(request, response, { email: result.email, notice: messages.latestCode });
+    }
+    if (result.status === "limited") {
+      return page(request, response.status(429), { email: result.email, correction, problem: messages.tooManyAttempts });
+    }
+    if (result.status !== "verified") {
+      const errors = {
+        invalidEmail: messages.invalidEmail, missing: messages.verifyResult, exhausted: messages.verifyResult, wrong: messages.wrongCode,
+        expired: messages.expiredCode, incomplete: messages.incompleteCode,
+      };
+      return page(request, response.status(422), { email: result.email, correction, error: errors[result.status] });
+    }
+    setSession(response, result.session);
     response.clearCookie(registrationCookie, { path: "/", secure: true });
     response.redirect(303, base + "/profile");
   });
