@@ -56,8 +56,6 @@
       {% endif %}
       <button name="approve" value="yes">{{ title }}</button>
     </form>
-  {% elif recoveryForm %}
-    {% include "recovery-form.njk" %}
   {% else %}
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ base }}{{ pagePath }}{% endif %}">

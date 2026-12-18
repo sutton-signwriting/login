@@ -1,0 +1,44 @@
+{% extends "orbit.njk" %}
+{% from "password-field.njk" import passwordField %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+  <script defer src="/assets/orbit/password.js"></script>
+{% endblock %}
+{% block card %}
+  <main>
+    <h1>{{ title }}</h1>
+    {% if problem or error %}<p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>{% endif %}
+    {% if notice %}<p role="status" tabindex="-1" autofocus>{{ notice }}</p>{% endif %}
+    {% if addresses %}
+      <p>{{ messages.activeEmail }} <bdi dir="ltr">{{ addresses.active }}</bdi></p>
+      {% if addresses.pending %}
+        <p>{{ messages.pendingEmail }} <bdi dir="ltr">{{ addresses.pending }}</bdi></p>
+        <form method="post" action="{{ base }}/change-email">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button name="cancel" value="{{ addresses.cancellation }}">{{ messages.cancelEmailChange }}</button>
+        </form>
+      {% endif %}
+      <form method="post" action="{{ base }}/change-email">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="field">
+          <label for="email">{{ messages.newEmail }}</label>
+          <input id="email" type="email" name="email" dir="ltr" value="{{ email }}" autocomplete="email" required>
+        </div>
+        {{ passwordField("password", messages.currentPassword, messages.showCurrentPassword, messages.hideCurrentPassword) }}
+        <button type="submit">{{ title }}</button>
+      </form>
+    {% elif token %}
+      <form method="post" action="{{ base }}/verify-email-change">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="token" value="{{ token }}">
+        <button type="submit">{{ title }}</button>
+      </form>
+    {% elif not notice and not problem %}
+      <p>{{ messages.changeResult }}</p>
+    {% endif %}
+    <nav>
+      {% if not addresses %}<a href="{{ base }}/change-email">{{ messages.emailAddress }}</a>{% endif %}
+      <a href="{{ base }}/account">{{ messages.account }}</a>
+    </nav>
+  </main>
+{% endblock %}

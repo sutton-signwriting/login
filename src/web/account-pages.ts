@@ -49,17 +49,15 @@ export function accountPages(locale: string, messages: typeof english, render: R
   const resetRequested = messages.resetRequested.replace("{minutes}", resetMinutes);
   const router = Router();
   const issuer = administration?.issuer;
-  const recoveryTitles = {
+  const titles: Record<string, string> = {
     "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange,
     "/recovery-review": messages.recoveryReview, "/verify-recovery-mailbox": messages.verifyRecoveryMailbox,
-  };
-  const titles: Record<string, string> = {
     "/change-password": messages.changePassword,
     "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
     "/connect-signpuddle": messages.connectSignPuddle, "/recover-signpuddle": messages.recoverSignPuddle,
     "/verify-signpuddle": messages.verifySignPuddle,
-    "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile, ...recoveryTitles,
+    "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile,
   };
   const routes = Object.keys(titles);
   function returnTask(request: Request) {
@@ -75,11 +73,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const pagePath = request.path.toLowerCase().replace(/\/$/, "") || "/login";
     const login = pagePath === "/login";
     const credentials = login || pagePath === "/signup" || pagePath === "/reset-password";
-    const input = (login || pagePath === "/signup" || pagePath === "/forgot-password") && hasValidFormToken(request) ? request.body : undefined;
+    const emailForm = login || pagePath === "/signup" || pagePath === "/forgot-password" || pagePath === "/change-email";
+    const input = emailForm && hasValidFormToken(request) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
     response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
       switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
-      title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
+      title: titles[pagePath],
       csrf: formToken(request, response), ...fields }));
   }
 
@@ -93,7 +92,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   };
-  router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password"], (request, response, next) => {
+  router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password",
+    "/change-email", "/verify-email-change"], (request, response, next) => {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
@@ -355,26 +355,38 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.passwordChanged });
   });
 
-  router.get("/change-email", async (request, response) => {
-    if (await currentProfile(request, response)) page(request, response);
-  });
-  router.post("/change-email", throttle("change-email"), async (request, response) => {
-    const current = await currentProfile(request, response);
-    if (!current) return;
+  router.post("/change-email", throttle("change-email"));
+  router.all("/change-email", async (request, response) => {
+    const session = browserToken(request, sessionCookie);
+    const id = session && await accounts.session(session);
+    if (!id) return response.redirect(303, signInPath(base, request.path));
+    const show = async (status: number, fields = {}) => {
+      const addresses = await accounts.emailStatus(id);
+      page(request, response.status(status), { addresses, ...fields });
+    };
+    if (request.method !== "POST") return show(200);
+    if (request.body.cancel !== undefined) {
+      const cancellation = validToken(request.body.cancel);
+      if (!cancellation || !await accounts.cancelEmailChange(session, id, cancellation)) {
+        return page(request, response.status(403), { problem: messages.invalidRequest });
+      }
+      return show(200, { notice: messages.emailChangeCanceled });
+    }
     const email = canonicalEmail(request.body.email);
     const password = request.body.password;
-    if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
+    if (!email) return show(422, { error: messages.invalidEmail });
     if (typeof password !== "string" || !password) {
-      return page(request, response.status(422), { email, error: messages.passwordRequired });
+      return show(422, { email, error: messages.passwordRequired });
     }
-    const result = await accounts.requestEmailChange(current.id, email, password);
+    const result = await accounts.requestEmailChange(session, id, email, password);
+    if (result.status === "stale") return page(request, response.status(403), { problem: messages.invalidRequest });
     if (result.status === "limited") return page(request, response.status(429), { problem: messages.tooManyAttempts });
-    if (result.status === "denied") return page(request, response.status(401), { email, error: messages.signInFailed });
+    if (result.status === "denied") return show(401, { email, error: messages.checkCurrentPassword });
     if (result.token) {
       void sendLink(email, "/verify-email-change", result.token, messages.verifyEmailChange, messages.changeMailIntro)
         .catch(() => console.error("Email change verification delivery failed."));
     }
-    page(request, response, { notice: messages.changeRequested });
+    return show(200, { email: "", notice: messages.changeRequested });
   });
 
   router.post("/verify-recovery-mailbox", throttle("verify-recovery-mailbox"), async (request, response) => {

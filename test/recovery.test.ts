@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 import { test } from "node:test";
@@ -531,24 +532,146 @@ test("only one password change wins and earlier forms and reset links expire", a
   assert.equal((await login(f, owner, replacement)).status, 303);
 });
 
-test("a password change waiting on a credential lock rechecks session expiry", async t => {
-  await using f = await accountFixture(t);
-  const session = await f.register(owner, original);
-  const proof = await changeForm(f, session);
+async function expireWhileWaiting(f: Fixture, table: "account_passwords" | "global_accounts", submit: () => Promise<Response>) {
   const lock = await f.pool.connect();
   let pending: Promise<Response>;
   try {
     await lock.query("BEGIN");
-    await lock.query("SELECT 1 FROM account_passwords FOR UPDATE");
-    pending = f.post("change-password", { ...change, proof }, undefined, session);
+    await lock.query(`SELECT 1 FROM ${table} FOR UPDATE`);
+    pending = submit();
     await waitUntil(async () => (await f.pool.query(`
-      SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%account_passwords%'
+      SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%${table}%'
     `)).rowCount === 1);
     f.advance(2 * 60 * 60_000);
   } finally {
     await lock.query("ROLLBACK");
     lock.release();
   }
-  assert.equal((await pending).status, 403);
+  return pending;
+}
+
+test("a password change waiting on a credential lock rechecks session expiry", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const proof = await changeForm(f, session);
+  const response = await expireWhileWaiting(f, "account_passwords", () =>
+    f.post("change-password", { ...change, proof }, undefined, session));
+  assert.equal(response.status, 403);
+  assert.equal((await login(f, owner)).status, 303);
+});
+
+test("Security shows the active and pending Verified Email until the proof expires", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await f.register(owner, original);
+  const read = async () => (await fetch(f.origin + "/en/change-email", { headers: { cookie } })).text();
+  assert.match(await read(), /owner@example\.test/);
+  await f.post("change-email", { email: " New@Example.Test ", password: original }, undefined, cookie);
+  assert.match(await read(), /Pending email[^@]*new@example\.test/);
+  f.advance(20 * 60_000);
+  assert.doesNotMatch(await read(), /new@example\.test/);
+});
+
+test("canceling a pending change spends only the signed-in owner's displayed proof", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await f.register(owner, original);
+  const other = await f.register("other@example.test", original);
+  const email = "pending@example.test";
+  const request = () => f.post("change-email", { email, password: original }, undefined, cookie);
+  const cancel = async (response: Response) => {
+    const html = await response.text();
+    const value = html.match(/name="cancel" value="([^"]+)"/)?.[1];
+    assert.ok(value);
+    return { cancel: value };
+  };
+  const first = await cancel(await request());
+  const token = lastProof(f);
+  assert.equal((await f.post("change-email", first, undefined, other)).status, 403);
+  const canceled = await f.post("change-email", first, undefined, cookie);
+  assert.match(await canceled.text(), /Email change canceled/);
+  await f.post("verify-email-change", { token });
+  assert.equal((await login(f, email)).status, 401);
+  assert.equal((await login(f, owner)).status, 303);
+  assert.equal(f.mailbox.length, 3);
+  await request();
+  const next = lastProof(f);
+  assert.equal((await f.post("change-email", first, undefined, cookie)).status, 403);
+  await f.post("verify-email-change", { token: next });
+  assert.equal((await login(f, email)).status, 303);
+});
+
+test("a replacement request supersedes earlier links without disclosing a taken address", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await f.register(owner, original);
+  const taken = "other@example.test";
+  await f.register(taken, original);
+  const request = (email: string) => f.post("change-email", { email, password: original }, undefined, cookie);
+  await request("first@example.test");
+  const token = lastProof(f);
+  const result = await request(taken);
+  assert.match(await result.text(), /Pending email[^@]*other@example\.test/);
+  assert.equal(f.mailbox.length, 3);
+  await f.post("verify-email-change", { token });
+  assert.equal((await login(f, owner)).status, 303);
+  assert.equal((await login(f, "first@example.test")).status, 401);
+});
+
+test("Portuguese email changes keep linked names and Site Grants with or without JavaScript", async t => {
+  await using f = await accountFixture(t, true);
+  const cookie = await f.register(owner, original);
+  await f.post("profile", { action: "skip" }, undefined, cookie);
+  await f.pool.query(await readFile("db/site-grants.sql", "utf8"));
+  await f.pool.query(`
+    INSERT INTO site_grants (account_id, scope, site, role) SELECT account_id, 'global', '*', 'view' FROM global_accounts;
+    INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20','Synthetic Writer');
+    INSERT INTO legacy_identities SELECT 'sp20','Synthetic Writer', account_id FROM global_accounts;
+  `);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const email = "novo@example.test";
+  async function openSecurity(address: string, javaScriptEnabled: boolean) {
+    const page = await browser.newPage({ javaScriptEnabled });
+    page.setDefaultTimeout(5000);
+    await page.goto(f.origin + "/pt-BR/login");
+    await page.locator("#email").fill(address);
+    await page.locator("#password").fill(original);
+    await page.getByRole("button", { name: "Entrar" }).click();
+    await page.getByRole("link", { name: "Endereço de e-mail" }).click();
+    return page;
+  }
+  const page = await openSecurity(owner, false);
+  const submit = async () => {
+    await page.getByLabel("Novo e-mail").fill(email);
+    await page.getByLabel("Senha atual").fill(original);
+    await page.getByRole("button", { name: "Alterar e-mail de acesso" }).click();
+    assert.deepEqual(await page.locator("main bdi").allTextContents(), [owner, email]);
+  };
+  await submit();
+  await page.getByRole("button", { name: "Cancelar alteração de e-mail" }).click();
+  assert.equal(await page.getByRole("status").innerText(), "Alteração de e-mail cancelada.");
+  assert.deepEqual(await page.locator("main bdi").allTextContents(), [owner]);
+  await submit();
+  const link = verificationLink(f.mailbox.at(-1)!);
+  assert.equal(link.pathname, "/pt-BR/verify-email-change");
+  await page.goto(f.origin + link.pathname + link.search);
+  await page.getByRole("button", { name: "Verificar novo e-mail" }).click();
+  assert.match(await page.getByRole("status").innerText(), /Tente entrar/);
+
+  const enhanced = await openSecurity(email, true);
+  assert.equal(await enhanced.locator("main bdi").innerText(), email);
+  await enhanced.getByRole("button", { name: "Mostrar senha atual" }).click();
+  assert.equal(await enhanced.locator("#password").getAttribute("type"), "text");
+  await enhanced.goto(f.origin + "/pt-BR/connect-signpuddle");
+  assert.match(await enhanced.locator("main").innerText(), /Synthetic Writer/);
+  const grants = await f.pool.query("SELECT role FROM site_grants JOIN global_accounts USING (account_id) WHERE verified_email = $1", [email]);
+  assert.deepEqual(grants.rows, [{ role: "view" }]);
+});
+
+test("an email request waiting for the account lock cannot outlive its session", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const response = await expireWhileWaiting(f, "global_accounts", () =>
+    f.post("change-email", { email: "late@example.test", password: original }, undefined, session));
+  assert.equal(response.status, 403);
+  assert.equal(f.mailbox.length, 1);
   assert.equal((await login(f, owner)).status, 303);
 });
