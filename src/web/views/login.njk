@@ -1,4 +1,5 @@
 {% extends "orbit.njk" %}
+{% if notice %}{% set pagePath = "/login" %}{% set switching = true %}{% endif %}
 {% if task %}{% set localeQuery = "?task=" + task %}
 {% elif switching %}{% set localeQuery = "?switch=1" %}{% endif %}
 {% set signup = pagePath == "/signup" %}
@@ -26,7 +27,7 @@
     <h1>{{ title }}</h1>
     {% if notice %}
       <p role="status" tabindex="-1" autofocus>{{ notice }}</p>
-      <nav><a href="{{ base }}/login?switch=1">{{ messages.login }}</a></nav>
+      <nav><a href="{{ base }}{{ pagePath }}{{ localeQuery }}">{{ messages.login }}</a></nav>
     {% elif reset and not token %}
       <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
       <nav>
