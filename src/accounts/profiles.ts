@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { lockLiveSession, type AccountSession } from "./accounts.js";
 import { lockHandle } from "./handles.js";
 import { lockLegacyMembership } from "./legacy-claims.js";
 import { inTransaction, type Database } from "../database.js";
@@ -34,7 +35,7 @@ export function sharedProfile(profile: ProfileFields) {
 const previousNames = new Map([["ASL", "ase"], ["Libras", "bzs"]]);
 
 export class Profiles {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
   async get(accountId: string, db: Database = this.pool) {
     const { rows: [profile] } = await db.query<Profile>(`
@@ -52,17 +53,19 @@ export class Profiles {
     await this.pool.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [accountId]);
   }
 
-  async save(accountId: string, fields: ProfileFields, updateLocation: boolean) {
+  async save({ id: accountId, token }: AccountSession, fields: ProfileFields, updateLocation: boolean) {
     try {
       return await inTransaction(this.pool, async db => {
         const { rows: [current] } = await db.query<{ username: string | null }>(
           "SELECT username FROM global_accounts WHERE account_id = $1 FOR NO KEY UPDATE", [accountId]);
+        if (!current) return "stale";
         const selecting = fields.username && fields.username !== current.username;
         if (selecting) await lockLegacyMembership(db);
         // Lock both ends of a switch in a stable order, including a handle being cleared.
         for (const handle of [...new Set([current.username, fields.username])].sort()) {
           if (handle) await lockHandle(db, handle);
         }
+        if (!await lockLiveSession(db, token, accountId, this.now)) return "stale";
         if (selecting) {
           const { rows: [selection] } = await db.query(`
             SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready,

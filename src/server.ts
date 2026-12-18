@@ -35,7 +35,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   app.set("trust proxy", "127.0.0.1");
   const now = options.now ?? (() => new Date());
   const accounts = new Accounts(pool, now);
-  const profiles = new Profiles(pool);
+  const profiles = new Profiles(pool, now);
   const oidcFile = process.env.LOGIN_OIDC_FILE;
   if (oidcFile && !origin) throw Error("LOGIN_ORIGIN is required for OIDC.");
   const oidc = oidcFile && origin ? createIssuer(origin, oidcFile, pool, accounts, profiles) : undefined;

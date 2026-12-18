@@ -109,6 +109,18 @@ test("upgrading protects earlier owners and leaves competing historical owners f
   assert.equal((await save("Bird")).status, 422);
 });
 
+async function withBarrier(f: Fixture, lock: string, run: (barrier: PoolClient) => Promise<void>) {
+  const barrier = await f.pool.connect();
+  try {
+    await barrier.query("BEGIN");
+    await barrier.query(lock);
+    await run(barrier);
+  } finally {
+    await barrier.query("ROLLBACK");
+    barrier.release();
+  }
+}
+
 async function waitForBlockedWrites(db: PoolClient, count: number) {
   const deadline = Date.now() + 5000;
   while ((await db.query("SELECT DISTINCT pid FROM pg_locks WHERE NOT granted")).rows.length < count) {
@@ -124,20 +136,14 @@ test("case variants race for one folded handle while both exact Legacy Identitie
   for (const name of ["River", "RIVER"]) await seed(f, name, "synthetic password");
   const claim = (legacyUsername: string, session: string) =>
     f.post(route, { legacyUsername, password: "synthetic password" }, undefined, session);
-  const barrier = await f.pool.connect();
-  try {
-    await barrier.query("BEGIN");
-    await barrier.query("LOCK TABLE legacy_identities IN SHARE MODE");
+  await withBarrier(f, "LOCK TABLE legacy_identities IN SHARE MODE", async barrier => {
     const first = claim("River", later);
     await waitForBlockedWrites(barrier, 1);
     const second = claim("RIVER", earlier);
     await waitForBlockedWrites(barrier, 2);
     await barrier.query("COMMIT");
     assert.deepEqual([(await first).status, (await second).status], [303, 303]);
-  } finally {
-    await barrier.query("ROLLBACK");
-    barrier.release();
-  }
+  });
   assert.deepEqual((await f.pool.query(`SELECT legacy_username, verified_email, protected_handle, password_md5
     FROM legacy_identities JOIN global_accounts USING (account_id)
     JOIN legacy_claim_accounts USING (source, legacy_username) ORDER BY legacy_username`)).rows, [
@@ -154,21 +160,19 @@ test("profile selection waits for the claim and respects the committed handle ow
   await f.pool.query("SELECT reconcile_handles(ARRAY['River'])");
   const save = (session: string, username: string) =>
     f.post("profile", { action: "save", preferred_locale: "en", username }, undefined, session);
-  const barrier = await f.pool.connect();
-  try {
-    await barrier.query("BEGIN");
-    await barrier.query("LOCK TABLE legacy_identities IN SHARE MODE");
+  await withBarrier(f, "LOCK TABLE legacy_identities IN SHARE MODE", async barrier => {
     const claim = f.post(route, { legacyUsername: "River", password: "synthetic password" }, undefined, holder);
     await waitForBlockedWrites(barrier, 1);
     const attempt = save(other, "RIVER");
     await waitForBlockedWrites(barrier, 2);
     await barrier.query("COMMIT");
     assert.equal((await claim).status, 303);
-    assert.equal((await attempt).status, 422);
-  } finally {
-    await barrier.query("ROLLBACK");
-    barrier.release();
-  }
+    const denied = await attempt;
+    assert.equal(denied.status, 422);
+    const html = await denied.text();
+    assert.match(html, /This handle is already in use/);
+    assert.doesNotMatch(html, /href="\/en\/connect-signpuddle"/);
+  });
   assert.equal((await save(holder, "riVER")).status, 303);
   assert.deepEqual((await f.pool.query("SELECT verified_email, username FROM global_accounts ORDER BY verified_email")).rows, [
     { verified_email: "holder@example.test", username: "river" },
@@ -177,14 +181,37 @@ test("profile selection waits for the claim and respects the committed handle ow
   assert.equal((await f.pool.query("SELECT * FROM historical_handle_collisions")).rowCount, 0);
 });
 
+test("clearing a colliding handle waits for the claim and cannot commit after logout", async t => {
+  await using f = await accountFixture(t);
+  const existing = await registerHolder(f, "existing@example.test");
+  const holder = await registerHolder(f, "holder@example.test");
+  await f.pool.query("UPDATE global_accounts SET username = 'river' WHERE verified_email = 'existing@example.test'");
+  await seed(f, "River", "synthetic password");
+  await withBarrier(f, "LOCK TABLE legacy_identities IN SHARE MODE", async barrier => {
+    const claim = f.post(route, { legacyUsername: "River", password: "synthetic password" }, undefined, holder);
+    await waitForBlockedWrites(barrier, 1);
+    const clear = f.post("profile", { action: "save", preferred_locale: "en", username: "" }, undefined, existing);
+    await waitForBlockedWrites(barrier, 2);
+    await barrier.query(`DELETE FROM account_sessions USING global_accounts a
+      WHERE account_sessions.account_id = a.account_id AND a.verified_email = 'existing@example.test'`);
+    await barrier.query("COMMIT");
+    assert.equal((await claim).status, 303);
+    assert.equal((await clear).headers.get("location"), "/en/login?task=profile");
+  });
+  assert.deepEqual((await f.pool.query(`SELECT verified_email, username, protected_handle FROM global_accounts
+    LEFT JOIN legacy_identities USING (account_id) ORDER BY verified_email`)).rows, [
+    { verified_email: "existing@example.test", username: "river", protected_handle: null },
+    { verified_email: "holder@example.test", username: null, protected_handle: "river" },
+  ]);
+  assert.deepEqual((await f.pool.query("SELECT legacy_username FROM historical_handle_collisions")).rows,
+    [{ legacy_username: "River" }]);
+});
+
 test("a password claim cannot outlive the signed-in claimant while waiting for the Legacy Account", async t => {
   await using f = await accountFixture(t);
   const session = await registerHolder(f, "holder@example.test");
   await seed(f, "River", "synthetic password");
-  const barrier = await f.pool.connect();
-  try {
-    await barrier.query("BEGIN");
-    await barrier.query("SELECT FROM legacy_claim_accounts FOR UPDATE");
+  await withBarrier(f, "SELECT FROM legacy_claim_accounts FOR UPDATE", async barrier => {
     const claim = f.post(route, { legacyUsername: "River", password: "synthetic password" }, undefined, session);
     await waitForBlockedWrites(barrier, 1);
     await barrier.query("DELETE FROM account_sessions");
@@ -194,10 +221,7 @@ test("a password claim cannot outlive the signed-in claimant while waiting for t
       LEFT JOIN legacy_identities USING (source, legacy_username)`)).rows,
     [{ password_md5: syntheticHash("synthetic password"), account_id: null }]);
     assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
-  } finally {
-    await barrier.query("ROLLBACK");
-    barrier.release();
-  }
+  });
 });
 
 for (const stale of ["session", "proof"]) {
@@ -208,10 +232,7 @@ for (const stale of ["session", "proof"]) {
     await f.post("recover-signpuddle", { legacyUsername: "River" }, undefined, session);
     await f.waitForMail(2);
     const token = verificationLink(f.mailbox[1]).searchParams.get("token")!;
-    const barrier = await f.pool.connect();
-    try {
-      await barrier.query("BEGIN");
-      await barrier.query("SELECT FROM legacy_recovery_tokens FOR UPDATE");
+    await withBarrier(f, "SELECT FROM legacy_recovery_tokens FOR UPDATE", async barrier => {
       const claim = f.post("verify-signpuddle", { token }, undefined, session);
       await waitForBlockedWrites(barrier, 1);
       if (stale === "session") await barrier.query("DELETE FROM account_sessions");
@@ -220,10 +241,7 @@ for (const stale of ["session", "proof"]) {
       assert.equal((await claim).status, 303);
       assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
       assert.equal((await f.pool.query("SELECT FROM legacy_recovery_tokens")).rowCount, 1);
-    } finally {
-      await barrier.query("ROLLBACK");
-      barrier.release();
-    }
+    });
   });
 }
 

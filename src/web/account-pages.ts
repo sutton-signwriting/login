@@ -561,7 +561,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
         const place = options ? { country, region } : { country: profile.country, region: profile.region };
         return editProfile(request, response, { ...fields, ...place }, onboarding, options, { preview: true });
       } else {
-        const failure = await profiles.save(current.id, {
+        const failure = await profiles.save(current, {
           ...fields,
           username: fields.username.toLowerCase() || null,
           display_name: fields.display_name || null,
@@ -569,6 +569,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
           country: country || null,
           region: region || null,
         }, locationSubmitted && !!options);
+        if (failure === "stale") return response.redirect(303, signInPath(base, request.path));
         if (failure) return editProfile(request, response.status(422), fields, onboarding, options, {
           error: messages[failure], linkLegacy: failure === "historicalHandle",
         });

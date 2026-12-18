@@ -20,6 +20,8 @@ export function liveAccountSession(at: "$2" | "$3" | "$4") {
     ${at}::timestamptz - ${defaultLimits.idle} * interval '1 second'`;
 }
 
+export type AccountSession = { id: string; token: string };
+
 export async function lockLiveSession(db: PoolClient, session: string, id: string, now: () => Date) {
   const token = digest(session);
   await db.query("SELECT 1 FROM account_sessions WHERE token_hash = $1 FOR UPDATE", [token]);

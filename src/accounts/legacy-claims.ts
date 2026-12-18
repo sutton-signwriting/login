@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { inTransaction } from "../database.js";
-import { canonicalEmail, countAttempt, lockLiveSession } from "./accounts.js";
+import { canonicalEmail, countAttempt, lockLiveSession, type AccountSession } from "./accounts.js";
 import { handleError, lockHandle } from "./handles.js";
 import { digest, newToken, verificationLifetime } from "./proofs.js";
-
-type Claimant = { id: string; token: string };
 
 async function lockLegacyAccount(db: PoolClient, username: string, hash?: string) {
   const { rows } = await db.query<{ recovery_mailbox: string | null; matches: boolean | null }>(`
@@ -111,7 +109,7 @@ export class LegacyClaims {
     return rows.map(row => row.legacy_username);
   }
 
-  async prove({ id: accountId, token }: Claimant, username: string, password: string) {
+  async prove({ id: accountId, token }: AccountSession, username: string, password: string) {
     const hash = createHash("md5").update(password).digest("hex");
     await inTransaction(this.pool, async db => {
       const candidate = await lockClaim(db, username, accountId, hash);
@@ -149,7 +147,7 @@ export class LegacyClaims {
     });
   }
 
-  async redeem({ id: accountId, token: session }: Claimant, token: string) {
+  async redeem({ id: accountId, token: session }: AccountSession, token: string) {
     const key = [digest(token), accountId];
     await inTransaction(this.pool, async db => {
       const { rows: [proof] } = await db.query<{ legacy_username: string }>(`SELECT legacy_username FROM legacy_recovery_tokens
