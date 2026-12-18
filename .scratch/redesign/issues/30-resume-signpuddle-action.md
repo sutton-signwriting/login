@@ -26,3 +26,21 @@
 Use a controlled clock and synthetic partner to separate the two expirations. Check explicit save counts, cancellation, restart and a different account attempting to resume the original writer’s draft.
 
 Use synthetic data only. Check the localized flow in Chromium with JavaScript off and enhanced controls with it on.
+
+## Verification
+
+`npm run check:ticket -- e081bdeb26ee0f60542f9c142ab2db0ec02eaa70` exited 0 after review fixes. Lint and typechecking passed. All 240 tests passed with zero failures, skips or cancellations.
+
+All 17 focused SignPuddle Entry tests passed in Chromium. With JavaScript disabled, the Brazilian Portuguese consent flow restored Entry 42, the search “água & rio”, both filters, compact layout, the local bookmark and the viewport at example 7. With JavaScript enabled, the Login window returned to the same reading position after the pending action expired.
+
+The synthetic partner uses a five-minute action deadline and an independent clock. Restart and sign-in each left the save count at zero. Explicit confirmation raised it to one. Expired authorization established no session. Switching accounts denied access to the original draft and rejected the old confirmation. The original writer recovered the draft unchanged. No live SignPuddle service was changed.
+
+## Review
+
+### Standards
+
+Stored the pending action with the session in one write and grouped the shared partner dependencies. No outstanding findings on re-review.
+
+### Spec
+
+Preserved localized multiword searches and repeated filters through the redirect. No outstanding findings on re-review.
