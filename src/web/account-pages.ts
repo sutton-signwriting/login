@@ -425,7 +425,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
   }
 
-  function locationName(fields: ProfileFields, options: Awaited<ReturnType<typeof profilePlaces>>) {
+  type ProfilePlaces = Awaited<ReturnType<typeof profilePlaces>>;
+  function locationName(fields: Pick<ProfileFields, "country" | "region">, options: ProfilePlaces) {
+    if (!fields.country) return;
     const country = options?.selectedCountry?.name ?? fields.country;
     const region = options?.subdivisions.find(({ code }) => code === fields.region)?.name ?? fields.region;
     return [country, region].filter(Boolean).join(", ");
@@ -454,7 +456,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const { username, display_name, verified_email } = current.profile;
     const displayName = display_name ?? (username ? null : verified_email);
     const initials = (displayName ?? username ?? "").split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
-    const location = shared.country && locationName(current.profile,
+    const location = shared.country && locationName(shared,
       await profilePlaces(shared.country, shared.region ?? ""));
     page(request, response, {
       shared, location, initials, username, displayName,
@@ -472,14 +474,19 @@ export function accountPages(locale: string, messages: typeof english, render: R
     return uid && issuer ? issuer.pathFor("resume", { uid }) : base + "/account";
   }
   function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
-    options: Awaited<ReturnType<typeof profilePlaces>>, error?: string, preview = false) {
+    options: ProfilePlaces, { error, preview }: { error?: string; preview?: boolean } = {}) {
+    const shared = preview ? sharedProfile(fields) : undefined;
     page(request, response, {
-      shared: preview && sharedProfile(fields),
-      location: preview && fields.share_location && locationName(fields, options),
+      shared, location: shared && locationName(shared, options),
       ...options, fields, onboarding, error, resume: resumeInteraction(request),
       locationProblem: options ? undefined : messages.locationUnavailable,
       region: options?.selection.valid ? options.selection.region : undefined,
     });
+  }
+
+  const savedCookie = "__Host-login-profile-saved";
+  function savedMarker(request: Request) {
+    return digest("profile-saved:" + browserToken(request, sessionCookie)).toString("hex");
   }
 
   router.get("/profile", async (request, response) => {
@@ -488,14 +495,17 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const { profile } = current;
     const options = await profilePlaces(profile.country ?? "", profile.region ?? "");
     if (profile.profile_completed && request.query.edit !== "1") {
-      const savedLocation = locationName(profile, options);
+      const saved = browserToken(request, savedCookie) === savedMarker(request);
+      if (saved) response.clearCookie(savedCookie, { secure: true, path: "/" });
+      const shared = sharedProfile(profile);
       return page(request, response, {
-        title: messages.profileLanguages, summary: true, saved: request.query.saved === "1", fields: profile, savedLocation,
-        shared: sharedProfile(profile), location: profile.share_location && savedLocation,
+        title: messages.profileLanguages, summary: true, saved, fields: profile,
+        savedLocation: locationName(profile, options),
+        shared, location: locationName(shared, options),
         signs: profile.signwriting_name && signWritingName(profile.signwriting_name),
       });
     }
-    editProfile(request, response, profile, !profile.profile_completed, options);
+    editProfile(request, response, profile, !profile.profile_completed, options?.selection.valid ? options : undefined);
   });
   router.post("/profile", async (request, response) => {
     const current = await currentProfile(request, response);
@@ -508,24 +518,27 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
 
     const fields = profileInput(request.body);
-    if (!fields || (action !== "save" && action !== "country" && action !== "preview")) {
+    if (!fields || (action !== "save" && action !== "country" && action !== "preview" && action !== "language")) {
       return page(request, response.status(422), { problem: messages.invalidRequest });
     }
     const locationSubmitted = Object.hasOwn(request.body, "country") || Object.hasOwn(request.body, "region");
     const { profile } = current;
     const country = locationSubmitted ? fields.country : profile.country ?? "";
     const region = locationSubmitted ? fields.region : profile.region ?? "";
-    const options = await profilePlaces(country, region);
+    const places = await profilePlaces(country, region);
+    // An unresolved stored code must never become a blank picker value on resubmission.
+    const unchanged = country === (profile.country ?? "") && region === (profile.region ?? "");
+    const options = unchanged && !places?.selection.valid ? undefined : places;
     const selection = options?.selection;
-    if (!options && (action === "country" || (locationSubmitted && (country || region)))) {
+    if (!options && (action === "country" || (!unchanged && (country || region)))) {
       return editProfile(request, response.status(503), fields, onboarding, options);
     }
 
     const placeError = selection && placeSelectionError(selection, messages);
-    if (action === "country") {
+    if (action === "country" || action === "language") {
       const invalidCountry = selection?.valid === false && selection.field === "country";
       return editProfile(request, response.status(invalidCountry ? 422 : 200), fields, onboarding, options,
-        invalidCountry ? placeError : undefined);
+        { error: invalidCountry ? placeError : undefined });
     }
 
     let error = locationSubmitted ? placeError : undefined;
@@ -535,7 +548,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
         error = messages[invalid];
       } else if (action === "preview") {
         const place = options ? { country, region } : { country: profile.country, region: profile.region };
-        return editProfile(request, response, { ...fields, ...place }, onboarding, options, undefined, true);
+        return editProfile(request, response, { ...fields, ...place }, onboarding, options, { preview: true });
       } else if (await profiles.save(current.id, {
         ...fields,
         username: fields.username.toLowerCase() || null,
@@ -544,12 +557,16 @@ export function accountPages(locale: string, messages: typeof english, render: R
         country: country || null,
         region: region || null,
       }, locationSubmitted && !!options)) {
-        return response.redirect(303, onboarding || resumeInteraction(request) ? afterProfile(request) : base + "/profile?saved=1");
+        if (onboarding || resumeInteraction(request)) return response.redirect(303, afterProfile(request));
+        response.cookie(savedCookie, savedMarker(request), {
+          secure: true, httpOnly: true, sameSite: "strict", path: "/", maxAge: 30_000,
+        });
+        return response.redirect(303, base + "/profile");
       } else {
         error = messages.handleInUse;
       }
     }
-    editProfile(request, response.status(422), fields, onboarding, options, error);
+    editProfile(request, response.status(422), fields, onboarding, options, { error });
   });
   const activity = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "long", timeZone: "UTC" });
   const sessionsPage: RequestHandler = async (request, response) => {

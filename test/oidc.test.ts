@@ -543,7 +543,7 @@ test("Operator CLI appointments and revocations change live UserInfo and reach b
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(await grants(), expected ? [{ scope: "global", role: "admin", site: scope }] : []);
     if (expected) {
-      const form = await page.request.get(issuer.origin + "/en/profile");
+      const form = await page.request.get(issuer.origin + "/en/profile?edit=1");
       const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
       // An existing authenticated form accepts only its own operation and fields.
       const profileSave = await page.request.post(issuer.origin + "/en/profile", {

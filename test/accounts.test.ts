@@ -70,12 +70,15 @@ test("registration requires matching passwords and mailbox proof in a localized 
     assert.doesNotMatch(await page.content(), /synthetic-registration/);
     await page.getByRole("link", { name: "Sua conta" }).click();
     await page.getByRole("link", { name: "Perfil e idiomas" }).click();
+    await page.getByRole("link", { name: "Editar perfil" }).click();
     assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "");
     assert.equal(await page.getByLabel("País", { exact: true }).count(), 0);
     await page.getByLabel("Nome de exibição", { exact: true }).fill("Perfil atualizado");
     await page.getByRole("button", { name: "Salvar" }).click();
     await page.getByRole("link", { name: "Editar perfil" }).click();
     assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "Perfil atualizado");
+    await page.getByRole("button", { name: "Cancelar" }).click();
+    await page.getByRole("link", { name: "Descartar alterações" }).click();
     await page.getByRole("link", { name: "Sua conta" }).click();
     await page.getByRole("button", { name: "Sair" }).click();
     assert.match(await page.locator("main").innerText(), /neste dispositivo/);
@@ -520,7 +523,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
       }
     }
     await Promise.all([first, second].map(page => page.getByRole("button", { name: "Save", exact: true }).click()));
-    const winner = [first, second].find(page => page.url().endsWith("/account") || page.url().endsWith("/profile?saved=1"))!;
+    const winner = first.url().endsWith("/account") ? first : second;
     const other = winner === first ? second : first;
     assert.ok(winner);
     assert.match(await other.getByRole("alert").innerText(), /handle.*in use/i);

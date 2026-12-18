@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { chromium } from "playwright";
 import { accountFixture } from "./support/accounts.js";
+
+async function profileBrowser(t: TestContext, origin: string, session: string, javaScriptEnabled: boolean) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled, viewport: { width: 390, height: 844 } });
+  const [name, value] = session.split("=");
+  await page.context().addCookies([{ name, value, url: origin.replace("http:", "https:") }]);
+  return page;
+}
 
 test("Profile and languages opens the saved profile before editing", async t => {
   await using f = await accountFixture(t, true);
   const session = await f.register("profile@example.test", "synthetic profile password");
   await f.post("profile", { action: "skip" }, undefined, session);
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
-  const [name, value] = session.split("=");
-  await page.context().addCookies([{ name, value, url: f.origin.replace("http:", "https:") }]);
+  const page = await profileBrowser(t, f.origin, session, false);
   await page.goto(f.origin + "/pt-BR/account");
   await page.getByRole("link", { name: "Perfil e idiomas" }).click();
   const edit = page.getByRole("link", { name: "Editar perfil" });
@@ -27,12 +32,22 @@ test("Profile and languages opens the saved profile before editing", async t => 
   const draft = await shared.innerText();
   assert.match(draft, /Sol/);
   assert.doesNotMatch(draft, /profile@example|Português|English/);
+  const beforeSave = await page.request.get(f.origin + "/pt-BR/profile");
+  assert.match(await beforeSave.text(), /Nenhum dado é compartilhado/);
   await page.getByRole("button", { name: "Salvar", exact: true }).click();
   assert.match(await page.getByRole("status").innerText(), /Perfil salvo/);
-  await page.goto(f.origin + "/pt-BR/profile");
+  await page.reload();
+  assert.equal(await page.getByRole("status").count(), 0);
   assert.equal(await shared.innerText(), draft);
   await edit.click();
   await display.fill("Lua");
+  await page.locator("body > details > summary").click();
+  await page.getByRole("button", { name: "English" }).click({ timeout: 3000 });
+  assert.equal(await page.getByLabel("Display name", { exact: true }).inputValue(), "Lua");
+  await page.locator("body > details > summary").click();
+  await page.getByRole("button", { name: "Português (Brasil)" }).click();
+  await preview.click();
+  assert.match(await shared.innerText(), /Lua/);
   const cancel = page.getByRole("button", { name: "Cancelar" });
   assert.ok(await cancel.isVisible());
   await cancel.click();
@@ -60,6 +75,13 @@ test("a reference outage leaves the saved location intact even on blank submissi
   assert.ok(summary.includes("US, US-CA"));
   await f.pool.query("ALTER TABLE unavailable_countries RENAME TO place_countries");
   assert.match(await read(), /United States, California/);
+  await f.pool.query("DELETE FROM place_subdivisions WHERE code = 'US-CA'");
+  const edit = await fetch(f.origin + "/en/profile?edit=1", { headers: { cookie: session } });
+  assert.match(await edit.text(), /location picker is temporarily unavailable/);
+  assert.equal((await save({ country: "US", region: "US-CA", display_name: "Still here" })).status, 303);
+  assert.match(await read(), /Still here/);
+  assert.match(await read(), /United States, US-CA/);
+  await f.pool.query("INSERT INTO place_subdivisions (country, code, name) VALUES ('US', 'US-CA', 'California')");
   assert.equal((await save({ country: "", region: "" })).status, 303);
   assert.doesNotMatch(await read(), /California/);
 });
@@ -67,11 +89,7 @@ test("a reference outage leaves the saved location intact even on blank submissi
 test("enhanced profile refreshes subdivisions without losing edits", async t => {
   await using f = await accountFixture(t, true);
   const session = await f.register("enhanced@example.test", "synthetic profile password");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const [name, value] = session.split("=");
-  await page.context().addCookies([{ name, value, url: f.origin.replace("http:", "https:") }]);
+  const page = await profileBrowser(t, f.origin, session, true);
   await page.goto(f.origin + "/pt-BR/profile");
   const display = page.getByLabel("Nome de exibição", { exact: true });
   await display.fill("Sol");
