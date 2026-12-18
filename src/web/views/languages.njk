@@ -1,7 +1,7 @@
 <ul>
   {% for option in locales %}
-  {% if pagePath == "/profile" and fields and not summary %}
-  <li><button form="choose-country" name="action" value="language" formaction="/{{ option.bcp47 }}/profile{{ localeQuery }}"
+  {% if snapshot or (pagePath == "/profile" and fields and not summary) %}
+  <li><button form="{{ "translate-choices" if snapshot else "choose-country" }}" name="action" value="language" formaction="/{{ option.bcp47 }}{{ pagePath }}{{ localeQuery }}"
     lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</button></li>
   {% else %}
   <li><a href="{% if localeLinks %}{{ localeLinks[option.bcp47] }}{% elif partner %}{{ formAction }}?language={{ option.bcp47 }}{% else %}/{{ option.bcp47 }}{{ pagePath }}{% if localeQuery %}{{ localeQuery }}{% elif token %}?token={{ token }}{% endif %}{% endif %}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>

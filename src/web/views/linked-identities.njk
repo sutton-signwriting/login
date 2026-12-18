@@ -8,7 +8,6 @@
     </p>
   {% endif %}
 {% endmacro %}
-{% if signupLinking %}{% set localeQuery = "?signup=link" %}{% endif %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
   <script defer src="/assets/orbit/password.js"></script>
@@ -20,7 +19,7 @@
     {% if matchCount %}
       <p>{{ messages.emailMatches }} ({{ matchCount }})</p>
       <nav>
-        <a href="{{ base }}{{ pagePath }}?signup=link">{{ messages.continueLinking }}</a>
+        <a class="primary" href="{{ base }}{{ pagePath }}{{ linkQuery }}">{{ messages.continueLinking }}</a>
         <a href="{{ base }}/profile">{{ messages.skipProfile }}</a>
       </nav>
     {% elif problem %}
@@ -112,9 +111,16 @@
       {% endif %}
     {% endif %}
     {% if signupLinking and (receipt or problem) %}
-      <nav><a href="{{ base }}/profile">{{ messages.profile }}</a></nav>
+      <nav><a class="primary" href="{{ base }}/profile">{{ messages.profile }}</a></nav>
     {% elif not signupLinking and not matchCount %}
       <nav><a href="{{ base }}/account">{{ messages.account }}</a></nav>
+    {% endif %}
+    {% if snapshot %}
+      <form id="translate-choices" method="post" hidden>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="snapshot" value="{{ snapshot }}">
+        <input type="hidden" name="signature" value="{{ signature }}">
+      </form>
     {% endif %}
   </main>
 {% endblock %}

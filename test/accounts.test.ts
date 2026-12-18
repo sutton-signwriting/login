@@ -238,9 +238,18 @@ test("registration sends a six-digit code and keeps historical matches private b
   assert.match(invitation, /Continue to linking/);
   const login = await f.post("login", { email, password: "synthetic registration password" });
   const otherSession = login.headers.getSetCookie()[0].split(";")[0];
-  const reopened = await fetch(offer.url, { headers: { cookie: otherSession } });
-  assert.doesNotMatch(await reopened.text(), /Continue to linking|HistoricalWriter/);
   assert.match(invitation, /href="\/en\/profile">Skip for now/);
+  const marker = verified.headers.getSetCookie().find(value => value.startsWith("__Host-login-linking="));
+  assert.ok(marker);
+  async function deniedOffer(cookies: string) {
+    const reopened = await fetch(offer.url, { headers: { cookie: cookies }, redirect: "manual" });
+    assert.equal(reopened.status, 303);
+    assert.equal(reopened.headers.get("location"), "/en/account");
+    assert.doesNotMatch(await reopened.text(), /Continue to linking|HistoricalWriter|Matches for your verified email/);
+  }
+  await deniedOffer(otherSession + "; " + marker.split(";")[0]);
+  assert.equal((await f.post("profile", { action: "skip" }, undefined, cookie)).status, 303);
+  await deniedOffer(cookie);
 });
 
 test("registration and password recovery reject a foreign origin even with the correct cookies and form token", async t => {
@@ -942,8 +951,23 @@ test("direct signup keeps linking and profile choices independent in Portuguese"
       assert.equal(await link("Pular por agora").getAttribute("href"), "/pt-BR/profile");
       assert.equal(await page.locator("main").getByRole("group").count(), 3);
       assert.doesNotMatch(await page.content(), /Recusada anteriormente/);
+      const switchLanguage = async (lang: string) => {
+        await page.locator("body > details > summary").click();
+        await page.locator(`body > details [lang="${lang}"]`).click();
+      };
       await choose();
-      await button("Confirmar escolhas").click();
+      const translation = page.locator("#translate-choices");
+      const tampered = await page.request.post(page.url(), { form: {
+        csrf: await translation.locator("[name=csrf]").inputValue(), action: "language",
+        snapshot: "altered", signature: await translation.locator("[name=signature]").inputValue(),
+      } });
+      assert.equal(tampered.status(), 409);
+      assert.doesNotMatch(await tampered.text(), /Lago|Rio|Vale/);
+      await switchLanguage("en");
+      assert.match(await page.locator("main").innerText(), /Link Lago/);
+      await button("Confirm choices").click();
+      assert.match(await page.locator("main").innerText(), /Linked Lago/);
+      await switchLanguage("pt-BR");
       const receipt = await page.locator("main").innerText();
       assert.match(receipt, /Nome vinculado Lago/);
       assert.match(receipt, /Recusada Rio/);

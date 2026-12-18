@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, resetLifetime, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
 import type { AdminShortcut } from "./admin-destinations.js";
@@ -18,6 +19,7 @@ import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
 import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern, uuid } from "./form-protection.js";
 
+const displayKey = randomBytes(32);
 const linkingCookie = "__Host-login-linking";
 const registrationCookie = "__Host-login-registration";
 const legacyProofCookie = "__Host-login-legacy-proof";
@@ -84,11 +86,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
   function switchingAccount(request: Request) {
     return accountPath(request) === "/login" && request.query.switch === "1";
   }
-  function signupLinking(request: Request) {
-    return accountPath(request) === "/connect-signpuddle" && request.query.signup === "link";
+  const signupQueries = { offer: "?signup=offer", link: "?signup=link" };
+  function signupStep(request: Request) {
+    const step = request.query.signup;
+    if (accountPath(request) === "/connect-signpuddle" && (step === "offer" || step === "link")) return step;
   }
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     const pagePath = accountPath(request);
+    const step = signupStep(request);
     const login = pagePath === "/login";
     const credentials = login || pagePath === "/signup" || pagePath === "/reset-password";
     const emailForm = login || pagePath === "/signup" || pagePath === "/forgot-password" || pagePath === "/change-email";
@@ -96,7 +101,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
     response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
       switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
-      title: titles[pagePath], signupLinking: signupLinking(request),
+      title: titles[pagePath], signupLinking: step === "link", localeQuery: step && signupQueries[step],
       csrf: formToken(request, response), ...fields }));
   }
 
@@ -261,7 +266,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.cookie(linkingCookie, linkingMarker(result.session), {
       httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: sessionLifetime,
     });
-    response.redirect(303, base + "/connect-signpuddle?signup=offer");
+    response.redirect(303, base + "/connect-signpuddle" + signupQueries.offer);
   });
 
   async function signIn(request: Request, response: Response) {
@@ -296,7 +301,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   async function linkingProfile(request: Request, response: Response) {
     const current = await currentProfile(request, response);
     if (!current) return;
-    const signup = request.query.signup === "offer" || signupLinking(request);
+    const signup = signupStep(request);
     if (signup && (current.profile.profile_completed || browserToken(request, linkingCookie) !== linkingMarker(current.token))) {
       response.redirect(303, base + "/account");
       return;
@@ -309,9 +314,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!current) return;
     const view = await legacyClaims.emailMatches(current);
     if (current.signup && !view.matches.length) return response.redirect(303, base + "/profile");
-    if (request.query.signup === "offer") {
+    if (current.signup === "offer") {
       return page(request, response, {
-        title: messages.signPuddleAccounts, matchCount: view.matches.length, localeQuery: "?signup=offer",
+        title: messages.signPuddleAccounts, matchCount: view.matches.length, linkQuery: signupQueries.link,
       });
     }
     page(request, response, {
@@ -323,6 +328,24 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await linkingProfile(request, response);
     if (!current) return;
     const { legacyUsername, password, proof, action } = request.body;
+    // Translate the displayed result without replaying a claim. Only the stored
+    // selection can authorize confirmation, never this copy of the page.
+    const signature = (snapshot: string) =>
+      createHmac("sha256", displayKey).update(current.token).update(snapshot).digest();
+    const showChoices = (fields: Record<string, unknown>) => {
+      if (current.signup !== "link") return page(request, response, fields);
+      const snapshot = Buffer.from(JSON.stringify(fields)).toString("base64url");
+      return page(request, response, { ...fields, snapshot, signature: signature(snapshot).toString("hex") });
+    };
+    if (current.signup === "link" && action === "language") {
+      const { snapshot } = request.body;
+      const submitted = validToken(request.body.signature);
+      if (typeof snapshot !== "string" || !submitted || !timingSafeEqual(signature(snapshot), Buffer.from(submitted, "hex"))) {
+        return page(request, response.status(409), { problem: messages.legacyProofStale });
+      }
+      const { selection, summary, receipt } = JSON.parse(Buffer.from(snapshot, "base64url").toString());
+      return showChoices({ selection, summary, receipt });
+    }
     if ((action === "reviewMatches" || action === "confirmMatches") &&
       !await accounts.allowLegacyAttempt(request.ip ?? "", current.id, "", action)) {
       return page(request, response.status(429), { problem: messages.tooManyAttempts });
@@ -342,16 +365,16 @@ export function accountPages(locale: string, messages: typeof english, render: R
       if ("invalid" in review) return page(request, response.status(422), {
         ...review, matchError: messages.matchRequired, identities: await legacyClaims.usernames(current.id),
       });
-      return page(request, response, review);
+      return showChoices(review);
     }
     if (action === "confirmMatches") {
       const receipt = await legacyClaims.confirmMatches(current, validToken(request.body.selection));
       if (!receipt) return page(request, response.status(409), { problem: messages.legacyProofStale });
-      return page(request, response, { receipt });
+      return showChoices({ receipt });
     }
     if (action === "cancelMatches") {
       await legacyClaims.cancelMatches(current, validToken(request.body.selection));
-      return response.redirect(303, base + "/connect-signpuddle" + (signupLinking(request) ? "?signup=link" : ""));
+      return response.redirect(303, base + "/connect-signpuddle" + (current.signup ? signupQueries.link : ""));
     }
     if (action !== undefined || proof !== undefined) {
       const decidedUsername = (action === "confirm" || action === "cancel") && typeof proof === "string"

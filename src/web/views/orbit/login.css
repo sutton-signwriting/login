@@ -16,7 +16,7 @@ input { min-width: 0; width: 100%; padding: 20px 16px 0; font-weight: 600; outli
 input[type=password] { letter-spacing: 2px }
 input[type=password] + button .slash { display: none }
 .field button { min-width: 48px; color: var(--muted); outline-offset: -5px }
-button[type=submit] {
+button[type=submit], nav a.primary {
   margin-top: 7px;
   min-height: 54px;
   border-radius: 50px;
@@ -30,6 +30,10 @@ button[type=submit] {
 button:hover { filter: brightness(.85) }
 nav { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 20px; margin-top: 12px; color: var(--accent); font-size: 14px; font-weight: 700 }
 nav a { padding: 10px 0 }
+nav a.primary { width: 100%; padding: 14px 20px; text-align: center }
+li button[form=translate-choices] { width: 100%; padding: 10px 12px; text-align: start; border-radius: 8px }
+li button[form=translate-choices]:hover { background: #f0effc }
+form[hidden] { display: none }
 
 @media (max-width: 610px) {
   h1 + p { font-size: 15px }
