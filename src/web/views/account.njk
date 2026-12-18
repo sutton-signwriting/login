@@ -63,15 +63,8 @@
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ base }}{{ pagePath }}{% endif %}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      {% if pagePath == "/verify" %}
-        <input type="hidden" name="token" value="{{ token }}">
-      {% else %}
-        <p><label>{{ messages.email }} <input type="email" name="email" value="{{ email }}" autocomplete="username" required></label></p>
-      {% endif %}
-      <p><label>{{ messages.password }} <input type="password" name="password" autocomplete="{% if pagePath == '/signup' %}new-password{% else %}current-password{% endif %}" required></label></p>
-      {% if pagePath == "/signup" %}
-        <p><label>{{ messages.confirmation }} <input type="password" name="confirmation" autocomplete="new-password" required></label></p>
-      {% endif %}
+      <p><label>{{ messages.email }} <input type="email" name="email" value="{{ email }}" autocomplete="username" required></label></p>
+      <p><label>{{ messages.password }} <input type="password" name="password" autocomplete="current-password" required></label></p>
       <button>{{ title }}</button>
     </form>
     {% if pagePath == "/login" %}<p><a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a></p>{% endif %}

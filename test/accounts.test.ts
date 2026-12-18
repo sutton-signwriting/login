@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
+import { hash } from "argon2";
 import { test } from "node:test";
 import { chromium } from "playwright";
-import { accountFixture, verificationLink } from "./support/accounts.js";
+import { accountFixture, registrationCode } from "./support/accounts.js";
 import { testPostgres } from "./support/postgres.js";
 
 test("registration requires matching passwords and mailbox proof in a localized browser without JavaScript", async (t) => {
@@ -29,22 +29,11 @@ test("registration requires matching passwords and mailbox proof in a localized 
     await page.getByRole("button", { name: "Criar conta" }).click();
     assert.equal(mailbox.length, 1);
     assert.equal(mailbox[0].to, "contributor@example.test");
-    const link = verificationLink(mailbox[0]);
-    assert.equal(link.origin, "https://login.example.test");
-    assert.equal(link.pathname, "/pt-BR/verify");
-    async function login() {
-      await page.goto(origin + "/pt-BR/login");
-      await page.getByLabel("E-mail").fill("CONTRIBUTOR@example.test");
-      await page.getByLabel("Senha").fill("synthetic passphrase");
-      await page.getByRole("button", { name: "Entrar" }).click();
-    }
-    await login();
-    assert.equal(await page.getByRole("alert").innerText(), "Não foi possível entrar com esses dados.");
-    await page.goto(origin + link.pathname + link.search);
-    await page.getByLabel("Senha").fill("synthetic passphrase");
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/verify");
+    assert.match(mailbox[0].text, /20 minutos/);
+    assert.equal(await page.getByLabel("Senha").count(), 0);
+    await page.getByLabel("Código de verificação").fill(registrationCode(mailbox[0]));
     await page.getByRole("button", { name: "Verificar e-mail" }).click();
-    await page.getByRole("link", { name: "Entrar" }).waitFor();
-    await login();
     assert.equal(new URL(page.url()).pathname, "/pt-BR/profile");
     assert.equal(await page.getByLabel("Idioma de interface preferido").inputValue(), "pt-BR");
     await page.getByLabel("Nome de exibição", { exact: true }).fill("Unsaved");
@@ -90,115 +79,287 @@ test("registration requires matching passwords and mailbox proof in a localized 
   }
 });
 
+test("Orbit registration reveals each password independently and keeps code entry across locales", async t => {
+  await using f = await accountFixture(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto(f.origin + "/en/signup");
+  const password = page.getByLabel("Password", { exact: true });
+  const confirmation = page.getByLabel("Confirm password");
+  assert.equal(await page.getByRole("button", { name: "Show confirmation" }).count(), 1);
+  await page.getByLabel("Email").fill("enhanced@example.test");
+  await password.fill("keyboard signup");
+  await confirmation.fill("keyboard signup");
+  await page.getByRole("button", { name: "Show confirmation" }).press("Enter");
+  assert.equal(await confirmation.getAttribute("type"), "text");
+  assert.equal(await password.getAttribute("type"), "password");
+  await page.getByRole("button", { name: "Show password" }).press("Enter");
+  assert.equal(await password.getAttribute("type"), "text");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "العربية" }).click();
+  assert.equal(new URL(page.url()).pathname, "/ar/verify");
+  assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
+  assert.match(await page.locator("main").innerText(), /enhanced@example.test/);
+  const input = page.getByLabel("رمز التحقق");
+  const code = registrationCode(f.mailbox[0]);
+  await input.fill(wrongCode(code));
+  await input.press("Enter");
+  await page.getByRole("alert").waitFor();
+  assert.equal(await input.inputValue(), "");
+  await input.fill(code);
+  await input.press("Enter");
+  await page.getByRole("button", { name: "التخطي الآن" }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/ar/profile");
+});
+
+test("registration requires twelve characters without changing existing passwords", async t => {
+  await using f = await accountFixture(t);
+  const email = "minimum@example.test";
+  const short = "1234567890😃";
+  const rejected = await f.signup(email, short);
+  assert.equal(rejected.status, 422);
+  const html = await rejected.text();
+  assert.match(html, /at least 12 characters/);
+  assert.match(html, /value="minimum@example.test"/);
+  assert.ok(!html.includes(short));
+  assert.equal(f.mailbox.length, 0);
+  assert.equal((await f.signup(email, short + "!")).status, 303);
+
+  const existing = "existing@example.test";
+  await f.pool.query(`
+    WITH holder AS (
+      INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ($1, 'en') RETURNING account_id
+    )
+    INSERT INTO account_passwords (account_id, password_hash) SELECT account_id, $2 FROM holder
+  `, [existing, await hash("short")]);
+  assert.equal((await f.post("login", { email: existing, password: "short" })).status, 303);
+});
+
 test("registration limits attempts both by canonical email across IPs and by IP across emails", async (t) => {
   await using fixture = await accountFixture(t);
   const { signup, mailbox } = fixture;
   for (let attempt = 1; attempt <= 5; attempt++) {
-    assert.equal((await signup(" MiXeD@Example.Test ", "test", "192.0.2." + attempt)).status, 200);
+    assert.equal((await signup(" MiXeD@Example.Test ", "test password", "192.0.2." + attempt)).status, 303);
   }
-  assert.equal((await signup("mixed@example.test", "test", "192.0.2.6")).status, 429);
+  assert.equal((await signup("mixed@example.test", "test password", "192.0.2.6")).status, 429);
   assert.deepEqual(mailbox.map(({ to }) => to), Array(5).fill("mixed@example.test"));
 
   // Even requests with missing fields count against the shared IP budget.
   for (let i = 0; i < 20; i++) {
     assert.equal((await signup(`other${i}@example.test`, "", "198.51.100.1")).status, 422);
   }
-  assert.equal((await signup("fresh@example.test", "test", "198.51.100.1")).status, 429);
+  assert.equal((await signup("fresh@example.test", "test password", "198.51.100.1")).status, 429);
   fixture.advance(10 * 60_000);
-  assert.equal((await signup("mixed@example.test", "test", "198.51.100.1")).status, 200);
+  assert.equal((await signup("mixed@example.test", "test password", "198.51.100.1")).status, 303);
+});
+
+test("verification throttles the IP even when no registration cookie is supplied", async t => {
+  await using f = await accountFixture(t);
+  const { registration, code } = await f.startRegistration("ip-limit@example.test");
+  for (let i = 0; i < 20; i++) {
+    assert.equal((await f.post("verify", { code, email: `decoy${i}@example.test` })).status, 422);
+  }
+  const denied = await f.post("verify", { code }, undefined, registration);
+  assert.equal(denied.status, 429);
+  assert.equal(denied.headers.get("set-cookie"), null);
+  assert.equal((await f.post("verify", { code }, "192.0.2.2", registration)).status, 303);
+});
+
+test("a mail outage leaves registration at the form with no access or exposed password", async t => {
+  await using f = await accountFixture(t);
+  const email = "outage@example.test";
+  const password = "unavailable password";
+  f.setMailAvailable(false);
+  const unavailable = await f.signup(email, password);
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("set-cookie"), null);
+  const html = await unavailable.text();
+  assert.match(html, /temporarily unavailable/);
+  assert.match(html, /value="outage@example.test"/);
+  assert.ok(!html.includes(password));
+  assert.equal((await f.post("login", { email, password })).status, 401);
+});
+
+test("registration sends a six-digit code and keeps historical matches private before proof", async t => {
+  await using f = await accountFixture(t);
+  const email = "history@example.test";
+  await f.pool.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+    VALUES ('sp20', 'HistoricalWriter', $1)`, [email]);
+  const signup = await f.signup("  History@EXAMPLE.test ");
+  assert.equal(f.mailbox[0].to, email);
+  const code = registrationCode(f.mailbox[0]);
+  assert.doesNotMatch(f.mailbox[0].text, /https:|HistoricalWriter|SignPuddle/);
+  assert.equal(signup.headers.get("location"), "/en/verify");
+  const pending = signup.headers.getSetCookie()[0];
+  assert.match(pending, /^__Host-login-registration=.*HttpOnly; Secure; SameSite=Strict/);
+  const verify = await fetch(f.origin + "/en/verify", { headers: { cookie: pending.split(";")[0] } });
+  const html = await verify.text();
+  assert.doesNotMatch(html + await signup.text(), /HistoricalWriter|SignPuddle|name="password"/);
+  assert.ok(!html.includes(`value="${code}"`));
+  assert.match(html, /history@example.test/);
+  assert.equal((await f.post("login", { email, password: "synthetic registration password" })).status, 401);
+  assert.equal((await f.post("profile", { action: "skip" }, undefined, pending.split(";")[0])).headers.get("location"),
+    "/en/login?task=profile");
 });
 
 test("only one competing registration activates a credential, and responses preserve email privacy", async (t) => {
   await using fixture = await accountFixture(t);
-  const { signup, post, mailbox, pool } = fixture;
+  const { startRegistration, post, mailbox, pool } = fixture;
   const email = "shared@example.test";
-  // Capture each request's link separately, then race redemption of both, including a replay.
-  const first = await signup("  SHARED@example.test ", "first password");
-  const second = await signup(email, "second password");
-  assert.equal(first.status, second.status);
-  const signupNotice = await first.text();
-  assert.equal(await second.text(), signupNotice);
+  const passwords = ["first password", "second password"];
+  const first = await startRegistration("  SHARED@example.test ", passwords[0]);
+  const second = await startRegistration(email, passwords[1]);
+  const signupNotice = await first.response.text();
+  assert.equal(await second.response.text(), signupNotice);
   assert.deepEqual(mailbox.map(m => m.to), [email, email]);
-  const proofs = mailbox.map((message, index) => ({
-    token: verificationLink(message).searchParams.get("token")!,
-    password: index === 0 ? "first password" : "second password",
-  }));
-  const pending = await pool.query("SELECT token_hash, password_hash FROM pending_registrations");
+  const pending = await pool.query("SELECT token_hash, code_digest, password_hash FROM pending_registrations");
   assert.equal(pending.rowCount, 2);
-  for (const { token } of proofs) {
-    const hash = createHash("sha256").update(token).digest();
-    assert.ok(pending.rows.some(row => row.token_hash.equals(hash)));
+  for (const row of pending.rows) {
+    assert.match(row.password_hash, /^\$argon2id\$/);
+    assert.equal(row.code_digest.length, 32);
+    for (const { registration } of [first, second]) {
+      assert.notEqual(row.token_hash.toString("hex"), registration.split("=")[1]);
+    }
   }
-  for (const row of pending.rows) assert.match(row.password_hash, /^\$argon2id\$/);
-  const results = await Promise.all([...proofs, proofs[0]].map(proof => post("verify", proof)));
-  for (const result of results) assert.equal(result.status, 200);
-  const verificationNotice = await results[0].text();
-  assert.equal(await results[1].text(), verificationNotice);
-  assert.equal(await results[2].text(), verificationNotice);
+  const redeem = ({ code, registration }: typeof first, index: number) =>
+    post("verify", { code }, "192.0.2." + (index + 1), registration);
+  const results = await Promise.all([first, second, first].map(redeem));
+  assert.deepEqual(results.map(r => r.status).sort(), [303, 422, 422]);
+  const winner = results.findIndex(r => r.status === 303);
+  const winningCredential = winner === 1 ? 1 : 0;
+  assert.equal(results[winner].headers.get("location"), "/en/profile");
+  const denied = results.filter(r => r.status === 422);
+  for (const result of denied) assert.equal(result.headers.get("set-cookie"), null);
+  const verificationNotice = await denied[0].text();
+  assert.equal(await denied[1].text(), verificationNotice);
   assert.equal((await pool.query("SELECT token_hash FROM pending_registrations")).rowCount, 0);
-
-  const logins = await Promise.all(proofs.map(({ password }) => post("login", { email: " SHARED@example.test ", password })));
-  assert.deepEqual(logins.map(r => r.status).sort(), [303, 401]);
-  const sessionCookie = logins.find(r => r.status === 303)!.headers.getSetCookie()[0];
+  const sessionCookie = results[winner].headers.getSetCookie()[0];
   assert.match(sessionCookie, /^__Host-login-session=/);
   assert.match(sessionCookie, /; Secure(?:;|$)/);
   assert.match(sessionCookie, /; HttpOnly(?:;|$)/);
   assert.match(sessionCookie, /; Path=\/(?:;|$)/);
   assert.doesNotMatch(sessionCookie, /; Domain=/i);
-  assert.equal((await pool.query("SELECT account_id FROM global_accounts")).rowCount, 1);
+  const accounts = await pool.query("SELECT account_id FROM global_accounts");
+  assert.equal(accounts.rowCount, 1);
+  assert.deepEqual((await pool.query("SELECT account_id FROM account_sessions")).rows, accounts.rows);
+  const session = sessionCookie.split(";")[0];
+  assert.equal((await post("profile", { action: "skip" }, undefined, session)).headers.get("location"), "/en/account");
+  async function readAccount(cookie: string) {
+    const account = await fetch(fixture.origin + "/en/account", { headers: { cookie } });
+    assert.ok((await account.text()).includes(accounts.rows[0].account_id));
+  }
+  await readAccount(session);
+  const logins = await Promise.all(passwords.map(password => post("login", { email: " SHARED@example.test ", password })));
+  assert.equal(logins[winningCredential].status, 303);
+  assert.equal(logins[1 - winningCredential].status, 401);
+  await readAccount(logins[winningCredential].headers.getSetCookie()[0].split(";")[0]);
   for (const noncanonical of ["\tshared@example.test", "shared@example.test\u00a0"]) {
     await assert.rejects(pool.query(
       "INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ($1, 'en')", [noncanonical]),
       { code: "23514" });
   }
-  const duplicate = await signup(email, "replacement");
-  assert.equal(await duplicate.text(), signupNotice);
-  const repeated = await post("verify", { token: verificationLink(mailbox[2]).searchParams.get("token")!, password: "replacement" });
+  const duplicate = await startRegistration(email, "replacement password");
+  assert.equal(await duplicate.response.text(), signupNotice);
+  const repeated = await redeem(duplicate, 3);
+  assert.equal(repeated.status, 422);
+  assert.equal(repeated.headers.get("set-cookie"), null);
   assert.equal(await repeated.text(), verificationNotice);
-  assert.equal((await post("login", { email, password: "replacement" })).status, 401);
+  assert.equal((await post("login", { email, password: "replacement password" })).status, 401);
+  await readAccount(session);
   const missingEmail = "unknown@example.test";
   const unknown = await post("login", { email: missingEmail, password: "replacement" });
   const known = await post("login", { email, password: "incorrect" });
   assert.equal(unknown.status, known.status);
   assert.equal((await unknown.text()).replaceAll(missingEmail, email), await known.text());
-  const replay = await post("verify", proofs[0]);
+  const replay = await redeem(first, 4);
+  assert.equal(replay.headers.get("set-cookie"), null);
   assert.equal(await replay.text(), verificationNotice);
 });
 
-test("expired, wrong-purpose, and unconfirmed proofs cannot activate sign-in", async (t) => {
-  await using fixture = await accountFixture(t);
-  const { signup, post, mailbox, pool } = fixture;
+function wrongCode(code: string) {
+  return code === "000000" ? "000001" : "000000";
+}
+
+test("expired, wrong-purpose, misdirected and unconfirmed proofs cannot activate sign-in", async t => {
+  await using f = await accountFixture(t);
+  const { startRegistration, post, pool } = f;
   const email = "proof@example.test";
   const password = "fixture passphrase";
   const login = () => post("login", { email, password });
-  await signup(email, password);
-  const token = verificationLink(mailbox[0]).searchParams.get("token")!;
-  const wrongPassword = await post("verify", { token, password: "unrelated passphrase" });
-  const notice = await wrongPassword.text();
+  const { registration, code } = await startRegistration(email, password);
+  async function denied(cookie: string, submitted: string) {
+    const result = await post("verify", { code: submitted }, undefined, cookie);
+    assert.equal(result.status, 422);
+    assert.equal(result.headers.get("set-cookie"), null);
+    const html = await result.text();
+    assert.ok(!html.includes(`value="${submitted}"`));
+    return html;
+  }
+  const notice = await denied(registration, wrongCode(code));
+  assert.equal(await denied("", code), notice);
   assert.equal((await login()).status, 401);
   await pool.query("UPDATE pending_registrations SET purpose = 'password-reset'");
-  assert.equal(await (await post("verify", { token, password })).text(), notice);
+  assert.equal(await denied(registration, code), notice);
   assert.equal((await login()).status, 401);
-  await signup(email, password);
-  const fresh = verificationLink(mailbox[1]).searchParams.get("token")!;
-  fixture.advance(20 * 60_000);
-  assert.equal(await (await post("verify", { token: fresh, password })).text(), notice);
+  await pool.query("UPDATE pending_registrations SET purpose = 'registration', email = 'other@example.test'");
+  assert.equal(await denied(registration, code), notice);
+  assert.equal((await post("login", { email: "other@example.test", password })).status, 401);
+  const fresh = await startRegistration(email, password);
+  f.advance(20 * 60_000);
+  assert.equal(await denied(fresh.registration, fresh.code), notice);
   assert.equal((await login()).status, 401);
   assert.equal((await post("profile", { action: "save" })).headers.get("location"), "/en/login?task=profile");
   for (const path of ["signup", "verify", "login", "logout", "profile"]) {
-    assert.equal((await post(path, { csrf: "", email, password, token })).status, 403);
+    assert.equal((await post(path, { csrf: "", email, password, code }, undefined, registration)).status, 403);
   }
 });
 
-test("verification charges the token recipient and sign-in charges the canonical email", async (t) => {
+test("a failed session insert rolls back proof consumption, account and credential", async t => {
+  await using f = await accountFixture(t);
+  const email = "rollback@example.test";
+  const password = "rollback password";
+  const { registration, code } = await f.startRegistration(email, password);
+  await f.pool.query("ALTER TABLE account_sessions ADD CONSTRAINT simulate_failure CHECK (false)");
+  const redeem = () => f.post("verify", { code }, undefined, registration);
+  const failed = await redeem();
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get("set-cookie"), null);
+  assert.equal((await f.post("login", { email, password })).status, 401);
+  assert.equal((await f.pool.query("SELECT account_id FROM global_accounts")).rowCount, 0);
+  await f.pool.query("ALTER TABLE account_sessions DROP CONSTRAINT simulate_failure");
+  f.advance(20 * 60_000 - 1);
+  assert.equal((await redeem()).status, 303);
+});
+
+test("the attempt cap survives a throttle window and concurrent guesses", async t => {
+  await using f = await accountFixture(t);
+  const email = "limit@example.test";
+  const { code, registration } = await f.startRegistration(email);
+  const guesses = await Promise.all(Array.from({ length: 5 }, (_, i) =>
+    f.post("verify", { code: wrongCode(code) }, "192.0.2." + (1 + i), registration)));
+  assert.deepEqual(guesses.map(result => result.status), [422, 422, 422, 422, 422]);
+  f.advance(10 * 60_000);
+  const denied = await f.post("verify", { code }, undefined, registration);
+  assert.equal(denied.status, 422);
+  assert.equal(denied.headers.get("set-cookie"), null);
+  assert.equal((await f.post("login", { email, password: "synthetic registration password" })).status, 401);
+});
+
+test("verification charges the registration address and sign-in charges the canonical email", async (t) => {
   await using fixture = await accountFixture(t);
   const email = "owner@example.test";
-  await fixture.signup(email);
-  const token = verificationLink(fixture.mailbox[0]).searchParams.get("token")!;
+  const first = await fixture.startRegistration(email);
+  const second = await fixture.startRegistration(" OWNER@Example.test ");
   for (let i = 0; i <= 5; i++) {
     const ip = "192.0.2." + (10 + i);
-    const verify = await fixture.post("verify", { token, password: "invalid", email: `decoy${i}@example.test` }, ip);
-    assert.equal(verify.status, i === 5 ? 429 : 200);
+    const { code, registration } = i % 2 ? first : second;
+    const verify = await fixture.post("verify", {
+      code: i === 5 ? code : wrongCode(code), email: `decoy${i}@example.test`,
+    }, ip, registration);
+    assert.equal(verify.status, i === 5 ? 429 : 422);
+    assert.equal(verify.headers.get("set-cookie"), null);
     const login = await fixture.post("login", { email: i % 2 ? email : " OWNER@example.test ", password: "invalid" }, ip);
     assert.equal(login.status, i === 5 ? 429 : 401);
     if (i === 5) {
@@ -224,14 +385,8 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
       await page.getByLabel("Password", { exact: true }).fill(password);
       await page.getByLabel("Confirm password").fill(password);
       await page.getByRole("button", { name: "Create account" }).click();
-      const link = verificationLink(mailbox.at(-1)!);
-      await page.goto(origin + link.pathname + link.search);
-      await page.getByLabel("Password").fill(password);
+      await page.getByLabel("Verification code").fill(registrationCode(mailbox.at(-1)!));
       await page.getByRole("button", { name: "Verify email" }).click();
-      await page.getByRole("link", { name: "Sign in", exact: true }).click();
-      await page.getByLabel("Email").fill(email);
-      await page.getByLabel("Password").fill(password);
-      await page.getByRole("button", { name: "Sign in" }).click();
       assert.equal(new URL(page.url()).pathname, "/en/profile");
       await page.getByRole("button", { name: "Skip for now" }).waitFor();
     }
@@ -402,8 +557,7 @@ test("direct visits recognize a session and resume only the localized task after
   await using f = await accountFixture(t);
   const email = "returning@example.test";
   const password = "synthetic returning password";
-  await f.signup(email, password);
-  await f.post("verify", { password, token: verificationLink(f.mailbox[0]).searchParams.get("token")! });
+  await f.register(email, password);
   const login = await f.post("login", { email, password });
   const cookie = login.headers.getSetCookie()[0].split(";")[0];
   await f.post("profile", { action: "skip" }, undefined, cookie);
@@ -445,8 +599,7 @@ test("Arabic sign-in rejects cross-site submissions and ignores forged return de
   await using f = await accountFixture(t);
   const email = "local@example.test";
   const password = "synthetic secret";
-  await f.signup(email, password);
-  await f.post("verify", { password, token: verificationLink(f.mailbox[0]).searchParams.get("token")! });
+  await f.register(email, password);
   const url = f.origin + "/ar/login";
   const form = await fetch(url);
   const cookie = form.headers.getSetCookie()[0].split(";")[0];

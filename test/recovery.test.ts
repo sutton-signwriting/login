@@ -20,8 +20,7 @@ async function waitUntil(check: () => Promise<boolean>) {
 }
 
 async function register(fixture: Fixture, email = owner) {
-  assert.equal((await fixture.signup(email, original)).status, 200);
-  assert.equal((await fixture.post("verify", { token: lastProof(fixture), password: original })).status, 200);
+  await fixture.register(email, original);
 }
 
 function login(fixture: Fixture, email: string, password = original) {

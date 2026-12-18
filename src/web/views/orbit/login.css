@@ -36,3 +36,5 @@ nav a { padding: 10px 0 }
   form { margin-top: 23px }
 }
 main > button[type=submit] { width: 100% }
+main bdi { overflow-wrap: anywhere }
+#code { text-align: center; font-size: 24px; letter-spacing: .35em; font-variant-numeric: tabular-nums }

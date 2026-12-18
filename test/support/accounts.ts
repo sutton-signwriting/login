@@ -41,11 +41,24 @@ export async function accountFixture(t: TestContext, withPlaces = false,
       body: new URLSearchParams({ csrf, ...fields }),
     });
   }
-  function signup(email: string, password = "test", ip?: string) {
+  function signup(email: string, password = "synthetic registration password", ip?: string) {
     return post("signup", { email, password, confirmation: password }, ip);
   }
+  async function startRegistration(email: string, password?: string) {
+    const response = await signup(email, password);
+    assert.equal(response.status, 303);
+    const registration = response.headers.getSetCookie()[0].split(";")[0];
+    const code = registrationCode(mailbox.at(-1)!);
+    return { response, registration, code };
+  }
+  async function register(email: string, password: string) {
+    const { registration, code } = await startRegistration(email, password);
+    const result = await post("verify", { code }, undefined, registration);
+    assert.equal(result.status, 303);
+    return result.headers.getSetCookie()[0].split(";")[0];
+  }
   return {
-    config, pool, mailbox, origin, post, signup, advance(ms: number) { time += ms; },
+    config, pool, mailbox, origin, post, signup, startRegistration, register, advance(ms: number) { time += ms; },
     setMailAvailable(value: boolean) { mailAvailable = value; },
     nextFailedDelivery() { return once(delivery, "unavailable", { signal: AbortSignal.timeout(5000) }); },
     async waitForMail(count: number) {
@@ -57,6 +70,12 @@ export async function accountFixture(t: TestContext, withPlaces = false,
       await pool.end();
     },
   };
+}
+
+export function registrationCode(message: { text: string }) {
+  const digits = message.text.match(/\b[0-9]{6}\b/g);
+  assert.equal(digits?.length, 1);
+  return digits[0];
 }
 
 export function verificationLink(message: { text: string }) {

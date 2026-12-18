@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import type { Pool } from "pg";
 import { chromium } from "playwright";
-import { accountFixture, grantDirectoryPermissions, grantLegacyPermissions, verificationLink } from "./support/accounts.js";
+import { accountFixture, grantDirectoryPermissions, grantLegacyPermissions } from "./support/accounts.js";
 
 async function prepareWebRole(pool: Pool) {
   await pool.query(await readFile("db/directory.sql", "utf8"));
@@ -20,12 +20,10 @@ async function prepareWebRole(pool: Pool) {
 
 test("a contributor submits a pending Directory Entry through localized forms without JavaScript", async (t) => {
   await using fixture = await accountFixture(t, true, prepareWebRole);
-  const { origin, mailbox, pool } = fixture;
+  const { origin, pool } = fixture;
   const email = "directory-contributor@example.test";
   const password = "synthetic directory password";
-  assert.equal((await fixture.signup(email, password)).status, 200);
-  const token = verificationLink(mailbox[0]).searchParams.get("token")!;
-  assert.equal((await fixture.post("verify", { token, password })).status, 200);
+  await fixture.register(email, password);
 
   const browser = await chromium.launch();
   try {
@@ -88,7 +86,7 @@ test("a contributor submits a pending Directory Entry through localized forms wi
 
 test("the submission form rejects unauthenticated, incomplete, and invalid requests", async (t) => {
   await using fixture = await accountFixture(t, true, prepareWebRole);
-  const { origin, mailbox, pool, post } = fixture;
+  const { origin, pool, post } = fixture;
   const route = "directory/submit";
   const anonymous = await fetch(origin + "/en/" + route, { redirect: "manual" });
   assert.equal(anonymous.status, 303);
@@ -101,17 +99,8 @@ test("the submission form rejects unauthenticated, incomplete, and invalid reque
   assert.equal(denied.status, 303);
   assert.equal(denied.headers.get("location"), "/en/login?task=directory/submit");
 
-  async function signIn(email: string) {
-    const password = "synthetic directory password";
-    assert.equal((await fixture.signup(email, password)).status, 200);
-    const token = verificationLink(mailbox.at(-1)!).searchParams.get("token")!;
-    assert.equal((await post("verify", { token, password })).status, 200);
-    const login = await post("login", { email, password });
-    assert.equal(login.status, 303);
-    return login.headers.getSetCookie()[0].split(";")[0];
-  }
-  const session = await signIn("library-contributor@example.test");
-  const other = await signIn("other-contributor@example.test");
+  const session = await fixture.register("library-contributor@example.test", "synthetic directory password");
+  const other = await fixture.register("other-contributor@example.test", "synthetic directory password");
   const invalidFields: Record<string, string>[] = [
     { name: "  " }, { name: "a".repeat(121) }, { category: "" }, { category: "museum" }, { description: "" },
     { country: "" }, { country: "ZZ" }, { region: "" }, { region: "US-CA" }, { country: "AQ" },

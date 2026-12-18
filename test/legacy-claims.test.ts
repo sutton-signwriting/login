@@ -2,19 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { test } from "node:test";
-import { accountFixture, grantLegacyPermissions, verificationLink } from "./support/accounts.js";
+import { accountFixture, grantLegacyPermissions, registrationCode, verificationLink } from "./support/accounts.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const route = "connect-signpuddle";
 
 async function signIn(f: Fixture, email: string) {
-  const password = "synthetic global password";
-  await f.signup(email, password);
-  const token = verificationLink(f.mailbox.at(-1)!).searchParams.get("token")!;
-  await f.post("verify", { token, password });
-  const login = await f.post("login", { email, password });
-  assert.equal(login.status, 303);
-  return login.headers.getSetCookie()[0].split(";")[0];
+  return f.register(email, "synthetic global password");
 }
 
 function syntheticHash(password: string) {
@@ -171,7 +165,7 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   await using f = await accountFixture(t, false, prepareWebRole);
   const email = "shared@example.test";
   const session = await signIn(f, email);
-  const signupToken = verificationLink(f.mailbox[0]).searchParams.get("token")!;
+  const signupCode = registrationCode(f.mailbox[0]);
   const other = await signIn(f, "other@example.test");
   await seed(f, "Historical", "synthetic password");
   const fields = { legacyUsername: "Historical" };
@@ -211,7 +205,7 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   const redeem = (proof: string, cookie: string) => f.post("verify-signpuddle", { token: proof }, undefined, cookie);
   assert.equal((await redeem(token, "")).headers.get("location"), "/en/login");
   await redeem(token, other);
-  await redeem(signupToken, session);
+  await redeem(signupCode, session);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   f.advance(20 * 60_000);
   await redeem(token, session);

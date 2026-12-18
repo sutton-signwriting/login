@@ -18,6 +18,7 @@ import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
 import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern } from "./form-protection.js";
 
+const registrationCookie = "__Host-login-registration";
 const legacyProofCookie = "__Host-login-legacy-proof";
 
 type Render = (fields: Record<string, unknown>) => string;
@@ -64,9 +65,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     const pagePath = request.path.toLowerCase().replace(/\/$/, "") || "/login";
     const login = pagePath === "/login";
-    const input = login && hasValidFormToken(request) ? request.body : undefined;
+    const credentials = login || pagePath === "/signup";
+    const input = credentials && hasValidFormToken(request) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
-    response.send(render({ pagePath, directLogin: login, email, task: login && returnTask(request),
+    response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
       title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
       csrf: formToken(request, response), ...fields }));
   }
@@ -81,7 +83,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   };
-  router.post("/login", (request, response, next) => {
+  router.post(["/login", "/signup", "/verify"], (request, response, next) => {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
@@ -97,7 +99,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
 
   function throttle(action: AccountAction): RequestHandler {
     return async (request, response, next) => {
-      if (!await accounts.allowAttempt(action, request.ip ?? "", request.body.email, request.body.token)) {
+      const token = action === "verify" ? browserToken(request, registrationCookie) : request.body.token;
+      if (!await accounts.allowAttempt(action, request.ip ?? "", request.body.email, token)) {
         return page(request, response.status(429), { problem: messages.tooManyAttempts });
       }
       next();
@@ -155,25 +158,42 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.post("/signup", throttle("signup"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     const { password, confirmation } = request.body;
-    const fields = { email };
-    if (!email) return page(request, response.status(422), { ...fields, error: messages.invalidEmail });
+    if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
     const error = passwordError(password, confirmation);
-    if (error) return page(request, response.status(422), { ...fields, error });
-    const token = await accounts.register(email, password, locale);
-    await sendLink(email, "/verify", token, messages.verify, messages.mailIntro);
-    page(request, response, { notice: messages.checkMailbox });
+    if (error) return page(request, response.status(422), { error });
+    if (Array.from(password).length < 12) {
+      return page(request, response.status(422), { error: messages.passwordMinimum });
+    }
+    const { token, code } = await accounts.register(email, password, locale);
+    await sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + code });
+    response.cookie(registrationCookie, token, {
+      httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: verificationLifetime,
+    });
+    response.redirect(303, base + "/verify");
   });
 
-  router.get(["/verify", "/reset-password", "/verify-email-change", "/verify-recovery-mailbox"], (request, response) => {
+  router.get(["/reset-password", "/verify-email-change", "/verify-recovery-mailbox"], (request, response) => {
     const token = request.query.token;
     page(request, response, { token: validToken(token) });
   });
+  router.get("/verify", async (request, response) => {
+    const token = browserToken(request, registrationCookie);
+    const email = token && await accounts.registrationEmail(token);
+    page(request, response, { email, error: email ? undefined : messages.verifyResult });
+  });
+
+  function setSession(response: Response, token: string) {
+    response.cookie(sessionCookie, token, {
+      httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: sessionLifetime,
+    });
+  }
   router.post("/verify", throttle("verify"), async (request, response) => {
-    const { token, password } = request.body;
-    if (typeof token === "string" && tokenPattern.test(token) && typeof password === "string" && password) {
-      await accounts.verifyRegistration(token, password);
-    }
-    page(request, response, { notice: messages.verifyResult });
+    const token = browserToken(request, registrationCookie);
+    const session = await accounts.verifyRegistration(token, request.body.code);
+    if (!session) return page(request, response.status(422), { error: messages.verifyResult });
+    setSession(response, session);
+    response.clearCookie(registrationCookie, { path: "/", secure: true });
+    response.redirect(303, base + "/profile");
   });
 
   async function signIn(request: Request, response: Response) {
@@ -181,9 +201,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const password = request.body.password;
     const token = email && typeof password === "string" && password && await accounts.signIn(email, password);
     if (!token) return;
-    response.cookie(sessionCookie, token, {
-      httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: sessionLifetime,
-    });
+    setSession(response, token);
     return token;
   }
   router.post("/login", throttle("login"), async (request, response) => {

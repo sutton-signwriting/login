@@ -11,9 +11,8 @@ test("only an operator can resolve established ownership after the replacement m
   const original = "holder@example.test";
   const replacement = "new-holder@example.test";
   const password = "synthetic original password";
-  await f.signup(original, password);
+  await f.register(original, password);
   const proof = () => verificationLink(f.mailbox.at(-1)!).searchParams.get("token")!;
-  await f.post("verify", { password, token: proof() });
   const { account_id: account } = (await f.pool.query("SELECT account_id FROM global_accounts")).rows[0];
   const session = (await f.post("login", { email: original, password })).headers.getSetCookie()[0].split(";")[0];
   const openCase = async () => {
@@ -103,8 +102,7 @@ test("reissued mailbox proofs expire, share a recipient limit, and require the a
   const cli = await operatorFixture(t, f.config);
   const email = "owner@example.test";
   const password = "synthetic password";
-  await f.signup(email, password);
-  await f.post("verify", { password, token: verificationLink(f.mailbox[0]).searchParams.get("token")! });
+  await f.register(email, password);
   const { account_id: account } = (await f.pool.query("SELECT account_id FROM global_accounts")).rows[0];
   await f.post("recovery-review", { email, contactEmail: "new@example.test" });
   const { case_id: id } = (await f.pool.query("SELECT case_id FROM account_recovery_cases")).rows[0];

@@ -1,9 +1,12 @@
-import { digest, newToken, verificationLifetime } from "./proofs.js";
+import { inTransaction } from "../database.js";
+import { randomInt, timingSafeEqual } from "node:crypto";
+import { digest, newToken, registrationDigest, verificationLifetime } from "./proofs.js";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool, PoolClient } from "pg";
 import { tokenDatabase } from "../oidc/token-transaction.js";
 import { defaultLimits } from "../oidc/session-policy.js";
 
+const registrationAttemptLimit = 5;
 export const sessionLifetime = defaultLimits.absolute * 1000;
 // Run the same password check for a missing credential. This digest cannot grant access.
 const dummyHash = "$argon2id$v=19$m=65536,t=3,p=4$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -123,36 +126,53 @@ export class Accounts {
   async register(email: string, password: string, locale: string) {
     const token = newToken();
     const passwordHash = await hashPassword(password);
+    const code = String(randomInt(1_000_000)).padStart(6, "0");
     const expires = new Date(this.now().getTime() + verificationLifetime);
     await this.pool.query(`
-      INSERT INTO pending_registrations (token_hash, purpose, email, password_hash, locale, expires_at)
-      VALUES ($1, 'registration', $2, $3, $4, $5)
-    `, [digest(token), email, passwordHash, locale, expires]);
-    return token;
+      INSERT INTO pending_registrations (token_hash, purpose, email, password_hash, locale, expires_at, code_digest)
+      VALUES ($1, 'registration', $2, $3, $4, $5, $6)
+    `, [digest(token), email, passwordHash, locale, expires, registrationDigest(token, email, code)]);
+    return { token, code };
   }
 
-  async verifyRegistration(token: string, password: string) {
+  async registrationEmail(token: string) {
+    const { rows: [pending] } = await this.pool.query<{ email: string }>(`
+      SELECT email FROM pending_registrations
+      WHERE token_hash = $1 AND purpose = 'registration' AND expires_at > $2 AND code_digest IS NOT NULL
+    `, [digest(token), this.now()]);
+    return pending?.email;
+  }
+
+  async verifyRegistration(token: string | undefined, code: unknown) {
+    if (!token || typeof code !== "string" || !/^[0-9]{6}$/.test(code)) return;
     const tokenHash = digest(token);
-    const pending = await this.pool.query<{ password_hash: string }>(`
-      SELECT password_hash FROM pending_registrations
-      WHERE token_hash = $1 AND purpose = 'registration' AND expires_at > $2
-    `, [tokenHash, this.now()]);
-    const credential = await matchingCredential(pending.rows[0], password);
-    if (!credential) return;
-    // Only the request that removes the proof can activate its particular credential.
-    await this.pool.query(`
-      WITH proof AS (
-        DELETE FROM pending_registrations
-        WHERE token_hash = $1 AND purpose = 'registration' AND expires_at > $2
-        RETURNING email, locale, password_hash
-      ), account AS (
-        INSERT INTO global_accounts (verified_email, preferred_locale)
-        SELECT email, locale FROM proof ON CONFLICT (verified_email) DO NOTHING
-        RETURNING account_id
-      )
-      INSERT INTO account_passwords (account_id, password_hash)
-      SELECT account_id, password_hash FROM account CROSS JOIN proof
-    `, [tokenHash, this.now()]);
+    return inTransaction(this.pool, async db => {
+      const { rows: [pending] } = await db.query<{
+        email: string; locale: string; password_hash: string; code_digest: Buffer; expires_at: Date; failed_attempts: number;
+      }>(`
+        SELECT email, locale, password_hash, code_digest, expires_at, failed_attempts FROM pending_registrations
+        WHERE token_hash = $1 AND purpose = 'registration' AND code_digest IS NOT NULL FOR UPDATE
+      `, [tokenHash]);
+      if (!pending || pending.expires_at <= this.now() || pending.failed_attempts >= registrationAttemptLimit) return;
+      if (!timingSafeEqual(pending.code_digest, registrationDigest(token, pending.email, code))) {
+        await db.query("UPDATE pending_registrations SET failed_attempts = failed_attempts + 1 WHERE token_hash = $1",
+          [tokenHash]);
+        return;
+      }
+
+      // Spend this proof even when another registration or address change won the address.
+      await db.query("DELETE FROM pending_registrations WHERE token_hash = $1", [tokenHash]);
+      const { rows: [created] } = await db.query<{ account_id: string; credential_version: string }>(`
+        INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ($1, $2)
+        ON CONFLICT (verified_email) DO NOTHING RETURNING account_id, credential_version
+      `, [pending.email, pending.locale]);
+      if (!created) return;
+      await db.query("INSERT INTO account_passwords (account_id, password_hash) VALUES ($1, $2)",
+        [created.account_id, pending.password_hash]);
+      const session = await this.createSession(db, created);
+      if (!session) throw Error("Could not start registration session.");
+      return session;
+    });
   }
 
   async requestPasswordReset(email: string) {
@@ -279,9 +299,13 @@ export class Accounts {
     `, [email]);
     const credential = await matchingCredential(result.rows[0], password);
     if (!credential) return;
+    return this.createSession(this.pool, credential);
+  }
+
+  private async createSession(db: Pick<Pool, "query">, credential: { account_id: string; credential_version: string }) {
     const token = newToken();
     const now = this.now();
-    const session = await this.pool.query(`
+    const session = await db.query(`
       INSERT INTO account_sessions (token_hash, account_id, expires_at, last_activity)
       SELECT $1, account_id, $3, $4 FROM global_accounts WHERE account_id = $2 AND credential_version = $5 FOR SHARE
     `, [digest(token), credential.account_id, new Date(now.getTime() + sessionLifetime), now, credential.credential_version]);
