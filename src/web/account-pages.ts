@@ -304,7 +304,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
         }
         choices.set(Number(key.slice(6)), value);
       }
-      const review = await legacyClaims.reviewMatches(current, validToken(request.body.version), choices);
+      const review = await legacyClaims.reviewMatches(current, validToken(request.body.version), choices,
+        validToken(request.body.recovery) || undefined);
       if (!review) return page(request, response.status(409), { problem: messages.legacyProofStale });
       if ("invalid" in review) return page(request, response.status(422), {
         ...review, matchError: messages.matchRequired, identities: await legacyClaims.usernames(current.id),
@@ -401,8 +402,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const pending = browserToken(request, legacyProofCookie);
     const confirmed = pending && request.body.proof === digest(pending).toString("hex");
     const token = confirmed ? pending : validToken(request.body.token);
-    if (token) await legacyClaims.redeem(current, token);
+    const matches = token && await legacyClaims.redeem(current, token);
     if (confirmed) response.clearCookie(legacyProofCookie, { path: "/", secure: true });
+    if (matches) return page(request, response, {
+      pagePath: "/connect-signpuddle", title: messages.linkedIdentities,
+      ...matches, identities: await legacyClaims.usernames(current.id),
+    });
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
 

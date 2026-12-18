@@ -442,11 +442,12 @@ test("a failure to clear the legacy hash rolls back ownership so the claim can b
   assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
 });
 
-test("an unshared legacy mailbox proves only its named username for the authenticated claimant", async t => {
+test("only the authenticated claimant can review and confirm one name from a different mailbox", async t => {
   await using f = await accountFixture(t, false, prepareLegacyWebRole);
-  const email = "shared@example.test";
+  const email = "current@example.test";
   const session = await registerHolder(f, email);
   const other = await registerHolder(f, "other@example.test");
+  await seed(f, "Sibling", "synthetic");
   await seed(f, "Historical", "synthetic password");
   const fields = { legacyUsername: "Historical" };
   const request = (name: string) => f.post("recover-signpuddle", { legacyUsername: name }, undefined, session);
@@ -457,7 +458,7 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   assert.equal(await known.text(), await unknown.text());
   await f.waitForMail(3);
   const message = f.mailbox[2];
-  assert.equal(message.to, email);
+  assert.equal(message.to, "shared@example.test");
   const link = verificationLink(message);
   assert.equal(link.pathname, "/en/verify-signpuddle");
   const token = link.searchParams.get("token")!;
@@ -503,7 +504,14 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   const proof = (await opened.text()).match(proofField)![1];
   const results = await Promise.all([confirm(proof), confirm(proof)]);
-  assert.deepEqual(results.map(r => r.status), [303, 303]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 303]);
+  const offered = await results.find(r => r.status === 200)!.text();
+  assert.match(offered, /Historical[\s\S]*Sibling/);
+  assert.doesNotMatch(offered, /@example.test/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+  const review = await reviewMatches(f, session, { choice1: "link", recovery: matchField(offered, "recovery") }, offered);
+  assert.equal((await review.decide()).status, 200);
+  assert.equal((await f.post("login", { email, password: "synthetic global password" })).status, 303);
   assert.deepEqual((await f.pool.query(`SELECT verified_email, password_md5, protected_handle FROM legacy_identities
     JOIN global_accounts USING (account_id) JOIN legacy_claim_accounts USING (source, legacy_username)`)).rows,
     [{ verified_email: email, password_md5: null, protected_handle: "historical" }]);
@@ -549,9 +557,9 @@ test("concurrent mailbox and password confirmations preserve only existing mailb
   const token = verificationLink(f.mailbox[2]).searchParams.get("token")!;
   // If the password wins, the pending mailbox claimant's evidence still reaches the reviewer.
   const confirm = await prepareConfirmation(f, byPassword, fields.legacyUsername);
-  const results = await Promise.all([confirm(),
-    f.post("verify-signpuddle", { token }, undefined, byMail)]);
-  assert.equal(results[1].status, 303);
+  const offered = await (await f.post("verify-signpuddle", { token }, undefined, byMail)).text();
+  const review = await reviewMatches(f, byMail, { choice1: "link", recovery: matchField(offered, "recovery") }, offered);
+  const results = await Promise.all([confirm(), review.decide()]);
   const { rows } = await f.pool.query(`SELECT verified_email, password_md5, protected_handle FROM legacy_identities
     JOIN legacy_claim_accounts USING (source, legacy_username) JOIN global_accounts USING (account_id)`);
   assert.equal(rows.length, 1);
@@ -559,6 +567,7 @@ test("concurrent mailbox and password confirmations preserve only existing mailb
   assert.equal(rows[0].protected_handle, "contested");
   const mailWon = rows[0].verified_email === "mail@example.test";
   assert.equal(results[0].status, mailWon ? 409 : 200);
+  assert.equal(results[1].status, mailWon ? 200 : 409);
   assert.deepEqual((await f.pool.query(`SELECT verified_email, evidence FROM legacy_claim_requests
     JOIN global_accounts USING (account_id)`)).rows, mailWon ? [] : [{
     verified_email: "mail@example.test", evidence: fields.evidence,
@@ -626,7 +635,7 @@ test("a mailbox dispute preserves newer evidence on an existing case and invalid
   assert.notEqual(after.revision, before.revision);
 });
 
-test("mailbox redemption after a concurrent import links only the requested name on a shared address", async t => {
+test("mailbox redemption after a concurrent import offers shared names without linking them", async t => {
   await using f = await accountFixture(t, false, prepareLegacyWebRole);
   const session = await registerHolder(f, "claimant@example.test");
   await seed(f, "Existing", "synthetic");
@@ -638,8 +647,9 @@ test("mailbox redemption after a concurrent import links only the requested name
     const redemption = f.post("verify-signpuddle", { token }, undefined, session);
     await waitForBlockedWrites(importer, 1);
     await importer.query("COMMIT");
-    assert.equal((await redemption).status, 303);
-    assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_identities")).rows, [{ legacy_username: "Existing" }]);
+    const offered = await redemption;
+    assert.match(await offered.text(), /Concurrent import/);
+    assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
     assert.equal((await f.pool.query("SELECT * FROM legacy_claim_requests")).rowCount, 0);
   });
 });
@@ -786,8 +796,8 @@ function matchField(html: string, field: string) {
   return match[1];
 }
 
-async function reviewMatches(f: Fixture, session: string, choices: Record<string, string>) {
-  const version = matchField(await identities(f, session), "version");
+async function reviewMatches(f: Fixture, session: string, choices: Record<string, string>, html?: string) {
+  const version = matchField(html ?? await identities(f, session), "version");
   const review = await f.post(route, { action: "reviewMatches", version, ...choices }, undefined, session);
   assert.equal(review.status, 200);
   const summary = await review.text();
@@ -1090,4 +1100,61 @@ test("the deployed web role can review every choice on a large shared mailbox", 
   assert.match(receipt, /Linked <bdi>Name100/);
   assert.equal(receipt.match(/Declined <bdi>Name/g)?.length, 299);
   assert.match(await identities(f, session), /Name399<\/bdi>[^<]*Previously declined/);
+});
+
+test("a historical mailbox must still match the requested name at confirmation and keep its original deadline", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "current@example.test");
+  for (const name of ["Original", "Sibling"]) await seed(f, name, "old");
+  for (const change of ["mailbox", "expiry"]) {
+    await f.post("recover-signpuddle", { legacyUsername: "Original" }, undefined, session);
+    const token = verificationLink(f.mailbox.at(-1)!).searchParams.get("token")!;
+    f.advance(19 * 60_000);
+    const offered = await (await f.post("verify-signpuddle", { token }, undefined, session)).text();
+    const review = await reviewMatches(f, session, { choice2: "link", recovery: matchField(offered, "recovery") }, offered);
+    if (change === "mailbox") {
+      await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = 'moved@example.test' WHERE legacy_username = 'Original'");
+    } else f.advance(60_000);
+    assert.equal((await review.decide()).status, 409);
+    assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+    await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = 'shared@example.test'");
+  }
+});
+
+test("Portuguese historical recovery resumes after sign-in and links only the selected name", async t => {
+  await using f = await accountFixture(t);
+  const email = "current@example.test";
+  await registerHolder(f, email);
+  for (const name of ["Lago", "Rio", "Vale"]) await seed(f, name, "old");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled });
+    page.setDefaultTimeout(5000);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    async function signIn() {
+      await page.locator("#email").fill(email);
+      await page.locator("#password").fill("synthetic global password");
+      await button("Entrar").click();
+    }
+    await page.goto(f.origin + "/pt-BR/recover-signpuddle");
+    await signIn();
+    await page.locator('[name="legacyUsername"]').fill("Vale");
+    await button("Enviar link de recuperação").click();
+    assert.doesNotMatch(await page.locator("body").innerText(), /shared@example.test|Lago/);
+    const link = verificationLink(f.mailbox.at(-1)!);
+    assert.equal(link.pathname, "/pt-BR/verify-signpuddle");
+    await page.context().clearCookies();
+    await page.goto(f.origin + link.pathname + link.search);
+    await signIn();
+    await button("Verificar o e-mail antigo do SignPuddle 2").click();
+    assert.equal(await page.getByRole("radio", { checked: true }).count(), 0);
+    const name = javaScriptEnabled ? "Rio" : "Lago";
+    await page.getByRole("group", { name }).getByLabel("É minha", { exact: true }).check();
+    if (javaScriptEnabled) assert.match(await page.getByRole("status").innerText(), /Vincular 1/);
+    await button("Revisar escolhas").click();
+    assert.match(await page.locator("main").innerText(), /Decidir depois Vale/);
+    await button("Confirmar escolhas").click();
+    assert.ok((await page.locator("main").innerText()).includes("Nome vinculado " + name));
+  }
 });

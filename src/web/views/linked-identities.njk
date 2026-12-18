@@ -63,10 +63,11 @@
         <p>{{ messages.noLinkedAccounts }}</p>
       {% endif %}
       {% if matches.length %}
-        <h2>{{ messages.emailMatches }}</h2>
+        <h2>{{ messages.historicalMatches if recovery else messages.emailMatches }}</h2>
         <form class="matches" method="post" action="{{ base }}{{ pagePath }}">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="version" value="{{ version }}">
+          {% if recovery %}<input type="hidden" name="recovery" value="{{ recovery }}">{% endif %}
           {% if matchError %}<p role="alert" tabindex="-1" autofocus>{{ matchError }}</p>{% endif %}
           {% for match in matches %}
             <fieldset>
