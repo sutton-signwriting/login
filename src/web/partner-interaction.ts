@@ -80,13 +80,18 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
   const paths = ["/", "/forgot-password", "/reset-password", "/signup", "/verify", "/connect-signpuddle"];
   router.all<{ uid: string }>(paths, async (req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-    // A 30-minute email proof can outlive the 10-minute interaction. Only
-    // the GET may fall back to a standalone form, never a partner submission.
-    const standaloneReset = req.method === "GET" && req.path === "/reset-password";
+    const reset = req.path === "/reset-password";
+    function missingInteraction() {
+      if (!reset) return res.sendStatus(400);
+      // The email proof can outlive authorization. Never replay a partner
+      // submission as a standalone password change.
+      res.locals.standaloneReset = true;
+      return next("router");
+    }
     try {
       const interaction = await provider.interactionDetails(req, res);
-      if (standaloneReset && interaction.result) return next("router");
-      if (interaction.uid !== req.params.uid || interaction.result) return res.sendStatus(400);
+      if (interaction.result) return missingInteraction();
+      if (interaction.uid !== req.params.uid) return res.sendStatus(400);
       if (interaction.params.signpuddle) {
         const current = await provider.Session.get(provider.createContext(req, res));
         if (interaction.prompt.details.loginBinding !== loginBinding(req)
@@ -107,15 +112,14 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
         res.cookie(uiLocaleCookie, selected.bcp47, { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
         const step = req.query.signup;
         const token = req.query.token;
-        const query = standaloneReset && typeof token === "string" && tokenPattern.test(token) ? "?token=" + token
+        const query = reset && typeof token === "string" && tokenPattern.test(token) ? "?token=" + token
           : step === "link" || step === "offer" ? "?signup=" + step : "";
         return res.redirect(translate ? 307 : 303, path + (req.path === "/" ? "" : req.path) + query);
       }
       res.locals.interaction = interaction;
       next();
     } catch (error) {
-      if (standaloneReset && error instanceof errors.SessionNotFound) return next("router");
-      if (error instanceof errors.SessionNotFound) return res.sendStatus(400);
+      if (error instanceof errors.SessionNotFound) return missingInteraction();
       throw error;
     }
   });

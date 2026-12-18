@@ -308,7 +308,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
   });
   if (administration) routesWithPartner.use("/partner/:uid", partnerInteraction(
     administration, accounts, profiles, locale, { signIn, setSession }, messages, render), (request, response, next) => {
-      if (!response.locals.partnerFlow && !(request.method === "GET" && request.path === "/reset-password")) return next();
+      if (response.locals.standaloneReset) {
+        if (request.method !== "GET") return unusableReset(request, response);
+      } else if (!response.locals.partnerFlow) return next();
       router(request, response, next);
     });
   async function currentProfile(request: Request, response: Response) {
@@ -806,7 +808,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/signed-out");
   });
   const failure: ErrorRequestHandler = (error, request, response, _next) => {
-    if (error instanceof errors.SessionNotFound) return response.sendStatus(400);
+    if (error instanceof errors.SessionNotFound) {
+      if (accountPath(request) !== "/reset-password") return response.sendStatus(400);
+      delete response.locals.partnerFlow;
+      return unusableReset(request, response);
+    }
     if (error.type === "entity.too.large" || error.type === "parameters.too.many") {
       return page(request, response.status(413), { problem: messages.accountFormTooLarge });
     }

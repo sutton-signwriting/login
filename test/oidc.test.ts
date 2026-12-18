@@ -3609,9 +3609,9 @@ test("SignPuddle Entry recovery keeps the Portuguese task until separate sign-in
 
 const replacementPassword = "synthetic replacement";
 
-function resetLink(issuer: Awaited<ReturnType<typeof issuerFixture>>) {
+function resetLink(issuer: Awaited<ReturnType<typeof issuerFixture>>, address = email) {
   const message = issuer.mail.at(-1)!;
-  assert.equal(message.to, email);
+  assert.equal(message.to, address);
   return message.text.trim().split("\n").at(-1)!;
 }
 
@@ -3640,10 +3640,19 @@ test("SignPuddle Entry recovery cannot transfer the pending action to another ac
   assert.equal(await page.getByRole("alert").count(), 1);
   assert.equal(await page.getByRole("link", { name: "Create account" }).count(), 0);
   assert.deepEqual(await partner.storedSessions(), []);
+  await requestEntryReset(page, "other@example.test");
+  await page.goto(resetLink(issuer, "other@example.test"));
+  await completeReset(page);
+  assert.match(await page.getByRole("alert").innerText(), /invalid, expired or already used/);
+  assert.deepEqual(await partner.storedSessions(), []);
+  await page.getByRole("link", { name: "Sign in" }).click();
   await enterCredentials(page, email, replacementPassword);
   await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
   assert.equal((await partner.storedSessions())[0].sub, subject);
   assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  await page.goto(issuer.origin + "/en/login?switch=1");
+  await enterCredentials(page, "other@example.test");
+  assert.equal(new URL(page.url()).pathname, "/en/account");
 });
 
 test("SignPuddle Entry recovery replaces expired links after the interaction expires", async t => {
@@ -3727,10 +3736,34 @@ test("SignPuddle Entry recovery rejects a proof transplanted into another live i
   await page.goto(start);
   const other = page.url();
   assert.notEqual(other + "/reset-password", link.origin + link.pathname);
+  const csrf = await page.locator("[name=csrf]").first().inputValue();
+  const rejected = await page.request.post(other + "/reset-password", {
+    form: { csrf, token: link.searchParams.get("token")!, password: replacementPassword, confirmation: replacementPassword },
+    maxRedirects: 0,
+  });
+  assert.equal(rejected.status(), 422);
   const substituted = other + "/reset-password" + link.search;
   assert.equal((await page.goto(substituted))?.status(), 422);
   assert.equal(await page.locator("[name=password]").count(), 0);
   await page.goto(link.href);
+  await completeReset(page);
+  assert.equal(await page.getByRole("status").count(), 1);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry recovery offers standalone retry when the interaction expires during reset", async t => {
+  const { page, issuer, partner, clock } = await signPuddleFixture(t);
+  await page.goto(partner.origin + "/reader/42/start");
+  await requestEntryReset(page);
+  const link = resetLink(issuer);
+  await page.goto(link);
+  await issuer.setTime(clock + 601_000);
+  await completeReset(page);
+  assert.equal(await page.getByRole("alert").count(), 1);
+  assert.doesNotMatch(await page.locator("body").innerText(), /Entry 42|contributor|signpuddle.org/);
+  await page.getByRole("link", { name: "Request a password reset" }).click();
+  assert.equal(page.url(), issuer.origin + "/en/forgot-password");
+  await page.goto(link);
   await completeReset(page);
   assert.equal(await page.getByRole("status").count(), 1);
   assert.deepEqual(await partner.storedSessions(), []);
