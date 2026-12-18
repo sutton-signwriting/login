@@ -25,3 +25,19 @@
 Use captured mail, a controlled clock and the synthetic partner to check valid recovery, expiry, replacement links and a mismatched session. Confirm no unintended redirect or account save.
 
 Use synthetic data only. Check the localized flow in Chromium with JavaScript off and enhanced controls with it on.
+
+## Verification
+
+`npm run check:ticket -- e4f0bbffe45f15b43bc9d09e6e779c4c12af266f` exited 0 at `25a342c`. Lint and typechecking passed. All 257 tests passed with zero failures, skips or cancellations.
+
+Ten Chromium recovery tests used captured synthetic mail and the synthetic partner. With JavaScript off, the Portuguese flow returned to Entry 42 after fresh sign-in and consent with zero account saves. With JavaScript on, the Login window supported resend, language switching and password visibility. Controlled expiry and competing writes verified private retries without creating a partner session.
+
+## Review
+
+### Standards
+
+Centralized the standalone fallback decision. Verified rejection of a second account’s reset and a proof submitted to a different interaction. Checked expiry while waiting for the interaction lock and during the password write. No outstanding findings on re-review.
+
+### Spec
+
+Added a localized standalone retry when authorization expires during reset. The full suite caught a registration rollback regression. Restored the interaction check after credential writes in registration and recovery. No outstanding findings on re-review.
