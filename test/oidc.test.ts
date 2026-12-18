@@ -4005,6 +4005,7 @@ test("operators backfill missing deliveries only for the paired issuer and prese
   assert.deepEqual((await partner.pool.query("SELECT legacy_username FROM received_claims")).rows, [{ legacy_username: "Earlier" }]);
   assert.equal((await db.query("SELECT FROM site_grants")).rowCount, 0);
   await issuer.disableClaimReceiver();
+  assert.equal((await issuer.request("/healthz")).status, 200);
   const disabled = operator.run("reconcile-claims", issuer.origin);
   assert.equal(disabled.status, 1);
   assert.equal(disabled.stderr, "No matching SignPuddle pairing.\n");
