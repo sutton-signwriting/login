@@ -45,9 +45,9 @@ test("only the Verified Email receives a reset link and only one replacement pas
   const replacements = ["first synthetic replacement", "second synthetic replacement"];
   const results = await Promise.all(replacements.map(password =>
     f.post("reset-password", { token, password, confirmation: password })));
-  assert.deepEqual(results.map(r => r.status).sort(), [303, 422]);
-  const winner = results.findIndex(r => r.status === 303);
-  assert.equal(results[winner].headers.get("location"), "/en/login");
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 422]);
+  const winner = results.findIndex(r => r.status === 200);
+  assert.match(await results[winner].text(), /role="status"[^>]*>Your password has been reset/);
   assert.match(await results[1 - winner].text(), /expired or already used/);
   const logins = await Promise.all(replacements.map(password => login(f, owner, password)));
   assert.equal(logins[winner].status, 303);
@@ -129,7 +129,9 @@ test("changing Verified Email requires reauthentication and mailbox proof, and p
   await f.waitForMail(4);
   assert.deepEqual(f.mailbox.map(m => m.to), [owner, owner, address, owner]);
   assert.doesNotMatch(f.mailbox.at(-1)!.text, /token=|replacement@example/);
-  await f.post("reset-password", { token: oldReset, password: "stale password", confirmation: "stale password" });
+  const stale = await f.post("reset-password", { token: oldReset, password: "stale password", confirmation: "stale password" });
+  assert.equal(stale.status, 422);
+  assert.match(await stale.text(), /expired or already used/);
   assert.equal((await login(f, owner)).status, 401);
   assert.equal((await login(f, address)).status, 303);
   assert.deepEqual((await f.pool.query("SELECT account_id, verified_email FROM global_accounts")).rows,
@@ -202,7 +204,9 @@ test("recovery proofs are hashed and purpose-bound, with independent expiry", as
   assert.deepEqual(stored.rows.map(row => row.token_hash.toString("hex")).sort(), hashes);
   const replace = (token: string) => f.post("reset-password", { token, password: "replacement password", confirmation: "replacement password" });
   const verify = (token: string) => f.post("verify-email-change", { token });
-  await replace(change);
+  const rejected = await replace(change);
+  assert.equal(rejected.status, 422);
+  assert.match(await rejected.text(), /expired or already used/);
   await verify(reset);
   assert.equal((await login(f, owner)).status, 303);
   assert.equal((await login(f, target)).status, 401);
@@ -265,11 +269,22 @@ test("Orbit supports correction and resend in Portuguese and password controls i
     await enhanced.getByRole("button", { name: "إظهار كلمة المرور", exact: true }).click();
     assert.equal(await enhanced.locator("#password").getAttribute("type"), "text");
     assert.equal(await enhanced.locator("#confirmation").getAttribute("type"), "password");
+    await f.register("other@example.test", original);
+    await page.goto(f.origin + "/pt-BR/login");
+    await page.locator("#email").fill("other@example.test");
+    await page.locator("#password").fill(original);
+    await page.getByRole("button", { name: "Entrar" }).click();
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/profile");
     await page.goto(url);
     await page.getByLabel("Nova senha").fill("replacement password");
     await page.locator("#confirmation").fill("replacement password");
     await page.getByRole("button", { name: "Redefinir senha" }).click();
-    assert.equal(page.url(), f.origin + "/pt-BR/login");
+    assert.match(await page.getByRole("status").innerText({ timeout: 2000 }), /senha foi redefinida/);
+    await page.getByRole("link", { name: "Entrar" }).click();
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/login");
+    await page.locator("body > details summary").click();
+    await page.locator('a[lang="en"]').click();
+    assert.equal(new URL(page.url()).pathname, "/en/login");
     await enhanced.reload();
     await enhanced.getByRole("link", { name: "طلب إعادة تعيين كلمة المرور" }).click();
     assert.equal(enhanced.url(), f.origin + "/ar/forgot-password");
@@ -304,7 +319,7 @@ test("a holder can reset, change address, and find manual review in forms withou
     await page.getByLabel("New password").fill(password);
     await page.getByLabel("Confirm password").fill(password);
     await page.getByRole("button", { name: "Reset password" }).click();
-    assert.equal(page.url(), f.origin + "/en/login");
+    await page.getByRole("link", { name: "Sign in" }).click();
     await page.getByLabel("Email").fill(owner);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
@@ -391,7 +406,7 @@ test("an in-flight sign-in checks for credential changes before creating the ses
       SELECT 1 FROM pg_locks WHERE relation = 'account_sessions'::regclass AND NOT granted
     `)).rowCount === 1);
     const password = "replacement password";
-    assert.equal((await f.post("reset-password", { token, password, confirmation: password })).status, 303);
+    assert.equal((await f.post("reset-password", { token, password, confirmation: password })).status, 200);
   } finally {
     await lock.query("ROLLBACK");
     lock.release();

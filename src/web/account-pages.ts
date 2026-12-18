@@ -1,4 +1,4 @@
-import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, verificationLifetime } from "../accounts/proofs.js";
+import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, resetLifetime, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
 import type { AdminShortcut } from "./admin-destinations.js";
 import type { adminPage } from "./admin-page.js";
@@ -44,6 +44,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
   const base = "/" + locale;
   const { passwordMinimum } = registrationPolicy;
   const passwordHint = messages.passwordMinimum.replace("{minimum}", String(passwordMinimum));
+  const resetMinutes = String(resetLifetime / 60_000);
+  const resetMailIntro = messages.resetMailIntro.replace("{minutes}", resetMinutes);
+  const resetRequested = messages.resetRequested.replace("{minutes}", resetMinutes);
   const router = Router();
   const issuer = administration?.issuer;
   const recoveryTitles = {
@@ -64,6 +67,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (typeof task === "string" && adminLinks.some(link => link.path === base + "/" + task)) return task;
     return loginTask(task);
   }
+  function switchingAccount(request: Request) {
+    return request.path.toLowerCase().replace(/\/$/, "") === "/login" && request.query.switch === "1";
+  }
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     const pagePath = request.path.toLowerCase().replace(/\/$/, "") || "/login";
     const login = pagePath === "/login";
@@ -71,7 +77,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const input = (login || pagePath === "/signup" || pagePath === "/forgot-password") && hasValidFormToken(request) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
     response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
-      passwordMinimum, passwordHint, registrationCodePattern,
+      switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
       title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
       csrf: formToken(request, response), ...fields }));
   }
@@ -128,10 +134,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const token = await accounts.requestPasswordReset(email);
     if (token) {
       // Mail service latency and failures must not disclose whether this address has an account.
-      void sendLink(email, "/reset-password", token, messages.resetPassword, messages.resetMailIntro)
+      void sendLink(email, "/reset-password", token, messages.resetPassword, resetMailIntro)
         .catch(() => console.error("Password reset email delivery failed."));
     }
-    page(request, response, { email, notice: messages.resetRequested });
+    page(request, response, { email, notice: resetRequested });
   });
 
   router.post("/recovery-review", throttle("recovery-review"), async (request, response) => {
@@ -155,13 +161,13 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const error = passwordError(password, confirmation);
     if (error) return page(request, response.status(422), { token: proof, error });
     if (!await accounts.resetPassword(proof, password)) return unusableReset(request, response);
-    response.redirect(303, base + "/login");
+    page(request, response, { title: messages.resetComplete, notice: messages.resetSuccess });
   });
 
   router.get(["/signup", "/forgot-password", "/recovery-review"], (request, response) => page(request, response));
   router.get(["/", "/login"], async (request, response) => {
     const session = browserToken(request, sessionCookie);
-    if (session && await accounts.session(session)) return response.redirect(303, base + "/account");
+    if (!switchingAccount(request) && session && await accounts.session(session)) return response.redirect(303, base + "/account");
     page(request, response);
   });
   router.post("/signup", throttle("signup"), async (request, response) => {

@@ -1,5 +1,6 @@
 {% extends "orbit.njk" %}
-{% if task %}{% set localeQuery = "?task=" + task %}{% endif %}
+{% if task %}{% set localeQuery = "?task=" + task %}
+{% elif switching %}{% set localeQuery = "?switch=1" %}{% endif %}
 {% set signup = pagePath == "/signup" %}
 {% set reset = pagePath == "/reset-password" %}
 {% if reset and token %}{% set localeQuery = "?token=" + token %}{% endif %}
@@ -23,45 +24,48 @@
 {% block card %}
   <main>
     <h1>{{ title }}</h1>
-    {% if reset and not token %}
+    {% if notice %}
+      <p role="status" tabindex="-1" autofocus>{{ notice }}</p>
+      <nav><a href="{{ base }}/login?switch=1">{{ messages.login }}</a></nav>
+    {% elif reset and not token %}
       <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
       <nav>
         <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
         <a href="{{ base }}/login">{{ messages.login }}</a>
       </nav>
     {% else %}
-    {% if signup or reset %}
-      {% if error != passwordHint %}<p>{{ passwordHint }}</p>{% endif %}
-    {% else %}
-      <p>{{ messages.loginIntro }}</p>
-    {% endif %}
-    <form method="post" action="{{ base }}{{ pagePath }}{% if task %}?task={{ task }}{% endif %}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      {% if problem or error %}
-        <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
-      {% endif %}
-      {% if reset %}
-        <input type="hidden" name="token" value="{{ token }}">
-      {% else %}
-      <div class="field">
-        <label for="email">{{ messages.email }}</label>
-        <input id="email" type="email" name="email" value="{{ email }}" dir="ltr" autocomplete="username" spellcheck="false" required>
-      </div>
-      {% endif %}
-      {{ passwordField("password", messages.newPassword if reset else messages.password, messages.showPassword, messages.hidePassword) }}
       {% if signup or reset %}
-        {{ passwordField("confirmation", messages.confirmation, messages.showConfirmation, messages.hideConfirmation) }}
-      {% endif %}
-      <button type="submit">{{ title }}</button>
-    </form>
-    <nav>
-      {% if signup or reset %}
-        <a href="{{ base }}/login">{{ messages.login }}</a>
+        {% if error != passwordHint %}<p>{{ passwordHint }}</p>{% endif %}
       {% else %}
-        <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
-        <a href="{{ base }}/signup">{{ messages.signup }}</a>
+        <p>{{ messages.loginIntro }}</p>
       {% endif %}
-    </nav>
+      <form method="post" action="{{ base }}{{ pagePath }}{% if not reset %}{{ localeQuery }}{% endif %}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if problem or error %}
+          <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
+        {% endif %}
+        {% if reset %}
+          <input type="hidden" name="token" value="{{ token }}">
+        {% else %}
+          <div class="field">
+            <label for="email">{{ messages.email }}</label>
+            <input id="email" type="email" name="email" value="{{ email }}" dir="ltr" autocomplete="username" spellcheck="false" required>
+          </div>
+        {% endif %}
+        {{ passwordField("password", messages.newPassword if reset else messages.password, messages.showPassword, messages.hidePassword) }}
+        {% if signup or reset %}
+          {{ passwordField("confirmation", messages.confirmation, messages.showConfirmation, messages.hideConfirmation) }}
+        {% endif %}
+        <button type="submit">{{ title }}</button>
+      </form>
+      <nav>
+        {% if signup or reset %}
+          <a href="{{ base }}/login">{{ messages.login }}</a>
+        {% else %}
+          <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
+          <a href="{{ base }}/signup">{{ messages.signup }}</a>
+        {% endif %}
+      </nav>
     {% endif %}
   </main>
 {% endblock %}

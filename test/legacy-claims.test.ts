@@ -314,7 +314,9 @@ test("redemption rechecks mailbox eligibility and keeps legacy and reset proofs 
   assert.equal(wrongPurpose.status, 303);
   assert.equal(wrongPurpose.headers.get("location"), "/en/connect-signpuddle?submitted=1");
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
-  await f.post("reset-password", { token, password: "replacement password", confirmation: "replacement password" });
+  const rejected = await f.post("reset-password", { token, password: "replacement password", confirmation: "replacement password" });
+  assert.equal(rejected.status, 422);
+  assert.match(await rejected.text(), /expired or already used/);
   assert.equal((await f.post("login", { email, password: "replacement password" })).status, 401);
   await seed(f, "Later import", "synthetic second password");
   await f.post("verify-signpuddle", { token }, undefined, session);

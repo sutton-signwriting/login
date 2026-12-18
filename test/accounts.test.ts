@@ -6,7 +6,7 @@ import { Pool } from "pg";
 import { hash } from "argon2";
 import { test } from "node:test";
 import { chromium } from "playwright";
-import { accountFixture, registrationCode } from "./support/accounts.js";
+import { accountFixture, registrationCode, verificationLink } from "./support/accounts.js";
 import { testPostgres } from "./support/postgres.js";
 
 test("registration requires matching passwords and mailbox proof in a localized browser without JavaScript", async (t) => {
@@ -219,7 +219,7 @@ test("registration sends a six-digit code and keeps historical matches private b
     "/en/login?task=profile");
 });
 
-test("registration rejects a foreign origin even with the correct cookies and form token", async t => {
+test("registration and password recovery reject a foreign origin even with the correct cookies and form token", async t => {
   await using f = await accountFixture(t);
   const email = "same-origin@example.test";
   const password = "same-origin password";
@@ -246,6 +246,16 @@ test("registration rejects a foreign origin even with the correct cookies and fo
   assert.equal(rejected.headers.get("set-cookie"), null);
   assert.equal((await f.post("login", { email, password })).status, 401);
   assert.equal((await submit("verify", { code }, cookies, f.origin)).status, 303);
+
+  assert.equal((await submit("forgot-password", { email }, cookie, foreign)).status, 403);
+  assert.equal(f.mailbox.length, 1);
+  await submit("forgot-password", { email }, cookie, f.origin);
+  const token = verificationLink(f.mailbox[1]).searchParams.get("token")!;
+  const replacement = "new synthetic password";
+  const reset = { token, password: replacement, confirmation: replacement };
+  assert.equal((await submit("reset-password", reset, cookie, foreign)).status, 403);
+  assert.equal((await f.post("login", { email, password })).status, 303);
+  assert.equal((await submit("reset-password", reset, cookie, f.origin)).status, 200);
 });
 
 test("a code digest belongs to one registration even at the same canonical address", async t => {
