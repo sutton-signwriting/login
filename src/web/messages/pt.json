@@ -24,6 +24,9 @@
   "legacyReviews": "Análise de pedidos de ajuda",
   "legacyPreviousAssessment": "Avaliação anterior",
   "legacyAssessment": "Avaliação das evidências",
+  "reviewApproved": "Aprovado e vinculado",
+  "reviewHistory": "Análises concluídas",
+  "reviewEmpty": "Nenhuma análise concluída.",
   "reviewOutcomes": {
     "unresolved": "Manter pendente",
     "denied": "Não aprovado",

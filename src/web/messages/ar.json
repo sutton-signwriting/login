@@ -24,6 +24,9 @@
   "legacyReviews": "مراجعة طلبات المساعدة",
   "legacyPreviousAssessment": "التقييم السابق",
   "legacyAssessment": "تقييم الأدلة",
+  "reviewApproved": "تمت الموافقة والربط",
+  "reviewHistory": "المراجعات المكتملة",
+  "reviewEmpty": "لا توجد مراجعات مكتملة.",
   "reviewOutcomes": {
     "unresolved": "إبقاء الطلب قيد المراجعة",
     "denied": "لم تتم الموافقة",

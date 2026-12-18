@@ -1487,3 +1487,17 @@ test("Arabic manual assistance reviews long usernames and cancels at phone, tabl
   }
   assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
 });
+
+test("manual assistance stops counting a name acquired by another holder", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const requester = await registerHolder(f, "requester@example.test");
+  const owner = await registerHolder(f, "owner@example.test");
+  await seed(f, "River", "old");
+  await submitAssistance(f, requester, await assistance(f, requester, "River", riverEvidence));
+  await (await prepareConfirmation(f, owner, "River", "old"))();
+  const status = await identities(f, requester);
+  assert.match(status, /River[\s\S]*No longer available/);
+  assert.doesNotMatch(status, /Pending review|owner@example.test/);
+  const home = await fetch(f.origin + "/en/account", { headers: { cookie: requester } });
+  assert.doesNotMatch(await home.text(), /1 pending/);
+});

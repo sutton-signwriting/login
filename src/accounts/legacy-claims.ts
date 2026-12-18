@@ -186,25 +186,25 @@ export class LegacyClaims {
     });
   }
 
-  async pendingAssistance(accountId: string) {
-    const { rows } = await this.pool.query<{ legacy_username: string }>(`
-      SELECT legacy_username FROM legacy_claim_requests
-      WHERE source = 'sp20' AND account_id = $1 AND manual_assistance ORDER BY legacy_username
-    `, [accountId]);
-    return rows.map(row => row.legacy_username);
-  }
-
-  async deniedAssistance(accountId: string) {
-    const { rows } = await this.pool.query<{ legacy_username: string }>(`
-      SELECT DISTINCT a.legacy_username FROM legacy_review_audit a
-      WHERE a.source = 'sp20' AND a.claimant = $1 AND a.outcome = 'denied'
+  async assistanceStatus(accountId: string) {
+    const status = { pending: [] as string[], unavailable: [] as string[], denied: [] as string[], approved: [] as string[] };
+    const { rows } = await this.pool.query<{ legacy_username: string; state: keyof typeof status }>(`
+      SELECT r.legacy_username, CASE WHEN i.account_id IS NULL THEN 'pending' ELSE 'unavailable' END AS state
+      FROM legacy_claim_requests r LEFT JOIN legacy_identities i USING (source, legacy_username)
+      WHERE r.source = 'sp20' AND r.account_id = $1 AND (r.manual_assistance OR EXISTS (
+        SELECT FROM legacy_review_audit a WHERE a.case_id = r.case_id AND a.outcome = 'unresolved'
+      ))
+      UNION
+      SELECT a.legacy_username, a.outcome FROM legacy_review_audit a
+      WHERE a.source = 'sp20' AND a.claimant = $1 AND a.outcome IN ('approved', 'denied')
         AND NOT EXISTS (SELECT FROM legacy_claim_requests r WHERE r.source = a.source
           AND r.legacy_username = a.legacy_username AND r.account_id = a.claimant)
-        AND NOT EXISTS (SELECT FROM legacy_identities i WHERE i.source = a.source
-          AND i.legacy_username = a.legacy_username AND i.account_id = a.claimant)
-      ORDER BY a.legacy_username
+        AND (a.outcome = 'approved' OR NOT EXISTS (SELECT FROM legacy_identities i WHERE i.source = a.source
+          AND i.legacy_username = a.legacy_username AND i.account_id = a.claimant))
+      ORDER BY legacy_username
     `, [accountId]);
-    return rows.map(row => row.legacy_username);
+    for (const row of rows) status[row.state].push(row.legacy_username);
+    return status;
   }
 
   async pendingReviewsForOthers(reviewer: string) {

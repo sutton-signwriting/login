@@ -1,4 +1,5 @@
 import { urlencoded } from "express";
+import { reviewOutcomes } from "../accounts/legacy-reviews.js";
 import { textField } from "../form-text.js";
 import type { AdminPageContext } from "./admin-destinations.js";
 import { adminPage, type AdminServices } from "./admin-page.js";
@@ -8,9 +9,17 @@ export function legacyReviewPages(context: AdminPageContext, services: AdminServ
   const { pagePath } = context.destination;
   const { reviews } = services;
   const { messages } = context;
-  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(context, services,
+  const reviewContext = { ...context, reviewOutcomes };
+  const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(reviewContext, services,
     "legacy-reviews.njk", messages.legacyReviews, reviews.authorized, urlencoded({ extended: false, limit: "12kb" }));
 
+  router.get(pagePath, async (request, response, next) => {
+    if (request.query.reviewed !== "1") return next();
+    const history = await reviews.reviewed(response.locals.admin.session);
+    if (history === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
+    if (history === "reauthenticate") return render(request, response, 200, { authorize });
+    render(request, response, 200, { history, localeQuery: "?reviewed=1" });
+  });
   reviewQueue("cases", session => reviews.pending(session));
   router.post(pagePath, async (request, response) => {
     const { action, outcome } = request.body;
@@ -22,7 +31,7 @@ export function legacyReviewPages(context: AdminPageContext, services: AdminServ
     const result = reference && (action === "confirm" || action === "cancel")
       ? await reviews.decide(session, reference, action)
       : !action && caseId && revision && assessment && assessment.length <= 1000
-        && ["approved", "unresolved", "denied"].includes(outcome)
+        && reviewOutcomes.includes(outcome)
         ? await reviews.preview(session, { caseId, revision, assessment, outcome })
         : await reviews.pending(session);
     if (result === "reauthenticate") return render(request, response, 403, { authorize });

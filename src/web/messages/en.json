@@ -24,6 +24,9 @@
   "legacyReviews": "Assistance reviews",
   "legacyPreviousAssessment": "Previous assessment",
   "legacyAssessment": "Evidence assessment",
+  "reviewApproved": "Approved and linked",
+  "reviewHistory": "Completed reviews",
+  "reviewEmpty": "No completed reviews.",
   "reviewOutcomes": {
     "unresolved": "Leave pending",
     "denied": "Not approved",

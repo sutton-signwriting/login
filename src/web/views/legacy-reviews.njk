@@ -3,6 +3,11 @@
   <link rel="stylesheet" href="/assets/orbit/login.css">
   <script defer src="/assets/orbit/reviews.js"></script>
 {% endblock %}
+{% macro result(outcome) %}
+  {% if outcome == "approved" %}{{ messages.reviewApproved }}
+  {% elif outcome == "unresolved" %}{{ messages.assistancePending }}
+  {% else %}{{ messages.reviewOutcomes.denied }}{% endif %}
+{% endmacro %}
 {% block card %}
 <main class="reviews">
   <h1>{{ title }}</h1>
@@ -10,9 +15,16 @@
   {% if authorize %}
     <p>{{ messages.grantRecentAuthentication }}</p>
     <nav><a class="primary" href="{{ authorize }}">{{ messages.grantAuthenticate }}</a></nav>
+  {% elif history %}
+    <h2>{{ messages.reviewHistory }}</h2>
+    {% for entry in history %}
+      <h3><bdi>{{ entry.legacy_username }}</bdi> · {{ result(entry.outcome) }}</h3>
+      <p>{{ messages.reviewRequester }} <bdi>{{ entry.claimant }}</bdi></p>
+      <time>{{ entry.recorded_at.toISOString() }}</time>
+    {% else %}<p>{{ messages.reviewEmpty }}</p>{% endfor %}
   {% elif receipt %}
     <h2 role="status">{{ messages.legacyDecisionRecorded }}</h2>
-    <p><bdi>{{ receipt.username }}</bdi> · {{ messages.reviewOutcomes[receipt.outcome] }}</p>
+    <p><bdi>{{ receipt.username }}</bdi> · {{ result(receipt.outcome) }}</p>
     <p>{{ messages.reviewRequester }} <bdi>{{ receipt.claimant }}</bdi></p>
   {% elif cases %}
     {% if not preview %}<p>{{ cases.length }} {{ messages.pendingCount }}</p>{% endif %}
@@ -48,7 +60,7 @@
             <label for="assessment-{{ case.case_id }}">{{ messages.legacyAssessment }}</label>
             <textarea id="assessment-{{ case.case_id }}" name="assessment" maxlength="1000" rows="5" dir="auto" required>{% if invalid.caseId == case.case_id %}{{ invalid.assessment }}{% endif %}</textarea>
             <p>{{ messages.reviewPrivate }} <output></output></p>
-            {% for outcome in ["unresolved", "denied", "approved"] %}
+            {% for outcome in reviewOutcomes %}
               <button name="outcome" value="{{ outcome }}"{% if outcome == "approved" %} type="submit"{% endif %}{% if invalid.caseId == case.case_id and invalid.outcome == outcome %} aria-current="true"{% endif %}>{{ messages.reviewOutcomes[outcome] }}</button>
             {% endfor %}
           {% endif %}
@@ -57,7 +69,8 @@
     {% else %}<p>{{ messages.legacyNoCases }}</p>{% endfor %}
   {% endif %}
   <nav>
-    {% if problem or receipt %}<a href="{{ path }}">{{ title }}</a>{% endif %}
+    {% if cases and not preview %}<a href="{{ path }}?reviewed=1">{{ messages.reviewHistory }}</a>{% endif %}
+    {% if problem or receipt or history %}<a href="{{ path }}">{{ title }}</a>{% endif %}
     <a href="{{ base }}/account">{{ messages.account }}</a>
   </nav>
 </main>

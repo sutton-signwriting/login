@@ -6,21 +6,22 @@ import { linkLegacyIdentity, lockClaim, unclaimedRequests } from "./legacy-claim
 import { lockLiveSession } from "./accounts.js";
 import { digest } from "./proofs.js";
 
-type Decision = { caseId: string; revision: string; assessment: string; outcome: "approved" | "denied" | "unresolved" };
+export const reviewOutcomes = ["unresolved", "denied", "approved"] as const;
+type Decision = { caseId: string; revision: string; assessment: string; outcome: typeof reviewOutcomes[number] };
 type Preview = Decision & {
-  reference: string; uid: string; authTime?: number; username: string; claimant: string; evidenceHash: string;
+  reference: string; uid: string; authTime?: number; username: string; claimant: string; evidenceHash: string; mailboxMatch: boolean;
 };
 type Receipt = Pick<Preview, "username" | "claimant" | "outcome">;
 type ReviewFailure = "changed" | "forbidden" | "reauthenticate";
-type Case = { case_id: string; revision: string; legacy_username: string; account_id: string; evidence: string };
+type Case = { case_id: string; revision: string; legacy_username: string; account_id: string; evidence: string; mailbox_match: boolean };
 
-async function cases(db: PoolClient, reviewer: string, decision?: Decision) {
+async function cases(db: PoolClient, reviewer: string, decision?: Decision, lock = false) {
   const { rows } = await db.query<Case>(`SELECT r.*,
     (SELECT assessment FROM legacy_review_audit a WHERE a.case_id = r.case_id ORDER BY event_id DESC LIMIT 1) AS last_assessment,
-    (SELECT c.recovery_mailbox = a.verified_email FROM legacy_claim_accounts c, global_accounts a
+    (SELECT coalesce(c.recovery_mailbox = a.verified_email, false) FROM legacy_claim_accounts c, global_accounts a
       WHERE c.source = r.source AND c.legacy_username = r.legacy_username AND a.account_id = r.account_id) AS mailbox_match
     ${unclaimedRequests} AND ${decision ? "r.case_id = $1 AND r.revision = $2" : "r.account_id <> $1"}
-    ORDER BY r.requested_at, r.case_id`, decision ? [decision.caseId, decision.revision] : [reviewer]);
+    ORDER BY r.requested_at, r.case_id ${lock ? "FOR UPDATE OF r" : ""}`, decision ? [decision.caseId, decision.revision] : [reviewer]);
   return rows;
 }
 
@@ -36,6 +37,15 @@ export class LegacyReviews {
     return this.grants.review(session, this.authorized, db => cases(db, session.accountId));
   }
 
+  reviewed(session: ActingSession) {
+    return this.grants.review(session, this.authorized, async db => {
+      const { rows } = await db.query(`SELECT legacy_username, claimant, outcome, recorded_at
+        FROM legacy_review_audit WHERE source = 'sp20' AND claimant <> $1 AND outcome IN ('approved', 'denied')
+        ORDER BY event_id DESC`, [session.accountId]);
+      return rows;
+    });
+  }
+
   preview(session: ActingSession, decision: Decision) {
     return this.grants.review<ReviewFailure | { item: Case; preview: Preview }[]>(session, this.authorized, async db => {
       const [item] = await cases(db, session.accountId, decision);
@@ -43,7 +53,8 @@ export class LegacyReviews {
       if (item.account_id === session.accountId) return "forbidden";
       if (!await lockLiveSession(db, session.token, session.accountId, this.now)) return "reauthenticate";
       const preview: Preview = { ...decision, reference: randomUUID(), uid: session.uid, authTime: session.authTime,
-        username: item.legacy_username, claimant: item.account_id, evidenceHash: digest(item.evidence).toString("hex") };
+        username: item.legacy_username, claimant: item.account_id, mailboxMatch: item.mailbox_match,
+        evidenceHash: digest(item.evidence).toString("hex") };
       return { writeAfterAuthentication: async () => {
         await db.query("UPDATE account_sessions SET assistance_review = $2 WHERE token_hash = $1", [digest(session.token), preview]);
         return [{ item, preview }];
@@ -61,10 +72,11 @@ export class LegacyReviews {
       if (draft.claimant === session.accountId) return "forbidden";
       const claim = await lockClaim(db, draft.username, draft.claimant);
       if (!claim) return "changed";
-      const { rows: [pending] } = await db.query<{ evidence: string }>(`SELECT r.evidence ${unclaimedRequests}
-        AND r.case_id = $1 AND r.revision = $2 AND r.legacy_username = $3 AND r.account_id = $4 FOR UPDATE`,
-      [draft.caseId, draft.revision, draft.username, draft.claimant]);
-      if (!pending || digest(pending.evidence).toString("hex") !== draft.evidenceHash) return "changed";
+      const [pending] = await cases(db, session.accountId, draft, true);
+      if (!pending || pending.account_id !== draft.claimant || pending.legacy_username !== draft.username
+        || pending.mailbox_match !== draft.mailboxMatch || digest(pending.evidence).toString("hex") !== draft.evidenceHash) {
+        return "changed";
+      }
       if (!await lockLiveSession(db, session.token, session.accountId, this.now)) return "reauthenticate";
 
       const writeAfterAuthentication = async () => {
