@@ -73,10 +73,6 @@ export class LegacyReviews {
       const claim = await lockClaim(db, draft.username, draft.claimant);
       if (!claim) return "changed";
       const [pending] = await cases(db, session.accountId, draft, true);
-      if (!pending || pending.account_id !== draft.claimant || pending.legacy_username !== draft.username
-        || pending.mailbox_match !== draft.mailboxMatch || digest(pending.evidence).toString("hex") !== draft.evidenceHash) {
-        return "changed";
-      }
       if (!await lockLiveSession(db, session.token, session.accountId, this.now)) return "reauthenticate";
 
       const writeAfterAuthentication = async () => {
@@ -84,6 +80,11 @@ export class LegacyReviews {
           WHERE token_hash = $1 AND assistance_review->>'reference' = $2`, key);
         if (!cleared.rowCount) return "changed";
         if (action === "cancel") return "canceled";
+        // A rejected preview stays spent even if the record check later changes back.
+        if (!pending || pending.account_id !== draft.claimant || pending.legacy_username !== draft.username
+          || pending.mailbox_match !== draft.mailboxMatch || digest(pending.evidence).toString("hex") !== draft.evidenceHash) {
+          return "changed";
+        }
         const { caseId, username, claimant, assessment, outcome } = draft;
         const now = this.now();
         if (outcome === "approved" && !await linkLegacyIdentity(db, claim, now)) return "changed";
