@@ -50,7 +50,7 @@ summary::-webkit-details-marker { display: none }
 summary svg { width: 18px }
 summary svg:last-child { width: 15px }
 details[open] summary svg:last-child { transform: rotate(180deg) }
-ul {
+details ul {
   position: absolute;
   bottom: 100%;
   left: 50%;

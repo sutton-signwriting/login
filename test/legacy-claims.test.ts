@@ -623,6 +623,8 @@ test("Linked identities resumes safely in Portuguese and offers each proof befor
   const email = "link@example.test";
   await registerHolder(f, email);
   await seed(f, "Rio  Azul", "senha antiga");
+  await f.pool.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+    VALUES ('sp20', 'Correo', 'historical@example.test'), ('sp20', 'Ajuda', 'help@example.test')`);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const url = f.origin + "/pt-BR/" + route;
@@ -638,11 +640,21 @@ test("Linked identities resumes safely in Portuguese and offers each proof befor
     assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Identidades vinculadas");
     await page.getByRole("link", { name: "Sua conta" }).click();
     await page.getByRole("link", { name: "Contas do SignPuddle 2" }).click();
-    for (const [link, button] of [["Usar o e-mail antigo", "Enviar link de recuperação"],
-      ["Solicitar assistência manual", "Solicitar análise manual"]]) {
-      await page.getByRole("link", { name: link }).click();
-      assert.ok(await page.getByRole("button", { name: button }).isVisible());
-      await page.goBack();
+    if (!javaScriptEnabled) {
+      await page.getByRole("link", { name: "Usar o e-mail antigo" }).click();
+      await page.getByRole("textbox", { name: "Nome de usuário do SignPuddle 2.0" }).fill("Correo");
+      await page.getByRole("button", { name: "Enviar link de recuperação" }).click();
+      await f.waitForMail(2);
+      assert.equal(f.mailbox[1].to, "historical@example.test");
+      await page.getByRole("link", { name: "Identidades vinculadas" }).click();
+      await page.getByRole("link", { name: "Solicitar assistência manual" }).click();
+      const name = page.getByRole("textbox", { name: "Nome de usuário do SignPuddle 2.0" });
+      await name.fill("Ajuda");
+      await name.press("Enter");
+      await page.getByRole("status").waitFor();
+      assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_claim_requests")).rows,
+        [{ legacy_username: "Ajuda" }]);
+      await page.getByRole("link", { name: "Identidades vinculadas" }).click();
     }
     const password = page.getByLabel("Senha do SignPuddle 2.0");
     if (!javaScriptEnabled) {
@@ -656,5 +668,24 @@ test("Linked identities resumes safely in Portuguese and offers each proof befor
       assert.equal(await password.getAttribute("type"), "password");
     }
     assert.equal(await page.getByRole("listitem").innerText(), "Rio  Azul");
+    const name = await page.getByRole("listitem").boundingBox();
+    const card = await page.locator("main").boundingBox();
+    assert.ok(name && card && name.y >= card.y && name.y + name.height <= card.y + card.height);
   }
+});
+
+test("Linked identities keeps assistance selected and safe fields intact after validation", async t => {
+  await using f = await accountFixture(t);
+  const session = await registerHolder(f, "assist@example.test");
+  const path = "assist-signpuddle";
+  const signedOut = await fetch(f.origin + "/en/" + path, { redirect: "manual" });
+  assert.equal(signedOut.headers.get("location"), "/en/login?task=assist-signpuddle");
+  const missing = await f.post(path, { evidence: "A synthetic entry" }, undefined, session);
+  assert.equal(missing.status, 422);
+  assert.match(await missing.text(), /A synthetic entry[\s\S]*Request manual review/);
+  const tooLong = await f.post(path, { legacyUsername: "Brook", evidence: "x".repeat(1001) }, undefined, session);
+  assert.equal(tooLong.status, 422);
+  const html = await tooLong.text();
+  assert.match(html, /value="Brook"[\s\S]*Request manual review/);
+  assert.doesNotMatch(html, /Send a recovery link|x{1001}/);
 });

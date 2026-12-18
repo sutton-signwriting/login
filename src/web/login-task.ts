@@ -2,7 +2,7 @@ import { uuid } from "./form-protection.js";
 
 // Only resume a fresh GET. Never replay a submitted action or forward its query.
 const tasks = new Set([
-  "sessions", "profile", "change-password", "change-email", "connect-signpuddle", "recover-signpuddle",
+  "sessions", "profile", "change-password", "change-email", "connect-signpuddle", "recover-signpuddle", "assist-signpuddle",
   "directory/submit", "directory/submissions",
 ]);
 

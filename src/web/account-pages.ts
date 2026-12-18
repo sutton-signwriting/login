@@ -67,7 +67,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
     "/connect-signpuddle": messages.linkedIdentities, "/recover-signpuddle": messages.recoverSignPuddle,
-    "/verify-signpuddle": messages.verifySignPuddle,
+    "/verify-signpuddle": messages.verifySignPuddle, "/assist-signpuddle": messages.requestAssistance,
     "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile,
   };
   const routes = Object.keys(titles);
@@ -77,11 +77,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (typeof task === "string" && adminLinks.some(link => link.path === base + "/" + task)) return task;
     return loginTask(task);
   }
+  function accountPath(request: Request) {
+    return request.path.toLowerCase().replace(/\/$/, "") || "/login";
+  }
   function switchingAccount(request: Request) {
-    return request.path.toLowerCase().replace(/\/$/, "") === "/login" && request.query.switch === "1";
+    return accountPath(request) === "/login" && request.query.switch === "1";
   }
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
-    const pagePath = request.path.toLowerCase().replace(/\/$/, "") || "/login";
+    const pagePath = accountPath(request);
     const login = pagePath === "/login";
     const credentials = login || pagePath === "/signup" || pagePath === "/reset-password";
     const emailForm = login || pagePath === "/signup" || pagePath === "/forgot-password" || pagePath === "/change-email";
@@ -300,27 +303,35 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
 
-  router.get("/recover-signpuddle", async (request, response) => {
+  const recoveryPaths = ["/recover-signpuddle", "/assist-signpuddle"];
+  router.get(recoveryPaths, async (request, response) => {
     if (await currentProfile(request, response)) page(request, response, { submitted: request.query.submitted === "1" });
   });
-  router.post("/recover-signpuddle", async (request, response) => {
+  router.post(recoveryPaths, async (request, response) => {
     const current = await currentProfile(request, response);
     if (!current) return;
+    const review = accountPath(request) === "/assist-signpuddle" || request.body.action === "review";
+    const pagePath = review ? "/assist-signpuddle" : "/recover-signpuddle";
     const username = request.body.legacyUsername;
+    const evidence = request.body.evidence ?? "";
+    const validEvidence = typeof evidence === "string" && !evidence.includes("\0") && evidence.length <= 1000;
     if (typeof username !== "string" || !username || username.includes("\0")) {
-      return page(request, response.status(422), { error: messages.legacyUsernameRequired });
+      return page(request, response.status(422), {
+        pagePath, title: titles[pagePath], error: messages.legacyUsernameRequired, evidence: validEvidence ? evidence : "",
+      });
     }
     if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, username, "legacy-recovery")) {
       return page(request, response.status(429), { problem: messages.tooManyAttempts });
     }
-    const evidence = request.body.evidence ?? "";
-    if (typeof evidence !== "string" || evidence.includes("\0") || evidence.length > 1000) {
-      return page(request, response.status(422), { error: messages.legacyEvidenceError });
+    if (!validEvidence) {
+      return page(request, response.status(422), {
+        pagePath, title: titles[pagePath], error: messages.legacyEvidenceError, legacyUsername: username,
+      });
     }
-    const proof = await legacyClaims.requestRecovery(current.id, username, request.body.action === "review", evidence.trim());
+    const proof = await legacyClaims.requestRecovery(current.id, username, review, evidence.trim());
     if (proof) void sendLink(proof.mailbox, "/verify-signpuddle", proof.token, messages.verifySignPuddle, messages.legacyMailIntro)
       .catch(() => console.error("Legacy recovery email delivery failed."));
-    response.redirect(303, base + "/recover-signpuddle?submitted=1");
+    response.redirect(303, base + pagePath + "?submitted=1");
   });
   router.get("/verify-signpuddle", async (request, response) => {
     const incoming = validToken(request.query.token);

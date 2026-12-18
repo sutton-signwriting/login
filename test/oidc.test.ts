@@ -1436,6 +1436,7 @@ test("provider logout also asks before ending a direct-only Login session", asyn
   const { issuer, config, page } = await timedPartner(t);
   await page.goto(issuer.origin + "/en/login");
   await enterCredentials(page);
+  await page.getByRole("link", { name: "Profile and languages" }).click();
   await page.getByRole("button", { name: "Skip for now" }).click();
   const endpoint = config.serverMetadata().end_session_endpoint!;
   await page.goto(endpoint);
