@@ -1,0 +1,6 @@
+    {% if entrySummary or formAction and summary %}
+      <form class="cancel" method="post" action="{{ formAction or base }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button name="cancel" value="yes">{{ messages.partnerCancel }}</button>
+      </form>
+    {% endif %}

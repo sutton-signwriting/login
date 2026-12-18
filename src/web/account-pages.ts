@@ -6,7 +6,7 @@ import type { AdminShortcut } from "./admin-destinations.js";
 import type { adminPage } from "./admin-page.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
-import type Provider from "oidc-provider";
+import { errors, type default as Provider } from "oidc-provider";
 import type { Pool } from "pg";
 import type { DelegatedGrants } from "../delegated-grants.js";
 import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
@@ -15,7 +15,7 @@ import { Accounts, canonicalEmail, hasPassword, sessionLifetime, type AccountAct
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
 import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
 import { parseProfileForm, profileError, profileInput, signLanguageCodes } from "./profile-form.js";
-import { partnerInteraction } from "./partner-interaction.js";
+import { partnerInteraction, verifyPartnerRegistration } from "./partner-interaction.js";
 import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
@@ -62,7 +62,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
   const resetMinutes = String(resetLifetime / 60_000);
   const resetMailIntro = messages.resetMailIntro.replace("{minutes}", resetMinutes);
   const resetRequested = messages.resetRequested.replace("{minutes}", resetMinutes);
+  const routesWithPartner = Router();
   const router = Router();
+  function registrationCookieName(response: Response) {
+    const registration = response.locals.registration;
+    return registration ? registrationCookie + "-" + registration.uid : registrationCookie;
+  }
   const issuer = administration?.issuer;
   const titles: Record<string, string> = {
     "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange,
@@ -98,12 +103,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const login = pagePath === "/login";
     const credentials = login || pagePath === "/signup" || pagePath === "/reset-password";
     const emailForm = login || pagePath === "/signup" || pagePath === "/forgot-password" || pagePath === "/change-email";
-    const input = emailForm && hasValidFormToken(request) ? request.body : undefined;
+    const input = emailForm && hasValidFormToken(request, response.locals.registration?.uid) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
     response.send(render({ pagePath, credentials, email, task: login && returnTask(request),
       switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
       title: titles[pagePath], signupLinking: step === "link", localeQuery: step && signupQueries[step],
-      csrf: formToken(request, response), ...fields }));
+      csrf: formToken(request, response, response.locals.registration?.uid), ...response.locals.registration, ...fields }));
   }
 
   router.all(["/", ...routes], (_request, response, next) => {
@@ -111,13 +116,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     next();
   });
   const requireFormToken: RequestHandler = (request, response, next) => {
-    if (!hasValidFormToken(request)) {
+    if (!hasValidFormToken(request, response.locals.registration?.uid)) {
       return page(request, response.status(403), { problem: messages.invalidRequest });
     }
     next();
   };
-  router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password",
-    "/change-email", "/verify-email-change", "/sessions", "/partner/:uid"], (request, response, next) => {
+  const checkOrigin: RequestHandler = (request, response, next) => {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
@@ -127,7 +131,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
       return page(request, response.status(403), { problem: messages.invalidRequest });
     }
     next();
-  });
+  };
+  routesWithPartner.post("/partner/:uid", checkOrigin);
+  router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password",
+    "/change-email", "/verify-email-change", "/sessions"], checkOrigin);
   router.post(routes.filter(path => path !== "/profile" && path !== "/connect-signpuddle" && path !== "/assist-signpuddle"), parseForm, requireFormToken);
   // Allow ten URL-encoded sources and explanations in any script.
   router.post("/assist-signpuddle", urlencoded({ extended: false, limit: "160kb" }), requireFormToken);
@@ -207,12 +214,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (error) return page(request, response.status(422), { error });
     const { token, code } = await accounts.register(email, password, locale);
     await sendRegistrationCode(response, email, token, code);
-    response.redirect(303, base + "/verify");
+    response.redirect(303, request.baseUrl + "/verify");
   });
 
   async function sendRegistrationCode(response: Response, email: string, token: string, code: string) {
     await sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + code });
-    response.cookie(registrationCookie, token, {
+    response.cookie(registrationCookieName(response), token, {
       httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: registrationLifetime,
     });
   }
@@ -227,7 +234,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { token: validToken(token) });
   });
   router.get("/verify", async (request, response) => {
-    const token = browserToken(request, registrationCookie);
+    const token = browserToken(request, registrationCookieName(response));
     const pending = token ? await accounts.pendingRegistration(token) : undefined;
     const error = !pending ? messages.verifyResult : pending.expired ? messages.expiredCode : undefined;
     page(request, response, { email: pending?.email, error });
@@ -239,10 +246,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
     });
   }
   router.post("/verify", async (request, response) => {
-    const token = browserToken(request, registrationCookie);
+    const token = browserToken(request, registrationCookieName(response));
     const { action, email, code } = request.body;
-    const result = await accounts.submitRegistration(token, request.ip ?? "", deviceLabel(request),
+    const submit = () => accounts.submitRegistration(token, request.ip ?? "", deviceLabel(request),
       action === "change" ? { action, email } : action === "resend" ? { action } : { action: "verify", code });
+    const registration = response.locals.registration;
+    const result = registration && administration
+      ? await verifyPartnerRegistration(administration, accounts, legacyClaims, request, response, submit)
+      : await submit();
     const correction = action === "change" && typeof email === "string" ? email.trim().slice(0, 254) : undefined;
     if (result.status === "renewed") {
       try {
@@ -263,13 +274,17 @@ export function accountPages(locale: string, messages: typeof english, render: R
       return page(request, response.status(422), { email: result.email, correction, error: errors[result.status] });
     }
     setSession(response, result.session);
-    response.clearCookie(registrationCookie, { path: "/", secure: true });
-    const { matches } = await legacyClaims.emailMatches({ id: result.id, token: result.session });
-    if (!matches.length) return response.redirect(303, base + "/profile");
+    response.clearCookie(registrationCookieName(response), { path: "/", secure: true });
+    if ("resume" in result) {
+      if (typeof result.resume === "string") return response.redirect(303, result.resume);
+    } else {
+      const { matches } = await legacyClaims.emailMatches({ id: result.id, token: result.session });
+      if (!matches.length) return response.redirect(303, base + "/profile");
+    }
     response.cookie(linkingCookie, linkingMarker(result.session), {
       httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: sessionLifetime,
     });
-    response.redirect(303, base + "/connect-signpuddle" + signupQueries.offer);
+    response.redirect(303, request.baseUrl + "/connect-signpuddle" + signupQueries.offer);
   });
 
   async function signIn(request: Request, requiredAccount?: string) {
@@ -287,8 +302,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const task = returnTask(request);
     response.redirect(303, base + "/" + (task || "account"));
   });
-  if (administration) router.use("/partner/:uid", partnerInteraction(
-    administration, accounts, profiles, locale, { signIn, setSession }, messages, render));
+  if (administration) routesWithPartner.use("/partner/:uid", partnerInteraction(
+    administration, accounts, profiles, locale, { signIn, setSession }, messages, render), (request, response, next) => {
+      if (!response.locals.registration) return next();
+      router(request, response, next);
+    });
   async function currentProfile(request: Request, response: Response) {
     const token = browserToken(request, sessionCookie);
     const id = token && await accounts.session(token);
@@ -321,7 +339,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await linkingProfile(request, response);
     if (!current) return;
     const view = await legacyClaims.emailMatches(current);
-    if (current.signup && !view.matches.length) return response.redirect(303, base + "/profile");
+    if (current.signup && !view.matches.length) return response.redirect(303, response.locals.registration?.base ?? base + "/profile");
     if (current.signup === "offer") {
       return page(request, response, {
         title: messages.signPuddleAccounts, matchCount: view.matches.length, linkQuery: signupQueries.link,
@@ -388,7 +406,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     if (action === "cancelMatches") {
       await legacyClaims.cancelMatches(current, validToken(request.body.selection));
-      return response.redirect(303, base + "/connect-signpuddle" + (current.signup ? signupQueries.link : ""));
+      return response.redirect(303, request.baseUrl + "/connect-signpuddle" + (current.signup ? signupQueries.link : ""));
     }
     if (action !== undefined || proof !== undefined) {
       const decidedUsername = (action === "confirm" || action === "cancel") && typeof proof === "string"
@@ -784,11 +802,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/signed-out");
   });
   const failure: ErrorRequestHandler = (error, request, response, _next) => {
+    if (error instanceof errors.SessionNotFound) return response.sendStatus(400);
     if (error.type === "entity.too.large" || error.type === "parameters.too.many") {
       return page(request, response.status(413), { problem: messages.accountFormTooLarge });
     }
     page(request, response.status(503), { problem: messages.accountUnavailable });
   };
   router.use(failure);
-  return router;
+  return routesWithPartner.use(router);
 }

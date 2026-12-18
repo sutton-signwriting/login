@@ -85,6 +85,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
 
   let upstream: string;
   const issued: string[] = [];
+  const mail: { to: string; text: string }[] = [];
   let logs = "";
   const { origin, request, certFile } = await httpsOrigin(t, host, (req, res) => {
     if (gated) {
@@ -120,6 +121,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
         PGUSER: restrictedWebRole ? "login_web" : config.user },
     }, chunk => { logs += chunk; });
     upstream = "http://127.0.0.1:" + port;
+    child.on("message", (message: number | typeof mail[number]) => { if (typeof message === "object") mail.push(message); });
     return {
       async setTime(now: number) {
         const acknowledged = once(child, "message");
@@ -137,7 +139,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
     await writeFile(file, JSON.stringify(issuerSettings));
     await restart();
   }
-  return { origin, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config,
+  return { origin, mail, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config,
     startDatabase, stopDatabase, configureKeys, setTime: (now: number) => server.setTime(now), restart };
 }
 
@@ -3419,5 +3421,129 @@ test("SignPuddle Entry stays available for retry and cancellation after oversize
   assert.equal(await page.locator("[name=email]").inputValue(), email);
   await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).click();
   assert.equal(page.url(), partner.origin + "/reader/42");
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+const registeringEmail = "new-writer@example.test";
+
+async function requestWriterCode(login: Page, issuer: Awaited<ReturnType<typeof issuerFixture>>) {
+  await login.getByRole("link", { name: /Create account|Criar conta/ }).click();
+  await login.locator("[name=email]").fill(registeringEmail);
+  await login.locator("[name=password]").fill(password);
+  await login.locator("[name=confirmation]").fill(password);
+  await login.getByRole("button", { name: /Create account|Criar conta/ }).click();
+  const main = await login.locator("main").innerText();
+  assert.match(main, /(?:Salvar entrada|Save Entry) 42.*test.signpuddle.org/s);
+  assert.doesNotMatch(main, /HistoricalWriter|DeferredWriter|Continue to linking/);
+  const message = issuer.mail.at(-1)!;
+  assert.equal(message.to, registeringEmail);
+  return message.text.match(/\b\d{6}\b/)![0];
+}
+
+async function registerWriter(login: Page, issuer: Awaited<ReturnType<typeof issuerFixture>>) {
+  const code = await requestWriterCode(login, issuer);
+  await login.locator("[name=code]").fill(code);
+  await login.getByRole("button", { name: /Verify email|Verificar e-mail/ }).click();
+}
+
+test("SignPuddle Entry registration without matches goes straight to Portuguese consent", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t);
+  const entry = partner.origin + readingPlace;
+  await page.goto(entry);
+  await page.getByRole("button", { name: "Bookmark locally" }).click();
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  await registerWriter(page, issuer);
+  await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+  await checkReader(page, entry);
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 1);
+  await page.goto(issuer.origin + "/en/account");
+  assert.ok((await page.content()).includes((await partner.storedSessions())[0].sub));
+  await page.goto(issuer.origin + "/en/profile");
+  assert.equal(await page.locator("[name=display_name]").count(), 1);
+});
+
+async function historicalWriters(database: PoolConfig) {
+  const pool = new Pool(database);
+  try {
+    await pool.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email)
+      VALUES ('sp20', 'HistoricalWriter', $1), ('sp20', 'DeferredWriter', $1)`, [registeringEmail]);
+  } finally {
+    await pool.end();
+  }
+}
+
+test("SignPuddle Entry registration links a selected name and leaves the other for later", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t, true);
+  await historicalWriters(issuer.database);
+  await page.goto(partner.origin + "/reader/42");
+  const login = await openEntryWindow(page, issuer.origin);
+  await registerWriter(login, issuer);
+  assert.match(await login.locator("main").innerText(), /Matches for your verified email \(2\)/);
+  await login.getByRole("link", { name: "Continue to linking" }).click();
+  await login.getByRole("group", { name: "HistoricalWriter" }).getByLabel("Mine", { exact: true }).check();
+  await login.getByRole("group", { name: "DeferredWriter" }).getByLabel("Decide later").check();
+  await login.getByRole("button", { name: "Review choices" }).click();
+  await login.locator("summary").click();
+  await login.getByRole("button", { name: "Português (Brasil)" }).click();
+  assert.match(await login.locator("main").innerText(), /Salvar entrada 42.*HistoricalWriter/s);
+  await login.getByRole("button", { name: "Confirmar escolhas" }).click();
+  await login.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+  const closed = login.waitForEvent("close");
+  await login.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+  await closed;
+  await page.getByRole("button", { name: "Save to account" }).waitFor();
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  await page.goto(issuer.origin + "/en/connect-signpuddle");
+  assert.equal(await page.getByRole("group", { name: "DeferredWriter" }).count(), 1);
+  assert.equal(await page.getByRole("group", { name: "HistoricalWriter" }).count(), 0);
+  assert.match(await page.locator("main").innerText(), /HistoricalWriter/);
+});
+
+test("SignPuddle Entry registration skip defers both names even when the action expires", async t => {
+  const { page, issuer, partner, advanceReader } = await signPuddleFixture(t);
+  await historicalWriters(issuer.database);
+  await page.goto(partner.origin + "/reader/42/start?lang=pt-BR");
+  await registerWriter(page, issuer);
+  await page.getByRole("button", { name: "Pular por agora" }).click();
+  advanceReader(301_000);
+  await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+  assert.match(await page.locator("main").innerText(), /Action expired. Nothing was saved/);
+  assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 0);
+  await page.goto(issuer.origin + "/en/connect-signpuddle");
+  assert.equal(await page.getByRole("group", { name: /HistoricalWriter|DeferredWriter/ }).count(), 2);
+  assert.match(await page.locator("main").innerText(), /SignPuddle 2 accounts \(0\)/);
+});
+
+test("SignPuddle Entry registration cancellation invalidates the pending return", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  await historicalWriters(issuer.database);
+  const entry = partner.origin + "/reader/42";
+  await page.goto(entry + "/start");
+  await registerWriter(page, issuer);
+  const offer = page.url();
+  assert.equal(await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).count(), 1);
+  await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).click();
+  assert.equal(page.url(), entry);
+  assert.deepEqual(await partner.storedSessions(), []);
+  assert.equal((await page.goto(offer))?.status(), 400);
+  assert.doesNotMatch(await page.content(), /HistoricalWriter|DeferredWriter|Skip for now/);
+});
+
+test("SignPuddle Entry registration rolls back when authorization expires during verification", async t => {
+  const { page, issuer, partner, clock } = await signPuddleFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await historicalWriters(issuer.database);
+  await page.goto(partner.origin + "/reader/42/start");
+  const code = await requestWriterCode(page, issuer);
+  const csrf = await page.locator("[name=csrf]").first().inputValue();
+  const reply = await readBlockedQueue(db, page, page.url(),
+    lock => lock.query("LOCK TABLE account_passwords IN ACCESS EXCLUSIVE MODE"),
+    () => issuer.setTime(clock + 601_000), { csrf, code });
+  assert.equal(reply.status(), 400);
+  assert.doesNotMatch(await reply.text(), /HistoricalWriter|DeferredWriter|Continue to linking/);
+  assert.equal((await db.query("SELECT 1 FROM global_accounts WHERE verified_email = $1", [registeringEmail])).rowCount, 0);
+  assert.equal((await page.request.get(issuer.origin + "/en/account", { maxRedirects: 0 })).headers().location, "/en/login");
   assert.deepEqual(await partner.storedSessions(), []);
 });

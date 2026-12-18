@@ -30,6 +30,11 @@ export function submitInteraction<T>(pool: Pool, uid: string, work: (db: PoolCli
   });
 }
 
+export function registrationTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>) {
+  const db = interactions.getStore();
+  return db ? work(db) : inTransaction(pool, work);
+}
+
 export function tokenDatabase(pool: Pool): Database {
   return interactions.getStore() ?? currentTokenTransaction() ?? pool;
 }

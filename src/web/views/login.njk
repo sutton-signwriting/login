@@ -12,6 +12,7 @@
 {% endblock %}
 {% block card %}
   <main>
+    {% include "registration-ribbon.njk" %}
     {% if summary %}
       <div class="ribbon">
         <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -38,7 +39,7 @@
       <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
       <nav>
         <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
-        <a href="{{ base }}/login">{{ messages.login }}</a>
+        <a href="{{ base if uid else base + '/login' }}">{{ messages.login }}</a>
       </nav>
     {% else %}
       {% if summary %}
@@ -69,18 +70,13 @@
       </form>
       <nav>
         {% if signup or reset %}
-          <a href="{{ base }}/login">{{ messages.login }}</a>
+          <a href="{{ base if uid else base + '/login' }}">{{ messages.login }}</a>
         {% else %}
           <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
-          <a href="{{ base }}/signup">{{ messages.signup }}</a>
+          {% if not summary or canRegister %}<a href="{{ formAction if canRegister else base }}/signup">{{ messages.signup }}</a>{% endif %}
         {% endif %}
       </nav>
     {% endif %}
-    {% if summary %}
-      <form class="cancel" method="post" action="{{ formAction }}">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button name="cancel" value="yes">{{ messages.partnerCancel }}</button>
-      </form>
-    {% endif %}
+    {% include "partner-cancel.njk" %}
   </main>
 {% endblock %}

@@ -9,7 +9,7 @@ if (process.env.TEST_CLOCK) {
   });
 }
 
-const server = startLogin(0);
+const server = startLogin(0, {}, { sendMail: async message => { process.send!(message); } });
 server.once("listening", () => {
   const address = server.address();
   if (address && typeof address === "object") process.send!(address.port);

@@ -1,6 +1,7 @@
 {% extends "layout.njk" %}
 {% block head %}
   <link rel="stylesheet" href="/assets/orbit/orbit.css">
+  {% if entrySummary %}<link rel="stylesheet" href="/assets/orbit/partner.css">{% endif %}
   {% block assets %}{% endblock %}
 {% endblock %}
 {% block body %}

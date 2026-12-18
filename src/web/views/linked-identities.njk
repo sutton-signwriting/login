@@ -1,5 +1,15 @@
 {% extends "orbit.njk" %}
 {% from "password-field.njk" import passwordField %}
+{% macro finishRegistration(label, destination) %}
+  {% if entrySummary %}
+    <form method="post" action="{{ base }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" name="useCurrent" value="yes">{{ label }}</button>
+    </form>
+  {% else %}
+    <a{% if receipt or problem %} class="primary"{% endif %} href="{{ base }}{{ destination }}">{{ label }}</a>
+  {% endif %}
+{% endmacro %}
 {% macro handleResult(protection) %}
   {% if protection %}
     <p>
@@ -16,12 +26,13 @@
 {% endblock %}
 {% block card %}
   <main class="identities">
+    {% include "registration-ribbon.njk" %}
     <h1>{{ title }}</h1>
     {% if matchCount %}
       <p>{{ messages.emailMatches }} ({{ matchCount }})</p>
       <nav>
         <a class="primary" href="{{ base }}{{ pagePath }}{{ linkQuery }}">{{ messages.continueLinking }}</a>
-        <a href="{{ base }}/profile">{{ messages.skipProfile }}</a>
+        {{ finishRegistration(messages.skipProfile, "/profile") }}
       </nav>
     {% elif problem %}
       <p role="alert" tabindex="-1" autofocus>{{ problem }}</p>
@@ -118,7 +129,7 @@
           <p role="status" hidden data-link="{{ messages.matchLink }}" data-decline="{{ messages.matchDecline }}"></p>
           <button type="submit" name="action" value="reviewMatches">{{ messages.matchReview }}</button>
         </form>
-        <nav><a href="{{ base }}{{ "/profile" if signupLinking else "/account" }}">{{ messages.skipProfile }}</a></nav>
+        <nav>{{ finishRegistration(messages.skipProfile, "/profile" if signupLinking else "/account") }}</nav>
       {% endif %}
       {% if not signupLinking %}
         <h2>{{ messages.useLegacyPassword }}</h2>
@@ -139,7 +150,7 @@
       {% endif %}
     {% endif %}
     {% if signupLinking and (receipt or problem) %}
-      <nav><a class="primary" href="{{ base }}/profile">{{ messages.profile }}</a></nav>
+      <nav>{{ finishRegistration(continuePartner or messages.profile, "/profile") }}</nav>
     {% elif not signupLinking and not matchCount %}
       <nav><a href="{{ base }}/account">{{ messages.account }}</a></nav>
     {% endif %}
@@ -149,5 +160,6 @@
         <input type="hidden" name="reference" value="{{ choiceReference }}">
       </form>
     {% endif %}
+    {% include "partner-cancel.njk" %}
   </main>
 {% endblock %}

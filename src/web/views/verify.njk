@@ -4,6 +4,7 @@
 {% endblock %}
 {% block card %}
   <main>
+    {% include "registration-ribbon.njk" %}
     <h1>{{ messages.checkMailbox }}</h1>
     {% if email %}<p>{{ messages.email if problem else messages.codeIntro }} <strong><bdi>{{ email }}</bdi></strong></p>{% endif %}
     {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
@@ -38,7 +39,8 @@
     {% endif %}
     <nav>
       <a href="{{ base }}/signup">{{ messages.signup }}</a>
-      <a href="{{ base }}/login">{{ messages.login }}</a>
+      <a href="{{ base if uid else base + '/login' }}">{{ messages.login }}</a>
     </nav>
+    {% include "partner-cancel.njk" %}
   </main>
 {% endblock %}

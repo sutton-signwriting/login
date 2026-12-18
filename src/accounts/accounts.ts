@@ -6,7 +6,7 @@ import {
 } from "./proofs.js";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool, PoolClient } from "pg";
-import { tokenDatabase } from "../oidc/token-transaction.js";
+import { registrationTransaction, tokenDatabase } from "../oidc/token-transaction.js";
 import { defaultLimits } from "../oidc/session-policy.js";
 
 const validRegistrationCode = new RegExp(`^${registrationCodePattern}$`);
@@ -186,7 +186,7 @@ export class Accounts {
     }
     if (!token) return { status: "missing" } as const;
     const tokenHash = digest(token);
-    return inTransaction(this.pool, async db => {
+    return registrationTransaction(this.pool, async db => {
       const { rows: [pending] } = await db.query<{
         email: string; locale: string; password_hash: string; code_digest: Buffer;
         code_history_email: string | null; issued_code_tags: Buffer[] | null;

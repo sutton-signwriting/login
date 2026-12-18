@@ -4,7 +4,9 @@
 
 **Blocked by:** [21: Offer historical linking after registration](21-offer-linking-after-registration.md), [29: Sign in to SignPuddle in place](29-sign-in-to-signpuddle.md)
 
-**Status:** ready-for-agent
+**Status:** done
+
+**Model used:** `gpt-6.3-astra` (medium reasoning effort, as reported in the Codex session log).
 
 **User stories:** [Spec stories 39](../spec.md#user-stories)
 
@@ -14,9 +16,9 @@
 
 ## Acceptance criteria
 
-- [ ] Carry the initiating partner interaction through signup and six-digit email verification. Reveal historical matches only after successful verification.
-- [ ] Offer linking or Skip for now when eligible. With no matches, continue directly. Bypass optional profile setup on the partner return and leave profile editing available later.
-- [ ] Return to the original action for separate confirmation. Preserve deferred names in Linked identities. Cancellation or a stale return cannot save a bookmark or expose another account’s work.
+- [x] Carry the initiating partner interaction through signup and six-digit email verification. Reveal historical matches only after successful verification.
+- [x] Offer linking or Skip for now when eligible. With no matches, continue directly. Bypass optional profile setup on the partner return and leave profile editing available later.
+- [x] Return to the original action for separate confirmation. Preserve deferred names in Linked identities. Cancellation or a stale return cannot save a bookmark or expose another account’s work.
 
 ## Test requirements
 

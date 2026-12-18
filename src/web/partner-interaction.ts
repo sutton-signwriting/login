@@ -1,6 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import Provider, { errors } from "oidc-provider";
 import type { Pool, PoolClient } from "pg";
+import { digest } from "../accounts/proofs.js";
+import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import { entryContext } from "../oidc/signpuddle.js";
 import { submitInteraction } from "../oidc/token-transaction.js";
 import { rememberScope } from "../oidc/session-policy.js";
@@ -16,11 +18,41 @@ interface Credentials {
   setSession(res: Response, token: string): void;
 }
 
-export function partnerInteraction({ issuer: provider, pool }: { issuer: Provider; pool: Pool },
+type Partner = { issuer: Provider; pool: Pool };
+
+export function verifyPartnerRegistration({ issuer, pool }: Partner, accounts: Accounts, claims: LegacyClaims,
+  req: Request, res: Response, submit: () => ReturnType<Accounts["submitRegistration"]>) {
+  const uid = res.locals.registration.uid;
+  return submitInteraction(pool, uid, async db => {
+    if ((await issuer.interactionDetails(req, res)).prompt.details.loginBinding !== loginBinding(req)) {
+      throw new errors.SessionNotFound("Registration changed");
+    }
+    const result = await submit();
+    if (result.status !== "verified") return result;
+    const login = await accounts.sessionAuthentication(result.session);
+    if (!login) throw new errors.SessionNotFound("Missing registration session");
+    const { matches } = await claims.emailMatches({ id: result.id, token: result.session }, db);
+    if (matches.length) {
+      const interaction = await issuer.interactionDetails(req, res);
+      const details = interaction.prompt.details;
+      // Only this newly verified session may finish or cancel the pending login.
+      details.loginBinding = digest(result.session).toString("hex");
+      details.loginAccount = result.id;
+      details.registered = true;
+      await interaction.persist();
+      return { ...result, resume: undefined };
+    }
+    const resume = await issuer.interactionResult(req, res, { login }, { mergeWithLastSubmission: false });
+    return { ...result, resume };
+  });
+}
+
+export function partnerInteraction({ issuer: provider, pool }: Partner,
   accounts: Accounts, profiles: Profiles, locale: string, credentials: Credentials,
   messages: typeof english, render: (fields: Record<string, unknown>) => string) {
   const router = Router({ mergeParams: true });
-  router.all<{ uid: string }>("/", async (req, res, next) => {
+  const paths = ["/", "/signup", "/verify", "/connect-signpuddle"];
+  router.all<{ uid: string }>(paths, async (req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     try {
       const interaction = await provider.interactionDetails(req, res);
@@ -31,7 +63,10 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
           || current.accountId !== interaction.session?.accountId
           || (interaction.session && current.uid !== interaction.session.uid)) return res.sendStatus(403);
       }
-      if (req.method === "GET" && req.query.language) {
+      // Replay only a local linking form at the chosen locale. The destination
+      // revalidates the signed interaction, holder and form token.
+      const translate = req.method === "POST" && req.path === "/connect-signpuddle" && req.query.signup === "link";
+      if ((req.method === "GET" || translate) && req.query.language) {
         const selected = metadata.locales.find(entry => entry.bcp47 === req.query.language);
         if (!selected) return res.sendStatus(400);
         const path = "/" + selected.bcp47 + "/partner/" + interaction.uid;
@@ -40,7 +75,9 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
         cookies.set(provider.cookieName("interaction"), interaction.uid, { path, secure: true, httpOnly: true,
           signed: true, sameSite: "lax", maxAge: Math.max(0, interaction.exp * 1000 - Date.now()) });
         res.cookie(uiLocaleCookie, selected.bcp47, { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
-        return res.redirect(303, path);
+        const step = req.query.signup;
+        const query = step === "link" || step === "offer" ? "?signup=" + step : "";
+        return res.redirect(translate ? 307 : 303, path + (req.path === "/" ? "" : req.path) + query);
       }
       res.locals.interaction = interaction;
       next();
@@ -54,7 +91,7 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
     res.locals.oversized = true;
     next();
   }));
-  router.all("/", async (req, res) => {
+  router.all(paths, async (req, res, next) => {
     const interaction: Awaited<ReturnType<Provider["interactionDetails"]>> = res.locals.interaction;
     const { params, prompt, session, grantId } = interaction;
     const clientId = String(params.client_id);
@@ -70,7 +107,9 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
     const authentication = entry && existing ? await accounts.sessionAuthentication(existing) : undefined;
     if (entry && (authentication?.accountId !== prompt.details.loginAccount
       || (session && authentication?.accountId !== session.accountId))) return res.sendStatus(403);
-    const reuse = prompt.reasons.length === 1 && prompt.reasons[0] === "no_session" && authentication;
+    const registered = prompt.details.registered === true;
+    const reuse = (registered || (prompt.reasons.length === 1 && prompt.reasons[0] === "no_session")) && authentication;
+    const canRegister = entry && !session && !authentication && !consent;
     const requestedScopes = new Set(String(params.scope).split(" "));
     const offerRemember = consent && requestedScopes.has(rememberScope);
     const title = consent ? messages.partnerContinue.replace("{site}", String(partner)) : messages.login;
@@ -78,7 +117,7 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
       const email = hasValidFormToken(req, interaction.uid) && typeof req.body?.email === "string"
         ? req.body.email.trim().slice(0, 254) : "";
       res.status(status).send(render({ title, summary, reuse: !!reuse, credentials: !!entry, saving: entry?.save, email,
-        consent, offerRemember, partner, formAction: req.baseUrl,
+        canRegister, consent, offerRemember, partner, formAction: req.baseUrl,
         privateDevice: prompt.details.privateDeviceConfirmed === true,
         renewsSession: requestedScopes.has("offline_access"), sharesLocale: requestedScopes.has("profile"), pagePath: "/login",
         csrf: formToken(req, res, interaction.uid), error }));
@@ -87,6 +126,15 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
       "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
       "Cross-Origin-Opener-Policy": "same-origin",
     });
+    if (req.path !== "/") {
+      const linking = req.path === "/connect-signpuddle";
+      if (linking ? !registered || !reuse || (req.query.signup !== "offer" && req.query.signup !== "link") : !canRegister) {
+        return res.sendStatus(403);
+      }
+      res.locals.registration = { uid: interaction.uid, base: req.baseUrl, partner, entrySummary: summary,
+        continuePartner: messages.partnerContinue.replace("{site}", String(partner)) };
+      return next();
+    }
     if (req.method === "GET") return page();
     if (req.method !== "POST") return res.sendStatus(405);
     if (res.locals.oversized) return page(413, messages.accountFormTooLarge);
@@ -95,6 +143,9 @@ export function partnerInteraction({ issuer: provider, pool }: { issuer: Provide
 
     // Send cookies and redirects only after the provider result and any new session commit.
     async function submit(db?: PoolClient) {
+      if (db && (await provider.interactionDetails(req, res)).prompt.details.loginBinding !== loginBinding(req)) {
+        return () => res.sendStatus(403);
+      }
       if (db && authentication && existing && !await lockLiveSession(db, existing, authentication.accountId, () => new Date())) {
         return () => res.sendStatus(403);
       }
