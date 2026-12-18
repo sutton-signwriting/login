@@ -6,9 +6,9 @@ import { legacyReviewPages } from "./legacy-review-pages.js";
 import metadata from "./locales.json" with { type: "json" };
 
 const destinations = [
-  { pagePath: "/admin/directory", create: directoryReviewPages },
-  { pagePath: "/admin/legacy-claims", create: legacyReviewPages },
-  { pagePath: "/admin/grants", create: grantPages },
+  { pagePath: "/admin/directory", shortcut: false, create: directoryReviewPages },
+  { pagePath: "/admin/legacy-claims", shortcut: true, create: legacyReviewPages },
+  { pagePath: "/admin/grants", shortcut: true, create: grantPages },
 ] as const;
 
 function localize(pagePath: typeof destinations[number]["pagePath"], locale: string) {
@@ -20,8 +20,10 @@ export type AdminDestination = ReturnType<typeof localize>;
 export type AdminPageContext = ReturnType<typeof pageContext> & { destination: AdminDestination };
 
 export function createAdminPages(context: ReturnType<typeof pageContext>, services: AdminServices) {
-  return destinations.map(({ pagePath, create }) =>
-    create({ ...context, destination: localize(pagePath, context.locale.bcp47) }, services));
+  return destinations.map(({ pagePath, create, shortcut }) => ({
+    ...create({ ...context, destination: localize(pagePath, context.locale.bcp47) }, services),
+    shortcut,
+  }));
 }
 
 export function adminRedirectUris(origin: string) {

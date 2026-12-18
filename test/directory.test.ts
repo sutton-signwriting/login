@@ -92,14 +92,14 @@ test("the submission form rejects unauthenticated, incomplete, and invalid reque
   const route = "directory/submit";
   const anonymous = await fetch(origin + "/en/" + route, { redirect: "manual" });
   assert.equal(anonymous.status, 303);
-  assert.equal(anonymous.headers.get("location"), "/en/login");
+  assert.equal(anonymous.headers.get("location"), "/en/login?task=directory/submit");
   const fields = {
     name: "Synthetic library", category: "place-of-interest", country: "BR", region: "BR-SP",
     description: "Synthetic reading group",
   };
   const denied = await post(route, fields);
   assert.equal(denied.status, 303);
-  assert.equal(denied.headers.get("location"), "/en/login");
+  assert.equal(denied.headers.get("location"), "/en/login?task=directory/submit");
 
   async function signIn(email: string) {
     const password = "synthetic directory password";
@@ -135,6 +135,8 @@ test("the submission form rejects unauthenticated, incomplete, and invalid reque
   }, undefined, session);
   assert.equal(submission.status, 303);
   const confirmation = origin + submission.headers.get("location");
+  const expired = await fetch(confirmation + "?discard=private", { redirect: "manual" });
+  assert.equal(expired.headers.get("location"), "/en/login?task=" + new URL(confirmation).pathname.slice(4));
   assert.equal((await fetch(confirmation, { headers: { cookie: other } })).status, 404);
   const owner = await fetch(confirmation, { headers: { cookie: session } });
   assert.equal(owner.status, 200);

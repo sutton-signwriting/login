@@ -1,6 +1,5 @@
 {% extends "layout.njk" %}
 {% if task %}{% set localeQuery = "?task=" + task %}{% endif %}
-{% if legacyToken %}{% set localeQuery = "?legacyToken=" + legacyToken %}{% endif %}
 {% block head %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
   <script defer src="/assets/orbit/password.js"></script>
@@ -14,7 +13,6 @@
     <p>{{ messages.loginIntro }}</p>
     <form method="post" action="{{ base }}/login{% if task %}?task={{ task }}{% endif %}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      {% if legacyToken %}<input type="hidden" name="legacyToken" value="{{ legacyToken }}">{% endif %}
       {% if problem or error %}
         <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
       {% endif %}

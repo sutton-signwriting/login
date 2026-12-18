@@ -50,6 +50,7 @@ test("registration requires matching passwords and mailbox proof in a localized 
     await page.getByLabel("Nome de exibição", { exact: true }).fill("Unsaved");
     await page.getByRole("button", { name: "Pular por agora" }).click();
     assert.equal(new URL(page.url()).pathname, "/pt-BR/account");
+    await page.getByRole("heading", { name: "Sua conta" }).waitFor();
     await page.reload();
     assert.equal(await page.getByRole("heading").innerText(), "Sua conta");
     await page.getByRole("link", { name: "Editar perfil" }).click();
@@ -401,6 +402,7 @@ test("direct visits recognize a session and resume only the localized task after
   await page.getByLabel("Senha").fill("wrong synthetic password");
   await page.getByRole("button", { name: "Entrar" }).click();
   assert.equal(await page.getByRole("alert").innerText(), "Não foi possível entrar com esses dados.");
+  assert.equal(await page.locator(":focus").getAttribute("role"), "alert");
   assert.equal(await page.getByLabel("E-mail").inputValue(), email);
   assert.equal(await page.getByLabel("Senha").inputValue(), "");
   await page.getByLabel("Senha").fill(password);

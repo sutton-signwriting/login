@@ -1,3 +1,4 @@
+import { signInPath } from "./login-task.js";
 import { Router, urlencoded, type ErrorRequestHandler, type Request, type Response } from "express";
 import type { Accounts } from "../accounts/accounts.js";
 import {
@@ -62,7 +63,7 @@ export function directoryPages(context: ReturnType<typeof pageContext>, accounts
     response.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     const token = browserToken(request, sessionCookie);
     const accountId = token && await accounts.session(token);
-    if (!accountId) return response.redirect(303, base + "/login");
+    if (!accountId) return response.redirect(303, signInPath(base, request.path));
     response.locals.accountId = accountId;
     next();
   });

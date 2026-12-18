@@ -58,7 +58,7 @@
         <button>{{ messages.legacyEmailRecovery }}</button>
         <button name="action" value="review">{{ messages.legacyRequestReview }}</button>
       {% else %}
-        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="proof" value="{{ proof }}">
         <button>{{ title }}</button>
       {% endif %}
     </form>

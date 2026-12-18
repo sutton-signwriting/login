@@ -293,8 +293,14 @@ test("localized admin links lead to registered step-up returns without JavaScrip
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
-  await page.goto(issuer.origin + "/en/login");
+  await page.goto(issuer.origin + "/pt-BR/admin/grants");
+  assert.equal(new URL(page.url()).pathname, "/pt-BR/login");
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "English" }).click();
   await enterCredentials(page);
+  assert.equal(new URL(page.url()).pathname, "/en/admin/grants");
+  assert.equal(await page.getByRole("link", { name: "Confirm sign-in" }).count(), 1);
+  assert.equal(await page.getByLabel("Account UUID").count(), 0);
 
   for (const locale of ["en", "ar", "pt", "pt-BR"]) {
     await page.goto(issuer.origin + "/" + locale + "/account");

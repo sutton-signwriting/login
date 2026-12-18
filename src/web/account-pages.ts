@@ -1,3 +1,4 @@
+import { digest, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
 import type { adminPage } from "./admin-page.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
@@ -15,6 +16,8 @@ import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
 import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern } from "./form-protection.js";
+
+const legacyProofCookie = "__Host-login-legacy-proof";
 
 type Render = (fields: Record<string, unknown>) => string;
 
@@ -34,7 +37,7 @@ export interface AccountPageServices {
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
   placeOptions: ReturnType<typeof localizedPlaceOptions>, services: AccountPageServices,
-  adminLinks: ReturnType<typeof adminPage>["link"][]) {
+  adminLinks: (ReturnType<typeof adminPage>["link"] & { shortcut: boolean })[]) {
   const { accounts, profiles, legacyClaims, origin, sendMail, notices, administration } = services;
   const base = "/" + locale;
   const router = Router();
@@ -51,13 +54,19 @@ export function accountPages(locale: string, messages: typeof english, render: R
     "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile, ...recoveryTitles,
   };
   const routes = Object.keys(titles);
+  function returnTask(request: Request) {
+    const task = request.query.task;
+    if (task === "verify-signpuddle" && browserToken(request, legacyProofCookie)) return task;
+    if (typeof task === "string" && adminLinks.some(link => link.path === base + "/" + task)) return task;
+    return loginTask(task);
+  }
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
     const pagePath = request.path.toLowerCase().replace(/\/$/, "") || "/login";
     const login = pagePath === "/login";
     const input = login && hasValidFormToken(request) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
-    response.send(render({ pagePath, email, task: login && loginTask(request.query.task),
-      legacyToken: login && validToken(input?.legacyToken ?? request.query.legacyToken), title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
+    response.send(render({ pagePath, directLogin: login, email, task: login && returnTask(request),
+      title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
       csrf: formToken(request, response), ...fields }));
   }
 
@@ -177,12 +186,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
     return token;
   }
   router.post("/login", throttle("login"), async (request, response) => {
-    const legacyToken = validToken(request.body.legacyToken);
     if (!await signIn(request, response)) {
       return page(request, response.status(401), { error: messages.signInFailed });
     }
-    const task = loginTask(request.query.task);
-    response.redirect(303, legacyToken ? base + "/verify-signpuddle?token=" + legacyToken : base + "/" + (task || "account"));
+    const task = returnTask(request);
+    response.redirect(303, base + "/" + (task || "account"));
   });
   if (issuer) router.use("/partner/:uid", partnerInteraction(issuer, accounts, profiles, locale, signIn, messages, render));
   async function currentProfile(request: Request, response: Response) {
@@ -190,7 +198,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const id = token && await accounts.session(token);
     const profile = id ? await profiles.get(id) : undefined;
     if (id && profile) return { id, profile };
-    response.redirect(303, signInPath(base, request.path));
+    response.redirect(303, request.path === "/verify-signpuddle" && browserToken(request, legacyProofCookie)
+      ? base + "/login?task=verify-signpuddle" : signInPath(base, request.path));
   }
 
   router.get("/connect-signpuddle", async (request, response) => {
@@ -238,12 +247,20 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/recover-signpuddle?submitted=1");
   });
   router.get("/verify-signpuddle", async (request, response) => {
-    const token = validToken(request.query.token);
+    const incoming = validToken(request.query.token);
+    const token = request.query.token === undefined ? browserToken(request, legacyProofCookie) : incoming;
+    if (incoming) {
+      response.cookie(legacyProofCookie, incoming, {
+        httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: verificationLifetime,
+      });
+    }
     const session = browserToken(request, sessionCookie);
     if (!session || !await accounts.session(session)) {
-      return response.redirect(303, base + "/login" + (token ? "?legacyToken=" + token : ""));
+      return response.redirect(303, base + "/login" + (token ? "?task=verify-signpuddle" : ""));
     }
-    page(request, response, { token });
+    if (!token) return response.redirect(303, base + "/recover-signpuddle");
+    // Bind confirmation to the displayed proof even if another tab opens a newer link.
+    page(request, response, { proof: digest(token).toString("hex") });
   });
   router.post("/verify-signpuddle", async (request, response) => {
     const current = await currentProfile(request, response);
@@ -251,8 +268,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, "", "legacy-redeem")) {
       return page(request, response.status(429), { problem: messages.tooManyAttempts });
     }
-    const token = validToken(request.body.token);
+    const pending = browserToken(request, legacyProofCookie);
+    const confirmed = pending && request.body.proof === digest(pending).toString("hex");
+    const token = confirmed ? pending : validToken(request.body.token);
     if (token) await legacyClaims.redeem(current.id, token);
+    if (confirmed) response.clearCookie(legacyProofCookie, { path: "/", secure: true });
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
 
@@ -317,7 +337,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const admins = await administration?.grants.adminGrants(current.id) ?? [];
     page(request, response, {
       shared, location, username: current.profile.username,
-      accountId: current.id, adminLinks: adminLinks.filter(link => link.allowed(admins)),
+      accountId: current.id, adminLinks: adminLinks.filter(link => link.shortcut && link.allowed(admins)),
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });
   });

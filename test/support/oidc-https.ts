@@ -18,7 +18,13 @@ export async function httpsOrigin(t: TestContext, host: string, handler: Request
     "-addext", "subjectAltName=IP:" + host, "-keyout", keyFile, "-out", certFile], { stdio: "ignore" });
   const cert = await readFile(certFile);
   const server = createServer({ key: await readFile(keyFile), cert }, handler).listen(0, host);
-  t.after(() => server[Symbol.asyncDispose]());
+  // Chromium can preconnect for assets without sending a request. Close those
+  // sockets before waiting for the HTTPS listener, which is torn down before the browser.
+  t.after(() => {
+    const closing = server[Symbol.asyncDispose]();
+    server.closeAllConnections();
+    return closing;
+  });
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw Error("Missing HTTPS listener");
