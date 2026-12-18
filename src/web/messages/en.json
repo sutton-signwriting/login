@@ -209,6 +209,8 @@
   "signLanguage": "Sign language",
   "noPreference": "No preference",
   "removeLanguage": "Remove this language",
+  "chooseSign": "Choose a language",
+  "cancelSign": "Cancel addition",
   "addSign": "Add sign language",
   "language_ase": "American Sign Language",
   "language_bzs": "Brazilian Sign Language",

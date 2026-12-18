@@ -33,6 +33,9 @@ export function sharedProfile(profile: ProfileFields) {
   };
 }
 
+// Earlier forms accepted arbitrary names. Leave uncertain matches for the holder to resolve.
+const previousNames = new Map([["ASL", "ase"], ["Libras", "bzs"]]);
+
 export class Profiles {
   constructor(private readonly pool: Pool) {}
 
@@ -42,6 +45,9 @@ export class Profiles {
         country, region, share_display_name, share_sign_languages, share_location, profile_completed
       FROM global_accounts WHERE account_id = $1
     `, [accountId]);
+    if (profile) {
+      profile.preferred_sign_languages = [...new Set(profile.preferred_sign_languages.map(name => previousNames.get(name) ?? name))];
+    }
     return profile;
   }
 

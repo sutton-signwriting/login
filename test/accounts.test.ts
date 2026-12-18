@@ -565,7 +565,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await save.click();
     const sharing = first.getByRole("region", { name: "Sharing preview" });
     assert.match(await sharing.innerText(), /Same Name[\s\S]*American Sign Language, Brazilian Sign Language[\s\S]*United States.*California/);
-    assert.doesNotMatch(await sharing.innerText(), /@example\.test|pt-BR/);
+    assert.doesNotMatch(await sharing.innerText(), /@example\.test|pt-BR|Portuguese \(Brazil\)/);
     await first.getByRole("link", { name: "Edit profile" }).click();
     await first.getByLabel("Share location").uncheck();
     await save.click();
@@ -597,16 +597,15 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await first.getByRole("link", { name: "Edit profile" }).click();
     const longDisplayName = "署".repeat(80);
     const longSignName = Array(30).fill(swuName).join(" ");
-    const longSignLanguage = "手".repeat(208);
     await first.getByLabel("Display name", { exact: true }).fill(longDisplayName);
     await first.getByLabel("SignWriting Name", { exact: true }).fill(longSignName);
-    await first.getByLabel("Preferred sign languages", { exact: true }).fill(longSignLanguage);
+    await first.getByLabel("Sign language 1").selectOption("lsq");
     await first.getByLabel("Display name", { exact: true }).press("Enter");
     assert.equal(new URL(first.url()).pathname, "/en/profile");
     await first.getByRole("link", { name: "Edit profile" }).click();
     assert.equal(await first.getByLabel("Display name", { exact: true }).inputValue(), longDisplayName);
     assert.equal(await first.getByLabel("SignWriting Name", { exact: true }).inputValue(), longSignName);
-    assert.equal(await first.getByLabel("Preferred sign languages", { exact: true }).inputValue(), longSignLanguage);
+    assert.equal(await first.getByLabel("Sign language 1").inputValue(), "lsq");
   } finally {
     await browser.close();
   }

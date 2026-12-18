@@ -15,12 +15,13 @@ export function profileInput(body: Record<string, unknown>) {
       !languages.every(code => typeof code === "string") || typeof country !== "string" || typeof region !== "string") {
     return;
   }
+  const choices = body.action === "cancelSign" ? languages.slice(0, -1) : languages;
   return {
     username,
     display_name: display_name.trim(),
     signwriting_name: signwriting_name.trim(),
     preferred_locale,
-    preferred_sign_languages: [...new Set(languages.filter(Boolean))],
+    preferred_sign_languages: [...new Set(choices.filter(Boolean))],
     country,
     region,
     share_display_name: body.share_display_name === "yes",

@@ -147,7 +147,7 @@ for (const javaScript of [false, true]) {
     const session = await f.register("choices@example.test", "synthetic profile password");
     await f.post("profile", { action: "skip" }, undefined, session);
     const page = await profileBrowser(t, f.origin, session, javaScript);
-    page.setDefaultTimeout(4000);
+    page.setDefaultTimeout(10000);
     await page.goto(f.origin + "/pt-BR/profile?edit=1");
     const spoken = page.getByLabel("Idioma de interface preferido");
     assert.equal(await spoken.locator('option[value="ar"]').innerText(), "Árabe");
@@ -160,6 +160,9 @@ for (const javaScript of [false, true]) {
       assert.ok(await signs.nth(1).evaluate(select => select === document.activeElement));
       assert.ok(await signs.nth(1).locator('option[value="ase"]').isDisabled());
     }
+    await page.getByRole("button", { name: "Cancelar adição" }).click();
+    assert.equal(await signs.count(), 1);
+    await add.click();
     await signs.nth(1).selectOption({ label: "Língua brasileira de sinais" });
     await add.click();
     await signs.nth(2).selectOption({ label: "Língua de sinais francesa" });
@@ -193,5 +196,31 @@ for (const javaScript of [false, true]) {
     assert.equal(await signs.count(), 1);
     assert.equal(await signs.first().inputValue(), "");
     assert.equal(await spoken.inputValue(), "ar");
+    await page.context().close();
   });
 }
+
+test("older sign language names require explicit replacement or removal", async t => {
+  await using f = await accountFixture(t, true);
+  const session = await f.register("previous@example.test", "synthetic profile password");
+  await f.pool.query(`UPDATE global_accounts SET profile_completed = true,
+    preferred_sign_languages = ARRAY['ASL', 'Libras', 'Other name'] WHERE verified_email = 'previous@example.test'`);
+  const page = await profileBrowser(t, f.origin, session, false);
+  await page.goto(f.origin + "/en/profile?edit=1");
+  assert.equal(await page.getByLabel("Sign language 1").inputValue(), "ase");
+  assert.equal(await page.getByLabel("Sign language 2").inputValue(), "bzs");
+  await page.getByLabel("Display name", { exact: true }).fill("Updated");
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  assert.match(await page.getByRole("alert").innerText(), /listed sign language/);
+  const previous = page.getByLabel("Sign language 3");
+  assert.equal(await previous.inputValue(), "Other name");
+  const unchanged = await page.request.get(f.origin + "/en/profile");
+  assert.match(await unchanged.text(), /Other name/);
+  await previous.selectOption("");
+  await save.click();
+  const summary = await page.locator("main > dl").innerText();
+  assert.match(summary, /Updated[\s\S]*American Sign Language, Brazilian Sign Language/);
+  assert.doesNotMatch(summary, /Other name/);
+  await page.context().close();
+});

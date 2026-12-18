@@ -127,7 +127,7 @@ Open `/en/signup` to register with a password of at least 12 characters or `/en/
 
 Use **Request a password reset** on the sign-in page for a reset link or to open a manual recovery case. On the account page, **Change sign-in email** requires the current password and verification of the proposed address. After a switch, Login sends a notice to the previous address and retries pending notices after a mail outage.
 
-Verifying the code signs you in and opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Sign language preferences accept comma-separated names. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
+Verifying the code signs you in and opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Choose your preferred UI language by name. Select a sign language and use **Add sign language** for each additional preference, or leave **No preference** selected. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
 
 From the account page, choose **Connect your existing SignPuddle account** to prove an exact SignPuddle 2.0 username with its original password. Each ten-minute window allows five submissions per claimant’s Verified Email, five per historical username and twenty per IP. The private list on the form shows the holder’s connected usernames.
 

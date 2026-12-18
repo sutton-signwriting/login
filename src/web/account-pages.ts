@@ -475,7 +475,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   }
   function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
     options: ProfilePlaces, { error, preview }: { error?: string; preview?: boolean } = {}) {
-    const languageRows = fields.preferred_sign_languages.filter(code => signLanguageCodes.includes(code));
+    const languageRows = [...fields.preferred_sign_languages];
     if (!languageRows.length || (request.body?.action === "addSign" && languageRows.length < signLanguageCodes.length)) {
       languageRows.push("");
     }
@@ -522,7 +522,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
 
     const fields = profileInput(request.body);
-    if (!fields || (action !== "save" && action !== "country" && action !== "preview" && action !== "language" && action !== "addSign")) {
+    const redisplay = action === "country" || action === "language" || action === "addSign" || action === "cancelSign";
+    if (!fields || (action !== "save" && action !== "preview" && !redisplay)) {
       return page(request, response.status(422), { problem: messages.invalidRequest });
     }
     const locationSubmitted = Object.hasOwn(request.body, "country") || Object.hasOwn(request.body, "region");
@@ -534,12 +535,18 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const unchanged = country === (profile.country ?? "") && region === (profile.region ?? "");
     const options = unchanged && !places?.selection.valid ? undefined : places;
     const selection = options?.selection;
+    const submitted = fields.preferred_sign_languages;
+    fields.preferred_sign_languages = submitted.filter(code =>
+      signLanguageCodes.includes(code) || profile.preferred_sign_languages.includes(code));
+    if (fields.preferred_sign_languages.length !== submitted.length) {
+      return editProfile(request, response.status(422), fields, onboarding, options, { error: messages.invalidSignLanguages });
+    }
     if (!options && (action === "country" || (!unchanged && (country || region)))) {
       return editProfile(request, response.status(503), fields, onboarding, options);
     }
 
     const placeError = selection && placeSelectionError(selection, messages);
-    if (action === "country" || action === "language" || action === "addSign") {
+    if (redisplay) {
       const invalidCountry = selection?.valid === false && selection.field === "country";
       return editProfile(request, response.status(invalidCountry ? 422 : 200), fields, onboarding, options,
         { error: invalidCountry ? placeError : undefined });

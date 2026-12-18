@@ -16,18 +16,24 @@
         <option value="{{ option.bcp47 }}"{% if option.bcp47 == fields.preferred_locale %} selected{% endif %}>{{ messages["language_" + option.bcp47] }}</option>
       {% endfor %}
     </select></label></p>
-  <fieldset id="sign-languages" data-empty="{{ messages.noPreference }}" data-remove="{{ messages.removeLanguage }}">
+  <fieldset id="sign-languages" data-empty="{{ messages.noPreference }}" data-remove="{{ messages.removeLanguage }}"
+    data-choose="{{ messages.chooseSign }}" data-limit="{{ signLanguageCodes.length }}">
     <legend>{{ messages.preferredSignLanguages }}</legend>
     {% for selected in languageRows %}
       <label>{{ messages.signLanguage }} <span>{{ loop.index }}</span>
         <select name="preferred_sign_languages">
-          <option value="">{{ messages.noPreference if languageRows.length == 1 else messages.removeLanguage }}</option>
+          <option value="">{{ messages.noPreference if languageRows.length == 1 else (messages.removeLanguage if selected else messages.chooseSign) }}</option>
+          {% if selected and selected not in signLanguageCodes %}
+            <option data-previous value="{{ selected }}" selected>{{ selected }}</option>
+          {% endif %}
           {% for code in signLanguageCodes %}
             <option value="{{ code }}"{% if code == selected %} selected{% endif %}>{{ messages["language_" + code] }}</option>
           {% endfor %}
         </select>
       </label>
     {% endfor %}
+    {% set pending = languageRows.length > 1 and "" in languageRows %}
+    <button name="action" value="cancelSign"{% if not pending %} hidden{% endif %}>{{ messages.cancelSign }}</button>
     <button name="action" value="addSign"{% if languageRows.length >= signLanguageCodes.length %} hidden{% endif %}>{{ messages.addSign }}</button>
     <script type="module" src="/assets/orbit/languages.js"></script>
   </fieldset>
