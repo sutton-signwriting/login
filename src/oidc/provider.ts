@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import Provider, { errors, interactionPolicy, type JWK } from "oidc-provider";
+import Provider, { errors, interactionPolicy, type KoaContextWithOIDC, type JWK } from "oidc-provider";
 import type { Pool } from "pg";
 import type { Accounts } from "../accounts/accounts.js";
 import { readPrivateJson } from "../private-json.js";
@@ -14,6 +14,19 @@ import { LogoutDeliveries } from "./logout.js";
 import { postgresAdapter } from "./adapter.js";
 import { adminRedirectUris } from "../web/admin-destinations.js";
 import { grantManagementClient } from "./grant-management.js";
+
+function logoutSource(ctx: KoaContextWithOIDC, form?: string) {
+  const locale = selectLocale(ctx.oidc.params?.ui_locales || ctx.cookies.get(uiLocaleCookie, { signed: false }));
+  ctx.cookies.set(uiLocaleCookie, locale.bcp47, { signed: false, secure: true, httpOnly: true, sameSite: "lax" });
+  const context = pageContext(locale);
+  const url = new URL(ctx.href);
+  const localeLinks = Object.fromEntries(context.locales.map(option => {
+    url.searchParams.set("ui_locales", option.bcp47);
+    return [option.bcp47, url.pathname + url.search];
+  }));
+  ctx.body = templates.render("provider-logout.njk", { ...context, title: context.messages.logout, form, localeLinks,
+    providerAction: ctx.oidc.urlFor("end_session_confirm"), xsrf: ctx.oidc.session?.state?.secret });
+}
 
 interface Registration {
   id: string;
@@ -159,17 +172,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       backchannelLogout: { enabled: true },
       rpInitiatedLogout: {
         enabled: true,
-        logoutSource(ctx, form) {
-          const locale = selectLocale(ctx.oidc.params?.ui_locales || ctx.cookies.get(uiLocaleCookie, { signed: false }));
-          ctx.cookies.set(uiLocaleCookie, locale.bcp47, { signed: false, secure: true, httpOnly: true, sameSite: "lax" });
-          const context = pageContext(locale);
-          const url = new URL(ctx.href);
-          const localeLinks = Object.fromEntries(context.locales.map(option => {
-            url.searchParams.set("ui_locales", option.bcp47);
-            return [option.bcp47, url.pathname + url.search];
-          }));
-          ctx.body = templates.render("provider-logout.njk", { ...context, title: context.messages.logout, form, localeLinks });
-        },
+        logoutSource,
         postLogoutSuccessSource(ctx) {
           const locale = selectLocale(ctx.cookies.get(uiLocaleCookie, { signed: false }));
           ctx.redirect("/" + locale.bcp47 + "/signed-out");
@@ -194,6 +197,11 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
   installTokenTransactions(provider, pool);
   provider.use(async (ctx, next) => {
     await next();
+    // Without an issuer session the provider auto-submits its validated form.
+    // A direct Login or remembered partner session can still be active.
+    if (ctx.oidc?.route === "end_session" && ctx.status === 200 && !ctx.oidc.session.accountId) {
+      logoutSource(ctx as KoaContextWithOIDC);
+    }
     if (ctx.oidc?.route === "end_session_confirm" && ctx.status === 303 && ctx.oidc.params.logout) {
       const token = browserToken(ctx.req, sessionCookie);
       if (token) await accounts.signOut(token, true);

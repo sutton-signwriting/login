@@ -205,21 +205,33 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
 
   app.get("/account", partnerAccount(sessions, issuer => configs.get(issuer)!));
 
+  const pendingLogout = new Map<string, string>();
   app.get("/logout", (_req, res) => res.send('<form method="post"><button>Sign out of partner</button></form>'));
   app.post("/logout", async (req, res) => {
     if (req.get("origin") !== origin) return res.sendStatus(403);
-    const session = await sessions.withLiveSession(sessionId(req), async (_db, state) => state);
+    const id = sessionId(req);
+    const session = await sessions.withLiveSession(id, async (_db, state) => state);
     if (!session) return res.sendStatus(401);
+    const state = oidc.randomState();
+    pendingLogout.set(id, state);
     res.redirect(303, oidc.buildEndSessionUrl(configs.get(session.issuer)!, {
-      client_id: session.clientId, post_logout_redirect_uri: origin + "/signed-out",
+      state, client_id: session.clientId, post_logout_redirect_uri: origin + "/signed-out",
     }).href);
   });
   app.post("/logout-local", async (req, res) => {
     if (req.get("origin") !== origin) return res.sendStatus(403);
     if (!await sessions.close(sessionId(req))) return res.sendStatus(401);
-    res.clearCookie("__Host-partner", cookie).redirect(303, "/signed-out");
+    res.clearCookie("__Host-partner", cookie).redirect(303, "/logged-out-locally");
   });
-  app.get("/signed-out", (_req, res) => res.send("Signed out of partner"));
+  app.get("/logged-out-locally", (_req, res) => res.send("Signed out of partner"));
+  app.get("/signed-out", async (req, res) => {
+    const id = sessionId(req);
+    if (typeof req.query.state !== "string" || pendingLogout.get(id) !== req.query.state) return res.sendStatus(400);
+    // A remembered session may outlive all issuer cookies and receive no back-channel notification.
+    await sessions.close(id);
+    pendingLogout.delete(id);
+    res.clearCookie("__Host-partner", cookie).send("Signed out of partner");
+  });
 
   const handleExpiredAccess: ErrorRequestHandler = (error, req, res, next) => {
     if (!(error instanceof PartnerAuthorizationRequired)) return next(error);

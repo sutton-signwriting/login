@@ -241,6 +241,7 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
     await page.getByRole("button", { name: "Sign out of partner" }).click();
   }
   await startLogout();
+  assert.equal((await page.request.get(partner.origin + "/signed-out?state=invalid")).status(), 400);
   assert.match(await page.locator("main").innerText(), /participating sites on this device/);
   await page.getByRole("link", { name: "Stay signed in" }).click();
   assert.equal(page.url(), issuer.origin + "/en/account");
@@ -251,7 +252,7 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   await page.getByRole("link", { name: "العربية" }).click();
   assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
   await page.getByRole("button", { name: "تسجيل الخروج", exact: true }).click();
-  assert.equal(page.url(), partner.origin + "/signed-out");
+  assert.equal(page.url().split("?")[0], partner.origin + "/signed-out");
   assert.equal(await page.locator("body").innerText(), "Signed out of partner");
   await until(async () => (await partner.storedSessions()).length === 0);
   assert.equal((await page.goto(partner.origin + "/account"))?.status(), 401);
@@ -800,10 +801,7 @@ test("a draft is private to its issuer and subject even among collection editors
   await signInAndConsent(page);
   assert.equal((await update("Owner draft")).status(), 204);
 
-  const signOutOfFirstIssuer = async () => {
-    await confirmDirectLogout(page, issuer.origin);
-  };
-  await signOutOfFirstIssuer();
+  await confirmDirectLogout(page, issuer.origin);
   await until(async () => (await page.request.get(draft)).status() === 401);
   await page.goto(partner.origin + "/start/login");
   await signInAndConsent(page, otherEmail);
@@ -820,7 +818,7 @@ test("a draft is private to its issuer and subject even among collection editors
     assert.deepEqual(await (await page.request.get(collection + "/content")).json(), { body: "" });
     assert.equal((await update("Separate draft")).status(), 204);
   }
-  await signOutOfFirstIssuer();
+  await confirmDirectLogout(page, issuer.origin);
   await page.goto(partner.origin + "/start/login");
   await enterCredentials(page);
   await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
@@ -1352,6 +1350,23 @@ async function until(check: () => Promise<boolean>, message = "Expected observab
   assert.fail(message);
 }
 
+test("provider logout also asks before ending a direct-only Login session", async t => {
+  const { issuer, config, page } = await timedPartner(t);
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  const endpoint = config.serverMetadata().end_session_endpoint!;
+  await page.goto(endpoint);
+  assert.match(await page.locator("main").innerText(), /participating sites on this device/);
+  await page.getByRole("link", { name: "Stay signed in" }).click();
+  assert.equal(page.url(), issuer.origin + "/en/account");
+  await page.goto(endpoint);
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  assert.equal(page.url(), issuer.origin + "/en/signed-out");
+  await page.goto(issuer.origin + "/en/account");
+  assert.equal(new URL(page.url()).pathname, "/en/login");
+});
+
 test("logout rejects unsafe returns and preserves other devices and their cached grants", async t => {
   const partner = await testPartner(t);
   const issuer = await issuerFixture(t, partner);
@@ -1391,6 +1406,7 @@ test("logout rejects unsafe returns and preserves other devices and their cached
   const confirm = await page.locator("form").getAttribute("action");
   assert.equal((await page.request.post(confirm!, { form: { logout: "yes", xsrf: "invalid" } })).status(), 400);
   assert.equal((await page.request.get(partner.origin + "/account")).status(), 200);
+  assert.equal((await page.request.get(issuer.origin + "/pt-BR/account", { maxRedirects: 0 })).status(), 200);
   await page.getByRole("button", { name: "Sair" }).press("Enter");
   assert.equal(page.url(), issuer.origin + "/pt-BR/signed-out");
   await until(async () => (await partner.storedSessions()).length === 1);
@@ -1616,7 +1632,7 @@ test("upgrading retires pre-logout renewal credentials while preserving a sid-bo
   assert.equal((await page.goto(partner.origin + "/grants"))?.status(), 200);
 });
 
-test("a remembered partner session accepts fresh authentication after the issuer session expires and follows its logout", async t => {
+async function rememberedPartnerAfterExpiry(t: TestContext) {
   const { partner, issuer, page, advance } = await timedPartner(t, true);
   await page.goto(partner.origin + "/start/login?renew=yes&device=choose");
   await enterCredentials(page);
@@ -1625,6 +1641,23 @@ test("a remembered partner session accepts fresh authentication after the issuer
   await page.getByLabel("Remember me on this device").check();
   await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
   await advance(9 * 3600);
+  return { partner, issuer, page };
+}
+
+test("a remembered partner session can sign out after the issuer session expires", async t => {
+  const { partner, issuer, page } = await rememberedPartnerAfterExpiry(t);
+  await page.context().clearCookies({ domain: new URL(issuer.origin).hostname });
+  await page.goto(partner.origin + "/logout");
+  await page.getByRole("button", { name: "Sign out of partner" }).click();
+  assert.match(await page.locator("body").innerText(), /participating sites on this device/);
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  assert.equal(await page.locator("body").innerText(), "Signed out of partner");
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 401);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("a remembered partner session accepts fresh authentication after the issuer session expires and follows its logout", async t => {
+  const { partner, issuer, page } = await rememberedPartnerAfterExpiry(t);
   const challenge = await page.request.post(partner.origin + "/grant-change", {
     headers: { origin: partner.origin }, maxRedirects: 0,
   });

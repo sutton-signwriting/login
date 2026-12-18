@@ -9,8 +9,14 @@
       <nav><a href="{{ base }}/login">{{ messages.login }}</a></nav>
     {% else %}
       <p>{{ messages.logoutEffect }}</p>
-      {% if form %}
-        {{ form | safe }}
+      {% if providerAction %}
+        {% if form %}
+          {{ form | safe }}
+        {% else %}
+          <form id="op.logoutForm" method="post" action="{{ providerAction }}">
+            <input type="hidden" name="xsrf" value="{{ xsrf }}">
+          </form>
+        {% endif %}
         <button type="submit" form="op.logoutForm" name="logout" value="yes">{{ messages.logout }}</button>
       {% else %}
         <form method="post" action="{{ base }}/logout">
