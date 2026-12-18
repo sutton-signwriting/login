@@ -41,7 +41,7 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
   const session = await signIn(f, "holder@example.test");
   await f.post("profile", { action: "skip" }, undefined, session);
   const account = await fetch(f.origin + "/en/account", { headers: { cookie: session } });
-  assert.match(await account.text(), /href="\/en\/connect-signpuddle">Connect your existing SignPuddle account</);
+  assert.match(await account.text(), /href="\/en\/connect-signpuddle">SignPuddle 2 accounts</);
 
   const url = f.origin + "/en/" + route;
   assert.equal((await fetch(url, { redirect: "manual" })).headers.get("location"), "/en/login?task=connect-signpuddle");

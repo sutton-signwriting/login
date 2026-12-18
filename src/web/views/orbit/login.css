@@ -1,49 +1,3 @@
-@font-face {
-  font-family: Manrope;
-  src: url(manrope.woff2) format("woff2");
-  font-weight: 200 800;
-  font-display: swap;
-}
-
-* { box-sizing: border-box }
-body, h1, p, ul { margin: 0 }
-body {
-  --accent: #513ccc;
-  --muted: #62627a;
-  min-height: 100vh;
-  min-height: 100svh;
-  padding: 36px 20px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  font: 500 16px/1.5 Manrope, sans-serif;
-  color: white;
-  background: #3a309e url(sky.svg) center/100% 100% no-repeat;
-}
-a { color: inherit; text-decoration: none }
-a:hover { text-decoration: underline; text-underline-offset: 4px }
-button, summary { cursor: pointer }
-button, input { font: inherit; color: inherit; background: none; border: none; padding: 0 }
-:focus-visible { outline: 3px solid currentColor; outline-offset: 3px }
-svg { display: block; margin: auto; width: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round }
-
-.brand { display: flex; align-items: center; font-size: 25px; font-weight: 750; letter-spacing: -1px; margin-bottom: 28px }
-.brand span:last-child { font-weight: 450; margin-left: .23em }
-.mark { width: 1.7em; aspect-ratio: 1; margin-right: .44em; background: white; border-radius: 13px }
-.mark::before { content: ""; display: block; height: 100%; background: var(--accent); mask: url(mark.svg) center/77% no-repeat }
-
-main {
-  width: min(100%, 440px);
-  padding: 40px 42px 28px;
-  border-radius: 28px;
-  background: white;
-  color: #211e42;
-  text-align: center;
-  box-shadow: 0 19px 56px #130a5933;
-}
-h1 { font-size: 36px; font-weight: 800; line-height: 1.12; letter-spacing: -.045em }
-h1:dir(rtl) { letter-spacing: normal }
 h1 + p { margin-top: 8px; color: var(--muted) }
 form { display: grid; gap: 15px; margin-top: 30px }
 [role=alert] { color: #992445; text-align: start }
@@ -77,37 +31,7 @@ button:hover { filter: brightness(.85) }
 nav { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 20px; margin-top: 12px; color: var(--accent); font-size: 14px; font-weight: 700 }
 nav a { padding: 10px 0 }
 
-details { position: relative; margin-top: 14px; font-size: 14px; font-weight: 550 }
-summary { display: flex; align-items: center; gap: 9px; min-height: 44px; list-style: none }
-summary::-webkit-details-marker { display: none }
-summary svg { width: 18px }
-summary svg:last-child { width: 15px }
-details[open] summary svg:last-child { transform: rotate(180deg) }
-ul {
-  position: absolute;
-  bottom: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 210px;
-  padding: 6px;
-  border-radius: 14px;
-  list-style: none;
-  background: white;
-  color: #211e42;
-  box-shadow: 0 8px 35px #11193424;
-}
-li a { display: block; padding: 10px 12px; border-radius: 8px }
-li a:hover, [aria-current] { background: #f0effc }
-
-@media (max-width: 960px) {
-  body { background-size: 130% 100% }
-}
 @media (max-width: 610px) {
-  body { padding-inline: 5%; background-size: 185% 100% }
-  .brand { font-size: 22px; margin-bottom: 22px }
-  main { padding: 32px 6vw 18px; border-radius: 23px }
-  h1 { font-size: 32px }
   h1 + p { font-size: 15px }
   form { margin-top: 23px }
-  summary { gap: 5px; font-size: 13px }
 }

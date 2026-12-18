@@ -73,6 +73,15 @@ async function unsharedMailbox(db: PoolClient, username: string, mailbox: string
 export class LegacyClaims {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
+  async pendingCounts(accountId: string, canReview: boolean) {
+    const { rows: [counts] } = await this.pool.query<{ personal: number; reviews: number }>(`
+      SELECT count(*) FILTER (WHERE account_id = $1)::int AS personal,
+        count(*) FILTER (WHERE account_id <> $1)::int AS reviews
+      FROM legacy_claim_requests WHERE source = 'sp20' AND (account_id = $1 OR $2)
+    `, [accountId, canReview]);
+    return counts;
+  }
+
   async usernames(accountId: string) {
     const { rows } = await this.pool.query<{ legacy_username: string }>(`
       SELECT legacy_username FROM legacy_identities WHERE source = 'sp20' AND account_id = $1

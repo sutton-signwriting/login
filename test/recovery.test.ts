@@ -217,7 +217,7 @@ test("a holder can reset, change address, and find manual review in forms withou
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("button", { name: "Skip for now" }).click();
-    await page.getByRole("link", { name: "Change sign-in email" }).click();
+    await page.getByRole("link", { name: "Email address" }).click();
     await page.getByLabel("New email").fill("new@example.test");
     await page.getByLabel("Current password").fill(password);
     await page.getByRole("button", { name: "Change sign-in email" }).click();

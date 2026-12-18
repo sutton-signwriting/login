@@ -52,8 +52,21 @@ test("registration requires matching passwords and mailbox proof in a localized 
     assert.equal(new URL(page.url()).pathname, "/pt-BR/account");
     await page.getByRole("heading", { name: "Sua conta" }).waitFor();
     await page.reload();
-    assert.equal(await page.getByRole("heading").innerText(), "Sua conta");
-    await page.getByRole("link", { name: "Editar perfil" }).click();
+    assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Sua conta");
+    assert.match(await page.locator("main").innerText(), /contributor@example\.test/);
+    for (const width of [1440, 768, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const identity = await page.getByRole("link", { name: "Editar perfil" }).boundingBox();
+      const logout = await page.getByRole("button", { name: "Sair" }).boundingBox();
+      const settings = await page.getByRole("heading", { name: "Configurações da conta" }).boundingBox();
+      assert.ok(identity && logout && settings);
+      for (const item of [identity, logout]) {
+        assert.ok(width === 390 ? item.y + item.height <= settings.y : item.x + item.width <= settings.x);
+      }
+    }
+    await page.getByText("Detalhes da conta").click();
+    assert.match(await page.locator("main").innerText(), /UUID da conta\s+[a-f0-9-]{36}/);
+    await page.getByRole("link", { name: "Perfil e idiomas" }).click();
     assert.equal(await page.getByLabel("Nome de exibição", { exact: true }).inputValue(), "");
     assert.equal(await page.getByLabel("País", { exact: true }).count(), 0);
     await page.getByLabel("Nome de exibição", { exact: true }).fill("Perfil atualizado");
@@ -269,6 +282,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     for (const [page, component] of [[first, "fsw-sign"], [second, "sgnw-sign"]] as const) {
       assert.equal(new URL(page.url()).pathname, "/en/account");
       assert.ok(await page.locator(component + " svg .sym-line").isVisible());
+      await page.getByText("Sharing preview", { exact: true }).click();
       assert.match(await page.getByRole("region", { name: "Sharing preview" }).innerText(), /No details are shared/);
       assert.doesNotMatch(await page.locator("main").innerText(), /@example\.test|pt-BR/);
       await page.getByRole("link", { name: "Edit profile" }).click();
@@ -284,12 +298,14 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await first.getByLabel("Share preferred sign languages").check();
     await first.getByLabel("Share location").check();
     await save.click();
+    await first.getByText("Sharing preview", { exact: true }).click();
     const sharing = first.getByRole("region", { name: "Sharing preview" });
     assert.match(await sharing.innerText(), /Same Name[\s\S]*ASL, Libras[\s\S]*United States.*California/);
     assert.doesNotMatch(await sharing.innerText(), /@example\.test|pt-BR/);
     await first.getByRole("link", { name: "Edit profile" }).click();
     await first.getByLabel("Share location").uncheck();
     await save.click();
+    await first.getByText("Sharing preview", { exact: true }).click();
     assert.doesNotMatch(await sharing.innerText(), /California/);
     assert.deepEqual((await pool.query(
       "SELECT account_id, preferred_locale FROM global_accounts WHERE verified_email = 'first@example.test'")).rows,
@@ -380,8 +396,10 @@ test("direct visits recognize a session and resume only the localized task after
   await f.post("profile", { action: "skip" }, undefined, cookie);
   for (const path of ["/", "/en/login", "/pt-BR/"]) {
     const account = await fetch(f.origin + path, { headers: { cookie } });
+    const html = await account.text();
+    if (path === "/") assert.match(html, /<h2>Account settings</);
     assert.equal(new URL(account.url).pathname, path.startsWith("/pt") ? "/pt-BR/account" : "/en/account");
-    assert.doesNotMatch(await account.text(), /href="[^"]*\/(directory|form|map)\b/);
+    assert.doesNotMatch(html, /href="[^"]*\/(directory|form|map)\b/);
   }
   const browser = await chromium.launch();
   t.after(() => browser.close());

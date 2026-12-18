@@ -1,5 +1,6 @@
 import { digest, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
+import type { AdminShortcut } from "./admin-destinations.js";
 import type { adminPage } from "./admin-page.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
@@ -37,7 +38,7 @@ export interface AccountPageServices {
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
   placeOptions: ReturnType<typeof localizedPlaceOptions>, services: AccountPageServices,
-  adminLinks: (ReturnType<typeof adminPage>["link"] & { shortcut: boolean })[]) {
+  adminLinks: (ReturnType<typeof adminPage>["link"] & { shortcut: AdminShortcut })[]) {
   const { accounts, profiles, legacyClaims, origin, sendMail, notices, administration } = services;
   const base = "/" + locale;
   const router = Router();
@@ -327,6 +328,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!current.profile.profile_completed) return response.redirect(303, base + "/profile");
 
     const shared = sharedProfile(current.profile);
+    const name = current.profile.display_name ?? current.profile.username ?? current.profile.verified_email;
+    const initials = name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
     let location;
     if (shared.country) {
       const options = await profilePlaces(shared.country, shared.region ?? "");
@@ -335,9 +338,15 @@ export function accountPages(locale: string, messages: typeof english, render: R
       location = [country, region].filter(Boolean).join(", ");
     }
     const admins = await administration?.grants.adminGrants(current.id) ?? [];
+    const shortcuts = adminLinks.filter(link => link.shortcut && link.allowed(admins));
+    const review = shortcuts.find(link => link.shortcut === "reviews");
+    const pending = await legacyClaims.pendingCounts(current.id, !!review);
     page(request, response, {
-      shared, location, username: current.profile.username,
-      accountId: current.id, adminLinks: adminLinks.filter(link => link.shortcut && link.allowed(admins)),
+      shared, location, initials, username: current.profile.username,
+      pendingClaims: pending.personal,
+      displayName: current.profile.display_name ?? (current.profile.username ? null : current.profile.verified_email),
+      accountId: current.id,
+      adminLinks: shortcuts.map(link => ({ ...link, pending: link === review ? pending.reviews : 0 })),
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });
   });

@@ -7,14 +7,15 @@ import metadata from "./locales.json" with { type: "json" };
 
 const destinations = [
   { pagePath: "/admin/directory", shortcut: false, create: directoryReviewPages },
-  { pagePath: "/admin/legacy-claims", shortcut: true, create: legacyReviewPages },
-  { pagePath: "/admin/grants", shortcut: true, create: grantPages },
+  { pagePath: "/admin/legacy-claims", shortcut: "reviews", create: legacyReviewPages },
+  { pagePath: "/admin/grants", shortcut: "grants", create: grantPages },
 ] as const;
 
 function localize(pagePath: typeof destinations[number]["pagePath"], locale: string) {
   return { pagePath, locale, path: "/" + locale + pagePath };
 }
 
+export type AdminShortcut = typeof destinations[number]["shortcut"];
 export type AdminDestination = ReturnType<typeof localize>;
 
 export type AdminPageContext = ReturnType<typeof pageContext> & { destination: AdminDestination };

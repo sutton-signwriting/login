@@ -4,7 +4,9 @@
 
 **Blocked by:** [01: Sign in directly with Orbit](01-direct-orbit-sign-in.md)
 
-**Status:** ready-for-agent
+**Status:** done
+
+**Model used:** `gpt-6.3-astra` (reasoning effort: medium, default)
 
 **User stories:** [Spec stories 10](../spec.md#user-stories)
 
@@ -14,9 +16,9 @@
 
 ## Acceptance criteria
 
-- [ ] Place identity and sign-out beside the grouped Shortcuts on wide screens and above them on phones. Keep the Account UUID available in account details.
-- [ ] Group Profile and languages, Sharing preview, Security and Linked identities. Connect working destinations as they become available. Omit demo controls, directory submissions and directory review from this navigation.
-- [ ] Show Administration only for applicable Site Grants. Filter shortcuts and any queue counts by current authority and enforce access again on the destination.
+- [x] Place identity and sign-out beside the grouped Shortcuts on wide screens and above them on phones. Keep the Account UUID available in account details.
+- [x] Group Profile and languages, Sharing preview, Security and Linked identities. Connect working destinations as they become available. Omit demo controls, directory submissions and directory review from this navigation.
+- [x] Show Administration only for applicable Site Grants. Filter shortcuts and any queue counts by current authority and enforce access again on the destination.
 
 ## Test requirements
 

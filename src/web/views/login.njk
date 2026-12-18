@@ -1,13 +1,10 @@
-{% extends "layout.njk" %}
+{% extends "orbit.njk" %}
 {% if task %}{% set localeQuery = "?task=" + task %}{% endif %}
-{% block head %}
+{% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
   <script defer src="/assets/orbit/password.js"></script>
 {% endblock %}
-{% block body %}
-  <a class="brand" href="{{ base }}/" dir="ltr" aria-label="{{ messages.siteName }}">
-    <span class="mark"></span>SignWriting <span>Login</span>
-  </a>
+{% block card %}
   <main>
     <h1>{{ title }}</h1>
     <p>{{ messages.loginIntro }}</p>
@@ -38,14 +35,4 @@
       <a href="{{ base }}/signup">{{ messages.signup }}</a>
     </nav>
   </main>
-  <details>
-    <summary aria-label="{{ messages.language }} · {{ locale.native }}">
-      <svg aria-hidden="true" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="9.3"/><ellipse cx="12" cy="12" rx="4" ry="9.3"/><path d="M3 12h18"/>
-      </svg>
-      {{ locale.native }}
-      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-    </summary>
-    {% include "languages.njk" %}
-  </details>
 {% endblock %}

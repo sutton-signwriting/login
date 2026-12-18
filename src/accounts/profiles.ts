@@ -20,6 +20,7 @@ export interface ProfileFields {
 }
 
 interface Profile extends ProfileFields {
+  verified_email: string;
   profile_completed: boolean;
 }
 
@@ -37,7 +38,7 @@ export class Profiles {
 
   async get(accountId: string, db: Database = this.pool) {
     const { rows: [profile] } = await db.query<Profile>(`
-      SELECT username, display_name, signwriting_name, preferred_locale, preferred_sign_languages,
+      SELECT verified_email, username, display_name, signwriting_name, preferred_locale, preferred_sign_languages,
         country, region, share_display_name, share_sign_languages, share_location, profile_completed
       FROM global_accounts WHERE account_id = $1
     `, [accountId]);

@@ -1,0 +1,80 @@
+main {
+  width: min(100%, 712px);
+  padding-bottom: 34px;
+  display: grid;
+  grid-template-columns: 42% 1fr;
+  gap: 32px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 18px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: .12em;
+}
+h2:dir(rtl) { letter-spacing: normal }
+h2:first-child { margin-top: 0 }
+h2::after { content: ""; flex: 1; border-top: 1px solid #e8e7f2 }
+.identity {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 16px;
+  margin: 24px 0 10px;
+  border-radius: 16px;
+  background: linear-gradient(110deg, #f5f3ff, #eeecff);
+  font-size: 18px;
+  font-weight: 750;
+}
+.identity:hover { background: #e8e4ff }
+.identity bdi { display: block; text-align: start }
+.identity bdi[dir=ltr] { color: var(--accent); font-size: 15px }
+.avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #7466ef, #5131b2);
+  color: white;
+  font-size: 17px;
+}
+.avatar::after, .avatar::before {
+  content: "";
+  position: absolute;
+  background: #9678eb;
+  clip-path: polygon(50% 0,64% 36%,100% 50%,64% 64%,50% 100%,36% 64%,0 50%,36% 36%);
+}
+.avatar::after { width: 14px; height: 18px; top: -4px; right: -5px }
+.avatar::before { width: 10px; height: 12px; bottom: 3px; left: -5px }
+main details { margin: 0 }
+.tasks a, main summary, button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 750;
+}
+button svg { width: 18px }
+main summary::after { content: ""; border: 5px solid transparent; border-top-color: currentColor; margin-top: 5px }
+main details[open] summary::after { transform: rotate(180deg); margin-top: -5px }
+main summary:hover, button:hover { text-decoration: underline; text-underline-offset: 4px }
+main details p, dl { padding: 12px; border-radius: 12px; background: #f5f3ff; margin: 0 }
+dt { font-weight: 750 }
+dd { margin: 0 0 6px }
+@media (max-width: 610px) {
+  main { display: block; padding-bottom: 24px }
+  .identity { margin: 14px 0 4px }
+  .tasks { margin-top: 20px }
+}
+.tasks a { flex-wrap: wrap }
+.tasks a span { background: #eeeaff; font-size: 12px; border-radius: 16px; padding: 3px 9px }

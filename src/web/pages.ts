@@ -55,7 +55,9 @@ export function createPages(places: Places, directory: Directory, activityMap: A
     for (const { router } of adminPages) pages.use(base, router);
     const adminLinks = adminPages.map(({ link, shortcut }) => ({ ...link, shortcut }));
     pages.use(base, accountPages(locale.bcp47, messages, fields => {
-      return templates.render(fields.directLogin ? "login.njk" : "account.njk", { ...context, ...fields });
+      const home = fields.pagePath === "/account" && !fields.problem;
+      const template = fields.directLogin ? "login.njk" : home ? "shortcuts.njk" : "account.njk";
+      return templates.render(template, { ...context, ...fields });
     }, placeOptions, services, adminLinks));
 
     const locationPath = `${base}/location`;

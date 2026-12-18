@@ -1,15 +1,6 @@
 {% extends "layout.njk" %}
 {% if token %}{% set localeQuery = "?token=" + token %}{% endif %}
 {% if resume %}{% set localeQuery = "?resume=" + resume %}{% endif %}
-{% block head %}
-  {% if signs.length %}
-    <style id="SgnwFontCss">
-      @font-face { font-family: SuttonSignWritingLine; src: url("/assets/signwriting/SuttonSignWritingLine.ttf"); }
-      @font-face { font-family: SuttonSignWritingFill; src: url("/assets/signwriting/SuttonSignWritingFill.ttf"); }
-      fsw-sign svg, sgnw-sign svg { max-width: 100%; height: auto; }
-    </style>
-  {% endif %}
-{% endblock %}
 {% block content %}
   <h1>{{ title }}</h1>
   {% if problem %}
@@ -20,18 +11,6 @@
     <p><a href="{{ base }}/signup">{{ messages.signup }}</a></p>
   {% elif pagePath == "/profile" %}
     {% include "profile-form.njk" %}
-  {% elif pagePath == "/account" %}
-    {% include "profile-summary.njk" %}
-    <p>{{ messages.accountUuid }} <bdi>{{ accountId }}</bdi></p>
-    {% for link in adminLinks %}
-      <p><a href="{{ link.path }}">{{ link.title }}</a></p>
-    {% endfor %}
-    <p><a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a></p>
-    <p><a href="{{ base }}/change-email">{{ messages.changeEmail }}</a></p>
-    <form method="post" action="{{ base }}/logout">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button>{{ messages.logout }}</button>
-    </form>
   {% elif pagePath == "/connect-signpuddle" %}
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% if submitted %}<p role="status">{{ messages.legacyClaimResult }}</p>{% endif %}

@@ -284,6 +284,59 @@ test("UserInfo returns only universal grants and the token client's Site-Scoped 
   ]));
 });
 
+test("My account limits pending counts and shortcuts to current authority", async t => {
+  const issuer = await issuerFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [subject]);
+  const other = "22222222-2222-4222-8222-222222222222";
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale) VALUES ($1,'other@example.test','en')", [other]);
+  for (const [name, claimant] of [["Own", subject], ["Other", other], ["Another", other]]) {
+    await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20',$1)", [name]);
+    await db.query("INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence) VALUES ('sp20',$1,$2,'Synthetic evidence')", [name, claimant]);
+  }
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  const home = issuer.origin + "/en/account";
+  const redirect = await page.request.get(home, { maxRedirects: 0 });
+  assert.equal(redirect.status(), 303);
+  assert.equal(redirect.headers().location, "/en/login");
+  await page.goto(home);
+  await enterCredentials(page);
+  assert.equal(await page.getByRole("link", { name: "SignPuddle 2 accounts 1 pending" }).count(), 1);
+  const grants = issuer.origin + "/en/admin/grants";
+  const reviews = issuer.origin + "/en/admin/legacy-claims";
+  async function checkMember() {
+    const response = await page.request.get(home);
+    assert.equal(response.status(), 200);
+    assert.doesNotMatch(await response.text(), /Administration|\/admin\/|2 pending|Synthetic evidence/);
+    assert.equal(await page.getByRole("heading", { name: "Administration" }).count(), 0);
+    assert.equal((await page.request.get(grants)).status(), 403);
+    assert.equal((await page.request.get(reviews)).status(), 403);
+  }
+  await checkMember();
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role, country, region)
+    VALUES ($1,'region','partner.example.test','admin','US','US-CA')`, [subject]);
+  await page.reload();
+  assert.equal(await page.getByRole("link", { name: "Site privileges" }).count(), 1);
+  assert.doesNotMatch(await (await page.request.get(home)).text(), /legacy-claims|2 pending/);
+  assert.equal((await page.request.get(reviews)).status(), 403);
+  assert.equal((await page.request.get(grants)).status(), 200);
+
+  await db.query(`UPDATE site_grants SET scope = 'global', country = NULL, region = NULL, site = $2
+    WHERE account_id = $1`, [subject, new URL(home).hostname]);
+  await page.reload();
+  assert.equal(await page.getByRole("link", { name: "Assistance reviews 2 pending" }).count(), 1);
+  const adminHome = await (await page.request.get(home)).text();
+  assert.match(adminHome, /2 pending/);
+  assert.doesNotMatch(adminHome, /Synthetic evidence|admin\/directory/);
+  assert.equal((await page.request.get(reviews)).status(), 200);
+  await db.query("DELETE FROM site_grants WHERE account_id = $1", [subject]);
+  await page.reload();
+  await checkMember();
+});
+
 test("localized admin links lead to registered step-up returns without JavaScript", async t => {
   const issuer = await issuerFixture(t);
   const db = new Pool({ ...issuer.database, maxUses: 1 });
