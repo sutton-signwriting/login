@@ -196,6 +196,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS protected_handle_owner ON legacy_identities (p
   WHERE protected_handle IS NOT NULL;
 CREATE INDEX IF NOT EXISTS legacy_identity_owner ON legacy_identities (account_id);
 
+-- Only committed Account Claims can be delivered. Keep the reference after acknowledgement.
+CREATE TABLE IF NOT EXISTS legacy_claim_deliveries (
+  claim_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  issuer text,
+  source text NOT NULL CHECK (source = 'sp20'),
+  legacy_username text COLLATE "C" NOT NULL,
+  next_attempt timestamptz NOT NULL DEFAULT now(),
+  acknowledged_at timestamptz,
+  UNIQUE (source, legacy_username),
+  FOREIGN KEY (source, legacy_username) REFERENCES legacy_identities
+);
+
+CREATE INDEX IF NOT EXISTS pending_claim_deliveries ON legacy_claim_deliveries (issuer, next_attempt)
+  WHERE acknowledged_at IS NULL;
+
 -- Pre-upgrade links have no claim timestamps. Apply the eligibility rules at
 -- migration time only where the owner is certain, never replacing a winner.
 WITH previous_claims AS (

@@ -43,7 +43,7 @@ export async function lockClaim(db: PoolClient, username: string, claimant: stri
 
 type LockedClaim = NonNullable<Awaited<ReturnType<typeof lockClaim>>>;
 
-export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now: Date) {
+export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now: Date, issuer: string | undefined) {
   const { username, claimant, handle } = claim;
   const key = [username, claimant];
   const linked = await db.query(`INSERT INTO legacy_identities (source, legacy_username, account_id, protected_handle)
@@ -53,6 +53,8 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
     ) THEN $3 END
     ON CONFLICT (source, legacy_username) DO NOTHING`, [...key, handle]);
   if (!linked.rowCount) return false;
+  await db.query(`INSERT INTO legacy_claim_deliveries (issuer, source, legacy_username)
+    VALUES ($1, 'sp20', $2)`, [issuer, username]);
   await db.query(`UPDATE legacy_claim_accounts SET password_md5 = NULL
     WHERE source = 'sp20' AND legacy_username = $1`, [username]);
   await db.query("DELETE FROM legacy_email_declines WHERE source = 'sp20' AND legacy_username = $1", [username]);
@@ -151,7 +153,7 @@ export const waitingRequests = `${openRequests} AND r.question IS NOT NULL`;
 export const otherParties = "r.account_id <> $1 AND i.account_id IS DISTINCT FROM $1";
 
 export class LegacyClaims {
-  constructor(private readonly pool: Pool, private readonly now: () => Date) {}
+  constructor(private readonly pool: Pool, private readonly now: () => Date, private readonly issuer?: string) {}
 
   async assistanceDraft(holder: AccountSession, reference: string): Promise<AssistanceDraft | undefined> {
     if (reference) return readDraft(this.pool, holder, reference);
@@ -353,7 +355,7 @@ export class LegacyClaims {
           results.push({ username, status: "matchConflict" });
         } else if (action === "link") {
           remaining.delete(username);
-          const linked = await linkLegacyIdentity(db, claim, now);
+          const linked = await linkLegacyIdentity(db, claim, now, this.issuer);
           results.push({ username, status: linked ? "legacyLinked" : "matchConflict" });
         } else if (action === "decline") {
           await db.query(`INSERT INTO legacy_email_declines (source, legacy_username, account_id)
@@ -410,7 +412,7 @@ export class LegacyClaims {
         await db.query("DELETE FROM legacy_password_proofs WHERE token_hash = $1", [key[0]]);
         return claim.username;
       }
-      if (await linkLegacyIdentity(db, claim, now)) return claim.username;
+      if (await linkLegacyIdentity(db, claim, now, this.issuer)) return claim.username;
     });
   }
 

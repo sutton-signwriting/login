@@ -1,3 +1,4 @@
+import { partnerClaims } from "./partner-claims.js";
 // Synthetic confidential partner. Only opaque transaction and session handles reach the browser.
 import { decodeJwt } from "jose";
 import { partnerLogout } from "../../src/partner/logout.js";
@@ -63,7 +64,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     proxy.on("error", () => res.sendStatus(502));
     req.pipe(proxy);
   });
-  const { origin } = await httpsOrigin(t, "127.0.0.3", app);
+  const { origin, certFile, request } = await httpsOrigin(t, "127.0.0.3", app);
   const loopback = express();
   const listener = loopback.listen(0, "127.0.0.1");
   await once(listener, "listening");
@@ -262,16 +263,18 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     if (!(error instanceof PartnerAuthorizationRequired)) return next(error);
     return authorize(req, res, configs.get(error.issuer)!, { sessionId: sessionId(req), purpose: "renew-access" });
   };
+  const claims = partnerClaims(app, origin, pool);
   app.use(handleExpiredAccess);
   app.use(partnerFailure);
 
-  return { origin, backchannelLogoutUri, delivery, logoutRequests, database, key, pool, collectionReaders,
+  return { origin, certFile, request, claims, backchannelLogoutUri, delivery, logoutRequests, database, key, pool, collectionReaders,
     async storedSessions() { return (await pool.query<{ state: PartnerSession }>("SELECT state FROM partner_sessions")).rows.map(row => row.state); },
     async register(name: string, issuer: { origin: string; clientSecret: string; request: (url: string, options?: RequestInit) => Promise<Response> }, clientId = "partner", site = "partner.example.test") {
       const config = await oidc.discovery(new URL(issuer.origin), clientId, { site, client_secret: issuer.clientSecret, [oidc.clockTolerance]: 0 },
         oidc.ClientSecretBasic(issuer.clientSecret), {
           [oidc.customFetch]: (url, init) => issuer.request(url, init as RequestInit), execute: [oidc.enableNonRepudiationChecks],
         });
+      if (name === "login" && site === "signpuddle.example.test") await claims.pair(config);
       logoutHandlers.set(issuer.origin, partnerLogout(config, pool));
       issuers.set(name, config);
       configs.set(issuer.origin, config);

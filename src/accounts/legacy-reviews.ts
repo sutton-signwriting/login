@@ -39,10 +39,10 @@ async function cases(db: PoolClient, reviewer: string, dispute: boolean, decisio
 
 export class LegacyReviews {
   constructor(private readonly grants: DelegatedGrants,
-    private readonly loginSite: string, private readonly now: () => Date) {}
+    private readonly issuer: string, private readonly now: () => Date) {}
 
   readonly authorized = (admins: SiteGrant[]) => {
-    return admins.some(grant => grant.scope === "global" && grant.role === "admin" && coversSite(grant, this.loginSite));
+    return admins.some(grant => grant.scope === "global" && grant.role === "admin" && coversSite(grant, new URL(this.issuer).hostname));
   };
 
   pending(session: ActingSession, dispute: boolean) {
@@ -109,7 +109,7 @@ export class LegacyReviews {
         }
         const { caseId, username, claimant, assessment, outcome, question } = draft;
         const now = this.now();
-        if (outcome === "approved" && !await linkLegacyIdentity(db, claim, now)) return "changed";
+        if (outcome === "approved" && !await linkLegacyIdentity(db, claim, now, this.issuer)) return "changed";
         await db.query(`INSERT INTO legacy_review_audit
           (case_id, source, legacy_username, claimant, reviewer, evidence, assessment, outcome, recorded_at, question, replies, owner)
           VALUES ($1, 'sp20', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,

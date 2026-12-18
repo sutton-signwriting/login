@@ -89,8 +89,8 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const grants = new DelegatedGrants(pool, now);
   const directory = new Directory(pool, grants, origin ? new URL(origin).hostname : "login.signwriting.org", now);
   app.use(createPages(new Places(pool), directory, new ActivityMap(pool, now), {
-    accounts, profiles, legacyClaims: new LegacyClaims(pool, now), origin, sendMail, notices,
-    administration: issuer ? { issuer, pool, grants, reviews: new LegacyReviews(grants, new URL(issuer.issuer).hostname, now) } : undefined,
+    accounts, profiles, legacyClaims: new LegacyClaims(pool, now, origin), origin, sendMail, notices,
+    administration: issuer ? { issuer, pool, grants, reviews: new LegacyReviews(grants, issuer.issuer, now) } : undefined,
   }));
 
   if (issuer) app.use(issuer.callback());
@@ -99,10 +99,15 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const retryLogout = oidc && setInterval(() => {
     void oidc.deliver().catch(() => console.error("Logout delivery storage unavailable."));
   }, 250).unref();
+  const deliverClaim = oidc?.deliverClaim;
+  const retryClaims = deliverClaim && setInterval(() => {
+    void deliverClaim().catch(() => console.error("Account Claim delivery will be retried."));
+  }, 500).unref();
   const retryNotices = setInterval(() => {
     void notices.deliver();
   }, 10_000).unref();
   server.once("close", () => {
+    clearInterval(retryClaims);
     clearInterval(retryNotices);
     clearInterval(retryLogout);
     void pool.end();

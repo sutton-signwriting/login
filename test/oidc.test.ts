@@ -2,7 +2,7 @@ import { createIssuer } from "../src/oidc/provider.js";
 import { Accounts } from "../src/accounts/accounts.js";
 import { Profiles } from "../src/accounts/profiles.js";
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,7 +14,7 @@ import { request as proxyRequest } from "node:http";
 import { httpsOrigin } from "./support/oidc-https.js";
 import { chromium, type Page } from "playwright";
 import * as oidc from "openid-client";
-import { decodeJwt, importJWK, SignJWT, type JWTPayload } from "jose";
+import { decodeJwt, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import argon2 from "argon2";
 import { testPartner } from "./support/oidc-partner.js";
 import { operatorFixture } from "./support/operator.js";
@@ -47,10 +47,11 @@ interface IssuerOptions {
   second?: FixturePartner;
   restrictedWebRole?: boolean;
   gated?: boolean;
+  claimReceiverCert?: string;
 }
 
 async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner,
-  { site = "partner.example.test", host = "127.0.0.1", clock, allowRenewal = false, second, restrictedWebRole = false, gated = false }: IssuerOptions = {}) {
+  { site = "partner.example.test", host = "127.0.0.1", clock, allowRenewal = false, second, restrictedWebRole = false, gated = false, claimReceiverCert }: IssuerOptions = {}) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   const { config, start: startDatabase, stop: stopDatabase, psql } = await testPostgres(t);
@@ -78,7 +79,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   const secondSecret = secret();
   const file = join(root, "oidc.json");
   const issuerSettings = { jwks: { keys: [jwk] }, cookieKeys: [secret()],
-    clients: [{ id: "partner", allowRenewal, secret: clientSecret, site,
+    clients: [{ id: "partner", allowRenewal, receiveClaims: !!claimReceiverCert, secret: clientSecret, site,
       redirectUri: partner.origin + "/callback", backchannelLogoutUri: partner.backchannelLogoutUri, postLogoutUri: partner.origin + "/signed-out" }, ...(second ? [{ id: "second", secret: secondSecret,
       site: "second.example.test", redirectUri: second.origin + "/callback", backchannelLogoutUri: second.backchannelLogoutUri, postLogoutUri: second.origin + "/signed-out" }] : [])] };
   await writeFile(file, JSON.stringify(issuerSettings), { mode: 0o600 });
@@ -117,6 +118,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   async function start() {
     const { child, port, stop } = await startWorker("issuer", {
       env: { ...process.env, ...(clock === undefined ? {} : { TEST_CLOCK: String(clock) }), LOGIN_ORIGIN: origin, LOGIN_OIDC_FILE: file,
+        ...(claimReceiverCert && { NODE_EXTRA_CA_CERTS: claimReceiverCert }),
         PGHOST: config.host, PGPORT: String(config.port), PGDATABASE: config.database,
         PGUSER: restrictedWebRole ? "login_web" : config.user },
     }, chunk => { logs += chunk; });
@@ -2429,6 +2431,7 @@ test("legacy reviews require recent authentication and current global Login auth
   assert.equal((await db.query("SELECT * FROM legacy_identities WHERE account_id = $1", [subject])).rowCount, 0);
   assert.equal((await db.query("SELECT password_md5 IS NOT NULL AS retained FROM legacy_claim_accounts WHERE legacy_username = 'ApproveMe'")).rows[0].retained, true);
   assert.deepEqual(await pendingWork(), beforeApproval);
+  assert.equal((await db.query("SELECT FROM legacy_claim_deliveries")).rowCount, 0);
   await db.query("ALTER TABLE legacy_review_audit DROP CONSTRAINT synthetic_failure");
   await page.goto(url);
   await decide("ApproveMe", "approved", "Verified independent records");
@@ -2438,6 +2441,8 @@ test("legacy reviews require recent authentication and current global Login auth
     [{ account_id: subject, protected_handle: "approveme" }]);
   await decide("DenyMe", "denied", "Records belong to another contributor");
   assert.match(await page.locator("main").innerText(), /0 pending[\s\S]*no pending SignPuddle claims/);
+  assert.deepEqual((await db.query("SELECT issuer, legacy_username FROM legacy_claim_deliveries")).rows,
+    [{ issuer: issuer.origin, legacy_username: "ApproveMe" }]);
   const history = await (await reviewed()).text();
   assert.match(history, /ApproveMe[\s\S]*Approved and linked/);
   assert.match(history, /DenyMe[\s\S]*Not approved/);
@@ -2991,15 +2996,15 @@ test("the staging issuer accepts only test sites with matching test destinations
   const pool = new Pool((await testPostgres(t)).config);
   t.after(() => pool.end());
   const now = () => new Date();
-  const configure = () => createIssuer("https://login-test.signwriting.org", file, pool,
+  const configure = (issuer = "https://login-test.signwriting.org") => createIssuer(issuer, file, pool,
     new Accounts(pool, now), new Profiles(pool, now));
   const client = { id: "test", secret: secret(), site: "test.signpuddle.org",
     redirectUri: "https://test.signpuddle.org/callback", postLogoutUri: "https://test.signpuddle.org/logout",
     backchannelLogoutUri: "http://127.0.0.1:3002/logout" };
   const smoke = { ...client, site: "smoke.example.test", redirectUri: "https://login-test.signwriting.org/__smoke/callback",
     postLogoutUri: "https://login-test.signwriting.org/signed-out" };
-  const register = (registration: typeof client) =>
-    writeFile(file, JSON.stringify({ jwks, cookieKeys: [secret()], clients: [registration] }), { mode: 0o600 });
+  const register = (...clients: (typeof client & { receiveClaims?: boolean })[]) =>
+    writeFile(file, JSON.stringify({ jwks, cookieKeys: [secret()], clients }), { mode: 0o600 });
   for (const valid of [client, smoke]) {
     await register(valid);
     assert.doesNotThrow(configure);
@@ -3009,6 +3014,23 @@ test("the staging issuer accepts only test sites with matching test destinations
     await register(invalid);
     assert.throws(configure, /Could not configure OIDC/);
   }
+  const production = "https://login.signwriting.org";
+  const paired = { ...client, receiveClaims: true };
+  await register(paired);
+  assert.ok(configure().deliverClaim);
+  assert.throws(() => configure(production), /Could not configure OIDC/);
+  assert.throws(() => configure("https://unpaired.example.test"), /Could not configure OIDC/);
+  await register({ ...smoke, receiveClaims: true });
+  assert.throws(configure, /Could not configure OIDC/);
+  await register(paired, { ...paired, id: "second" });
+  assert.throws(configure, /Could not configure OIDC/);
+  const live = { ...paired, site: "www.signpuddle.org", redirectUri: "https://www.signpuddle.org/callback",
+    postLogoutUri: "https://www.signpuddle.org/logout" };
+  await register(live);
+  assert.ok(configure(production).deliverClaim);
+  assert.throws(configure, /Could not configure OIDC/);
+  await register({ ...live, redirectUri: client.redirectUri });
+  assert.throws(() => configure(production), /Could not configure OIDC/);
 });
 
 async function signPuddleFixture(t: TestContext, javaScriptEnabled = false, site = "test.signpuddle.org") {
@@ -3796,3 +3818,111 @@ for (const stage of ["interaction lock", "password write"]) {
     assert.deepEqual(await partner.storedSessions(), []);
   });
 }
+
+async function claimFixture(t: TestContext) {
+  const partner = await testPartner(t);
+  const site = "signpuddle.example.test";
+  const issuer = await issuerFixture(t, partner, { site, claimReceiverCert: partner.certFile, restrictedWebRole: true });
+  await partner.register("login", issuer, "partner", site);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+  async function claim(name: string) {
+    await db.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, password_md5, recovery_email)
+      VALUES ('sp20',$1,md5('synthetic'),'private@example.test')`, [name]);
+    await page.goto(issuer.origin + "/en/connect-signpuddle");
+    await page.locator("[name=legacyUsername]").fill(name);
+    await page.locator("[name=password]").fill("synthetic");
+    await page.locator("form:has([name=password]) [type=submit]").click();
+    await page.locator("[value=confirm]").click();
+    assert.match(await page.locator("main").innerText(), /Linked/);
+  }
+  return { partner, issuer, db, claim };
+}
+
+test("a committed Account Claim delivers only signed ownership proof and records the paired receipt", async t => {
+  const { partner, issuer, db, claim } = await claimFixture(t);
+  await claim("Synthetic Ñ");
+  await until(async () => partner.claims.requests.length === 1, "Expected signed Account Claim");
+  const key = await importJWK({ kty: "RSA", alg: "RS256", n: issuer.jwk.n, e: issuer.jwk.e });
+  const { payload } = await jwtVerify(partner.claims.requests[0], key, {
+    issuer: issuer.origin, audience: partner.origin + "/account-claims", typ: "account-claim+jwt", algorithms: ["RS256"],
+  });
+  await until(async () => (await db.query("SELECT FROM legacy_claim_deliveries WHERE acknowledged_at IS NOT NULL")).rowCount === 1,
+    "Expected a committed receipt");
+  const { rows: [row] } = await db.query("SELECT claim_id FROM legacy_claim_deliveries");
+  assert.deepEqual(payload, {
+    iss: issuer.origin, sub: subject, aud: partner.origin + "/account-claims", client_id: "partner",
+    source: "sp20", legacy_username: "Synthetic Ñ", claim_id: row.claim_id, iat: payload.iat, exp: payload.iat! + 60,
+  });
+  assert.equal((await db.query("SELECT FROM site_grants")).rowCount, 0);
+});
+
+test("a receipt for one exact name cannot acknowledge another claim by the same subject", async t => {
+  const { partner, issuer, db, claim } = await claimFixture(t);
+  await claim("River");
+  const confirmed = async () => (await db.query(`SELECT legacy_username FROM legacy_claim_deliveries
+    WHERE acknowledged_at IS NOT NULL ORDER BY legacy_username`)).rows.map(row => row.legacy_username);
+  await until(async () => (await confirmed()).length === 1, "First receipt missing");
+  partner.claims.delivery.receipt = createHmac("sha256", issuer.clientSecret)
+    .update("account-claim-accepted:" + partner.claims.requests[0]).digest("base64url");
+  await claim("river");
+  await until(async () => (await partner.pool.query("SELECT FROM received_claims")).rowCount === 2, "Second claim missing");
+  partner.claims.delivery.receipt = undefined;
+  await claim("Stream");
+  await until(async () => (await confirmed()).includes("Stream"), "Third receipt missing");
+  assert.deepEqual(await confirmed(), ["River", "Stream"]);
+  assert.deepEqual((await db.query(`SELECT legacy_username FROM legacy_claim_deliveries
+    WHERE acknowledged_at IS NULL`)).rows, [{ legacy_username: "river" }]);
+  assert.deepEqual((await partner.pool.query(`SELECT legacy_username FROM received_claims
+    WHERE issuer = $1 AND subject = $2 ORDER BY legacy_username`, [issuer.origin, subject])).rows,
+    [{ legacy_username: "River" }, { legacy_username: "Stream" }, { legacy_username: "river" }]);
+  assert.equal((await db.query("SELECT FROM site_grants")).rowCount, 0);
+});
+
+test("the paired receiver rejects invalid Account Claims and accepts concurrent repeats once", async t => {
+  const partner = await testPartner(t);
+  const site = "signpuddle.example.test";
+  const issuer = await issuerFixture(t, partner, { site, claimReceiverCert: partner.certFile });
+  await partner.register("login", issuer, "partner", site);
+  const other = await issuerFixture(t, partner, { host: "127.0.0.2" });
+  await partner.register("other", other);
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    iss: issuer.origin, sub: subject, aud: partner.origin + "/account-claims", client_id: "partner",
+    source: "sp20", legacy_username: " River ", claim_id: "cf17b66c-e31c-4f24-9a28-738ee4df0a9b", iat: now, exp: now + 60,
+  };
+  const sign = async (changes: JWTPayload, jwk = issuer.jwk, typ = "account-claim+jwt") =>
+    new SignJWT({ ...payload, ...changes }).setProtectedHeader({ alg: "RS256", kid: jwk.kid, typ }).sign(await importJWK(jwk));
+  const submit = (body: string) => partner.request("/account-claims", {
+    method: "POST", headers: { "Content-Type": "application/jwt" }, body,
+  });
+  const valid = await sign({});
+  const altered = valid.replace(valid.split(".")[1], Buffer.from(JSON.stringify({ ...payload, legacy_username: "River" })).toString("base64url"));
+  for (const token of [
+    altered, await sign({ iss: other.origin }), await sign({ iss: other.origin }, other.jwk),
+    await sign({ aud: other.origin }), await sign({ aud: [payload.aud, other.origin] }), await sign({ client_id: "other" }),
+    await sign({ iat: now - 60, exp: now }), await sign({ iat: now + 300, exp: now + 360 }),
+    await sign({ exp: now + 600 }), await sign({ source: "other" }), await sign({ sub: email }),
+    await sign({ claim_id: "" }), await sign({ legacy_username: "" }), await sign({}, issuer.jwk, "logout+jwt"),
+  ]) {
+    const rejected = await submit(token);
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.headers.has("SignPuddle-Claim-Receipt"), false);
+  }
+  const received = async () => (await partner.pool.query("SELECT * FROM received_claims")).rows;
+  assert.deepEqual(await received(), []);
+  const replies = await Promise.all([submit(valid), submit(valid)]);
+  assert.deepEqual(replies.map(reply => reply.status), [204, 204]);
+  assert.ok(replies[0].headers.get("SignPuddle-Claim-Receipt"));
+  assert.equal(replies[1].headers.get("SignPuddle-Claim-Receipt"), replies[0].headers.get("SignPuddle-Claim-Receipt"));
+  assert.equal((await submit(await sign({ legacy_username: "River" }))).status, 409);
+  assert.equal((await submit(await sign({ sub: "11111111-1111-4111-8111-111111111111" }))).status, 409);
+  assert.equal((await submit(await sign({ claim_id: "22222222-2222-4222-8222-222222222222" }))).status, 409);
+  assert.deepEqual(await received(), [{ issuer: issuer.origin, subject, source: "sp20", legacy_username: " River ",
+    claim_id: payload.claim_id }]);
+});

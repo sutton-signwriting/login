@@ -1,3 +1,4 @@
+import { claimDelivery } from "./claim-delivery.js";
 import { entryContext } from "./signpuddle.js";
 import { stagingHost, stagingPartnerOrigin } from "./staging.js";
 import { randomBytes } from "node:crypto";
@@ -38,6 +39,7 @@ interface Registration {
   postLogoutUri: string;
   backchannelLogoutUri: string;
   allowRenewal?: boolean;
+  receiveClaims?: boolean;
 }
 
 interface IssuerFile {
@@ -80,6 +82,8 @@ export function createIssuer(origin: string, file: string, pool: Pool, accounts:
 
 function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFile,
   pool: Pool, accounts: Accounts, profiles: Profiles) {
+  const [receiver, extra] = clients.filter(client => client.receiveClaims === true);
+  if (extra) throw Error("Only one SignPuddle claim receiver is allowed.");
   const policy = interactionPolicy.base();
   for (const prompt of policy) {
     const details = prompt.details;
@@ -245,6 +249,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
   return {
     provider,
     deliver: () => deliveries.deliver(provider),
+    deliverClaim: receiver && claimDelivery(pool, origin, jwks.keys[0], receiver),
     publishRegisteredSites: () => pool.query(`INSERT INTO oidc_registered_sites (singleton, sites) VALUES (true, $1)
       ON CONFLICT (singleton) DO UPDATE SET sites = EXCLUDED.sites`, [[...new Set([new URL(origin).hostname, ...clients.map(client => client.site)])]]),
   };

@@ -90,6 +90,7 @@ test("without a mailbox only the proving holder can confirm once before cancella
   const receipt = await decide(canceled, "cancel");
   assert.equal(receipt.status, 200);
   assert.match(await receipt.text(), /Link canceled/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_deliveries")).rowCount, 0);
   assert.equal((await decide(canceled)).status, 409);
   const expired = await prove();
   f.advance(5 * 60_000);
@@ -367,6 +368,7 @@ test("failed proof preserves the hash and offers help without opening a case", a
     assert.doesNotMatch(html, /incorrect|synthetic legacy secret/);
   }
   await claim(username, "incorrect again");
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_deliveries")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT password_md5 FROM legacy_claim_accounts")).rows[0].password_md5, syntheticHash(password));
   assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
@@ -430,6 +432,7 @@ test("a failure to clear the legacy hash rolls back ownership so the claim can b
   await f.pool.query("ALTER TABLE legacy_claim_accounts ADD CONSTRAINT synthetic_failure CHECK (password_md5 IS NOT NULL)");
   const claim = await prepareConfirmation(f, session, fields.legacyUsername, fields.password);
   assert.equal((await claim()).status, 503);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_deliveries")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT password_md5 FROM legacy_claim_accounts")).rows[0].password_md5, syntheticHash(fields.password));
   await f.pool.query("ALTER TABLE legacy_claim_accounts DROP CONSTRAINT synthetic_failure");
@@ -894,11 +897,15 @@ test("after a failed write the same review can link all names with one handle pe
   assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT FROM legacy_claim_accounts WHERE password_md5 = $1", [syntheticHash("original")])).rowCount, 3);
   await f.pool.query("ALTER TABLE legacy_identities DROP CONSTRAINT fail_last");
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_deliveries")).rowCount, 0);
   const receipt = await (await decide()).text();
   assert.match(receipt, /Linked <bdi>Blue Lake[\s\S]*does not match the handle format/);
   assert.match(receipt, /Linked <bdi>River[\s\S]*@river/);
   assert.match(receipt, /Linked <bdi>river[\s\S]*shares your protected handle/);
   assert.match(await identities(f, session), /SignPuddle 2 accounts \(3\)/);
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username FROM legacy_claim_deliveries
+    WHERE issuer = 'https://login.example.test' AND acknowledged_at IS NULL ORDER BY legacy_username`)).rows,
+    [{ legacy_username: "Blue Lake" }, { legacy_username: "River" }, { legacy_username: "river" }]);
 });
 
 test("review refuses shifted rows and confirmation reports changed membership alongside valid choices", async t => {
