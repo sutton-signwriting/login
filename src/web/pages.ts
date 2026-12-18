@@ -56,9 +56,11 @@ export function createPages(places: Places, directory: Directory, activityMap: A
     pages.use(base, accountPages(locale.bcp47, messages, fields => {
       const home = fields.pagePath === "/account" && !fields.problem;
       const logout = fields.pagePath === "/logout" && !fields.problem;
+      const recovery = fields.pagePath === "/recovery-review" || fields.pagePath === "/verify-recovery-mailbox";
       const template = fields.credentials ? "login.njk"
         : fields.pagePath === "/forgot-password" ? "forgot-password.njk"
         : fields.pagePath === "/verify" ? "verify.njk"
+        : recovery ? "lost-mailbox.njk"
         : logout ? "provider-logout.njk"
         : home ? "shortcuts.njk" : "account.njk";
       return templates.render(template, { ...context, ...fields });

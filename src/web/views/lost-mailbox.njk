@@ -1,0 +1,41 @@
+{% extends "orbit.njk" %}
+{% if token %}{% set localeQuery = "?token=" + token %}{% endif %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+{% endblock %}
+{% block card %}
+  <main>
+    <h1>{{ title }}</h1>
+    {% if notice %}
+      <p role="status">{{ notice }}</p>
+    {% else %}
+      {% set intake = pagePath == "/recovery-review" %}
+      <p>{{ messages.reviewIntro if intake else messages.recoveryMailboxIntro }}</p>
+      {% if problem or error %}
+        <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
+      {% endif %}
+      {% if not problem %}
+        <form method="post" action="{{ base }}{{ pagePath }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          {% if intake %}
+            <div class="field">
+              <label for="email">{{ messages.previousEmail }}</label>
+              <input id="email" name="email" type="email" dir="ltr" value="{{ email }}" spellcheck="false" required>
+            </div>
+            <div class="field">
+              <label for="contact-email">{{ messages.contactEmail }}</label>
+              <input id="contact-email" name="contactEmail" type="email" dir="ltr" value="{{ contact }}" autocomplete="email" spellcheck="false" required>
+            </div>
+          {% else %}
+            <input type="hidden" name="token" value="{{ token }}">
+          {% endif %}
+          <button type="submit">{{ title }}</button>
+        </form>
+      {% endif %}
+    {% endif %}
+    <nav>
+      <a href="{{ base }}/login">{{ messages.login }}</a>
+      <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
+    </nav>
+  </main>
+{% endblock %}

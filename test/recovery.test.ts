@@ -294,6 +294,27 @@ test("Orbit supports correction and resend in Portuguese and password controls i
   }
 });
 
+test("Orbit offers localized lost-mailbox intake without JavaScript", async t => {
+  await using f = await accountFixture(t);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+    await page.goto(f.origin + "/pt-BR/forgot-password");
+    await page.getByRole("link", { name: "Perdi a senha e o acesso ao meu e-mail" }).click();
+    assert.ok(await page.locator('link[href="/assets/orbit/orbit.css"]').count());
+    const previous = page.getByLabel("E-mail de acesso anterior");
+    const contact = page.getByLabel("E-mail para contato");
+    await previous.fill("previous@example.test");
+    await contact.fill("contact@example.test");
+    await page.getByRole("button", { name: "Solicitar análise para recuperar a conta" }).click();
+    assert.equal(await page.getByRole("status").innerText(), "Seu pedido foi registrado para análise.");
+    await page.getByRole("link", { name: "Entrar" }).click();
+    assert.equal(new URL(page.url()).pathname, "/pt-BR/login");
+  } finally {
+    await browser.close();
+  }
+});
+
 test("a holder can reset, change address, and find manual review in forms without JavaScript", async t => {
   await using f = await accountFixture(t);
   await register(f);

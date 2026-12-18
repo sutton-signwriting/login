@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { chromium } from "playwright";
 import { test } from "node:test";
 import { accountFixture, verificationLink } from "./support/accounts.js";
 import { operatorFixture } from "./support/operator.js";
@@ -39,7 +40,21 @@ test("only an operator can resolve established ownership after the replacement m
   run("refused", "resolve", active);
   const before = await f.post("login", { email: original, password });
   assert.equal(before.status, 303);
-  assert.equal((await f.post("verify-recovery-mailbox", { token })).status, 200);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ javaScriptEnabled: true, viewport: { width: 390, height: 844 } });
+    await page.goto(f.origin + "/en/verify-recovery-mailbox?token=" + token);
+    await page.locator("body > details summary").click();
+    await page.locator('a[lang="ar"]').click();
+    assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
+    await page.getByRole("button", { name: "تأكيد البريد الإلكتروني للاسترداد" }).click();
+    assert.match(await page.getByRole("status").innerText(), /سُجّل تأكيد بريدك الإلكتروني/);
+    await page.getByRole("link", { name: "تسجيل الدخول" }).click();
+    assert.equal(new URL(page.url()).pathname, "/ar/login");
+  } finally {
+    await browser.close();
+  }
+  assert.equal((await f.post("login", { email: original, password })).status, 303);
   const web = await f.post("admin/recovery/resolve", { case_id: active, token }, undefined, session);
   assert.ok([403, 404].includes(web.status));
   assert.equal((await f.post("login", { email: replacement, password })).status, 401);
