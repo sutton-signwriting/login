@@ -575,6 +575,13 @@ test("Security shows the active and pending Verified Email until the proof expir
   assert.doesNotMatch(await unsupported.text(), /owner@example\.test/);
   await f.post("change-email", { email: " New@Example.Test ", password: original }, undefined, cookie);
   assert.match(await read(), /Pending email[^@]*new@example\.test/);
+  const invalid = await f.post("change-email", { email: "missing-domain@", password: original }, undefined, cookie);
+  assert.equal(invalid.status, 422);
+  const feedback = await invalid.text();
+  assert.match(feedback, /value="missing-domain@"/);
+  assert.doesNotMatch(feedback, /synthetic original password/);
+  assert.match(await read(), /Pending email[^@]*new@example\.test/);
+  assert.equal(f.mailbox.length, 2);
   f.advance(20 * 60_000);
   assert.doesNotMatch(await read(), /new@example\.test/);
 });
