@@ -575,7 +575,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
         }, locationSubmitted && !!options);
         if (failure === "stale") return response.redirect(303, signInPath(base, request.path));
         if (failure) return editProfile(request, response.status(422), fields, current, options, {
-          error: messages[failure], linkLegacy: failure === "historicalHandle",
+          error: messages[failure === "unclaimedCollision" ? "handleCollision" : failure],
+          linkLegacy: failure === "historicalHandle" || failure === "unclaimedCollision",
         });
         if (onboarding || resumeInteraction(request)) return response.redirect(303, afterProfile(request));
         response.cookie(savedCookie, savedMarker(request), {

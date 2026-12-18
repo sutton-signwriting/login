@@ -34,6 +34,16 @@ export function sharedProfile(profile: ProfileFields) {
 // Earlier forms accepted arbitrary names. Leave uncertain matches for the holder to resolve.
 const previousNames = new Map([["ASL", "ase"], ["Libras", "bzs"]]);
 
+interface HandleOwnership {
+  collision: boolean;
+  linked: boolean;
+  owner: string | null;
+}
+
+function needsHandleReview({ collision, linked, owner }: HandleOwnership) {
+  return collision || (linked && !owner);
+}
+
 export class Profiles {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
 
@@ -54,7 +64,7 @@ export class Profiles {
       legacy_username: string; protected_handle: string | null; owner: string | null; collision: boolean;
     }>(`
       SELECT i.legacy_username, i.protected_handle, winner.account_id AS owner,
-        EXISTS (SELECT FROM historical_handle_collisions WHERE username = i.protected_handle) AS collision
+        EXISTS (SELECT FROM historical_handle_collisions WHERE username = lower(i.legacy_username)) AS collision
       FROM legacy_identities i LEFT JOIN legacy_identities winner ON winner.protected_handle = lower(i.legacy_username)
       WHERE i.source = 'sp20' AND i.account_id = $1 ORDER BY i.legacy_username
     `, [accountId]);
@@ -63,7 +73,7 @@ export class Profiles {
       let reason;
       if (error === "invalidHandle") reason = "incompatibleName";
       else if (error) reason = error;
-      else if (collision || !owner) reason = "handleCollision";
+      else if (needsHandleReview({ collision, owner, linked: true })) reason = "handleCollision";
       else if (!protected_handle) reason = owner === accountId ? "sameHandle" : "caseConflict";
       return { spelling: legacy_username, handle: protected_handle, reason };
     });
@@ -89,18 +99,21 @@ export class Profiles {
         }
         if (!await lockLiveSession(db, token, accountId, this.now)) return "stale";
         if (selecting) {
-          const { rows: [selection] } = await db.query(`
+          const { rows: [selection] } = await db.query<HandleOwnership & {
+            ready: boolean; unclaimed: boolean;
+          }>(`
             SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready,
-              EXISTS (SELECT FROM historical_handle_names WHERE folded = $1) AS reserved,
               EXISTS (SELECT FROM historical_handle_collisions WHERE username = $1) AS collision,
-              EXISTS (SELECT FROM historical_handle_names JOIN legacy_identities USING (legacy_username)
-                WHERE source = 'sp20' AND folded = $1) AS linked,
-              (SELECT account_id FROM legacy_identities WHERE protected_handle = $1) AS owner
+              (SELECT account_id FROM legacy_identities WHERE protected_handle = $1) AS owner,
+              count(i.account_id) > 0 AS linked, count(*) > count(i.account_id) AS unclaimed
+            FROM historical_handle_names h LEFT JOIN legacy_identities i
+              ON i.source = 'sp20' AND i.legacy_username = h.legacy_username
+            WHERE h.folded = $1
           `, [fields.username]);
           if (!selection.ready) return "handlesClosed";
-          if (selection.collision || (selection.linked && !selection.owner)) return "handleCollision";
+          if (needsHandleReview(selection)) return selection.unclaimed ? "unclaimedCollision" : "handleCollision";
           if (selection.owner && selection.owner !== accountId) return "handleInUse";
-          if (selection.reserved && !selection.owner) return "historicalHandle";
+          if (selection.unclaimed && !selection.owner) return "historicalHandle";
         }
         await db.query(`
           UPDATE global_accounts SET username = $2, display_name = $3, signwriting_name = $4,

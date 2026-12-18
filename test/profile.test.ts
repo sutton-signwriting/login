@@ -296,6 +296,14 @@ test("historical reservations flag exact collisions for administrators without r
   assert.deepEqual(collisions.rows, [{ ...holder, legacy_username: "RIVER" }, { ...holder, legacy_username: "River" }]);
   const form = await fetch(f.origin + "/en/profile?edit=1", { headers: { cookie } });
   assert.match(await form.text(), /administrator/);
+  const other = await f.register("other@example.test", "synthetic profile password");
+  const denied = await f.post("profile", { action: "save", preferred_locale: "en", username: "River" }, undefined, other);
+  assert.equal(denied.status, 422);
+  assert.match(await denied.text(), /role="alert".*administrator.*href="\/en\/connect-signpuddle"/);
+  assert.deepEqual((await f.pool.query("SELECT verified_email, username FROM global_accounts ORDER BY verified_email")).rows, [
+    { verified_email: "existing@example.test", username: "river" },
+    { verified_email: "other@example.test", username: null },
+  ]);
   assert.equal((await save("river")).status, 303);
   const summary = await fetch(f.origin + "/en/profile", { headers: { cookie } });
   assert.match(await summary.text(), /Existing writer[\s\S]*@river/);
@@ -377,6 +385,8 @@ for (const javaScript of [false, true]) {
     const failure = await denied.text();
     assert.match(failure, /This handle is already in use/);
     assert.doesNotMatch(failure, /North-2|@river/);
+    const otherProfile = await fetch(f.origin + "/en/profile", { headers: { cookie: other } });
+    assert.doesNotMatch(await otherProfile.text(), /@river|North-2/i);
     await choose("Limpar nome de usuário").click();
     await saveAndEdit("");
     await input.fill("Outra");
@@ -405,14 +415,14 @@ test("handle explanations preserve exact linked spellings and keep other identit
   await f.register("other@example.test", "synthetic profile password");
   await f.pool.query(`
     INSERT INTO legacy_claim_accounts (source, legacy_username)
-      VALUES ('sp20', 'River'), ('sp20', 'RIVER'), ('sp20', ' Old & New '), ('sp20', 'Admin'), ('sp20', 'Lake');
+      VALUES ('sp20', 'River'), ('sp20', 'RIVER'), ('sp20', ' Old & New '), ('sp20', 'Admin'), ('sp20', 'Lake'), ('sp20', 'LAKE');
     INSERT INTO legacy_identities (source, legacy_username, account_id, protected_handle)
       SELECT source, legacy_username, account_id, CASE WHEN legacy_username = 'River' THEN 'river'
         WHEN legacy_username = 'Lake' THEN 'lake' END
       FROM legacy_claim_accounts JOIN global_accounts
         ON verified_email = CASE WHEN legacy_username = 'River' THEN 'other@example.test' ELSE 'holder@example.test' END;
     UPDATE global_accounts SET username = 'lake' WHERE verified_email = 'other@example.test';
-    SELECT reconcile_handles(ARRAY['River', 'RIVER', ' Old & New ', 'Admin', 'Lake']);
+    SELECT reconcile_handles(ARRAY['River', 'RIVER', ' Old & New ', 'Admin', 'Lake', 'LAKE']);
   `);
   const read = async () => (await fetch(f.origin + "/en/profile?edit=1", { headers: { cookie: holder } })).text();
   const html = await read();
@@ -421,10 +431,15 @@ test("handle explanations preserve exact linked spellings and keep other identit
   assert.match(html, / Old &amp; New <.*format/);
   assert.match(html, /Admin<.*reserved/);
   assert.match(html, /Lake<.*administrator/);
+  assert.match(html, /LAKE<.*administrator/);
   const denied = await f.post("profile", { action: "save", preferred_locale: "en", username: "LAKE" }, undefined, holder);
   assert.equal(denied.status, 422);
   assert.match(await denied.text(), /role="alert".*administrator/);
   assert.deepEqual((await f.pool.query("SELECT verified_email FROM global_accounts WHERE username = 'lake'")).rows,
     [{ verified_email: "other@example.test" }]);
   assert.match(await read(), /Lake<.*administrator/);
+  await f.pool.query("UPDATE global_accounts SET username = NULL WHERE username = 'lake'");
+  const available = await read();
+  assert.match(available, /LAKE<.*shares your protected handle/);
+  assert.equal(available.match(/value="handle:lake"/g)?.length, 1);
 });

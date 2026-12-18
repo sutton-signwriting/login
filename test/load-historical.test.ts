@@ -118,7 +118,8 @@ test("reruns after a claim preserve its owner and cleared proof, rejecting confl
   for (const schema of ["site-grants", "operator", "directory", "activity-telemetry"]) {
     await f.pool.query(await readFile(`db/${schema}.sql`, "utf8"));
   }
-  await f.pool.query(`GRANT ALL ON legacy_claim_accounts, handle_reconciliation TO login_web;
+  await f.pool.query(`REVOKE SELECT ON historical_handle_collisions FROM login_web;
+    GRANT ALL ON legacy_claim_accounts, handle_reconciliation TO login_web;
     GRANT EXECUTE ON FUNCTION reconcile_handles(text[]) TO login_web`);
   f.psql(["-v", "web_role=login_web", "-f", "db/web-role.sql"]);
   assert.deepEqual((await f.pool.query(`SELECT
@@ -130,6 +131,8 @@ test("reruns after a claim preserve its owner and cleared proof, rejecting confl
   await f.pool.query("UPDATE global_accounts SET username = 'alone'");
   const first = f.load();
   assert.equal(JSON.parse(first.stdout).activeCollisions, 1);
+  const profile = await fetch(f.origin + "/en/profile", { headers: { cookie: session } });
+  assert.match(await profile.text(), /administrator/);
   const claim = await f.post("connect-signpuddle", { legacyUsername: "River", password }, undefined, session);
   assert.equal(claim.status, 303);
   const repeat = JSON.parse(f.load().stdout);

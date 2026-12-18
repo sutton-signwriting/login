@@ -118,7 +118,11 @@ test("upgrading protects earlier owners and leaves competing historical owners f
   assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, names.length);
   const save = (username: string) => f.post("profile", { action: "save", preferred_locale: "en", username }, undefined, earlier);
   assert.equal((await save("River")).status, 303);
-  assert.equal((await save("Bird")).status, 422);
+  const disputed = await save("Bird");
+  assert.equal(disputed.status, 422);
+  const explanation = await disputed.text();
+  assert.match(explanation, /role="alert".*administrator/);
+  assert.doesNotMatch(explanation, /href="\/en\/connect-signpuddle"/);
   assert.deepEqual((await f.pool.query(`SELECT verified_email, username FROM global_accounts ORDER BY verified_email`)).rows, [
     { verified_email: "earlier@example.test", username: "river" },
     { verified_email: "later@example.test", username: null },
