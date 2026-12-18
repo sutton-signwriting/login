@@ -259,6 +259,23 @@ CREATE TABLE IF NOT EXISTS legacy_review_audit (
 );
 CREATE INDEX IF NOT EXISTS legacy_review_history ON legacy_review_audit (case_id, event_id DESC);
 
+CREATE TABLE IF NOT EXISTS legacy_email_declines (
+  source text NOT NULL,
+  legacy_username text COLLATE "C" NOT NULL,
+  account_id uuid NOT NULL REFERENCES global_accounts ON DELETE CASCADE,
+  PRIMARY KEY (source, legacy_username, account_id),
+  FOREIGN KEY (source, legacy_username) REFERENCES legacy_claim_accounts ON DELETE CASCADE
+);
+
+-- Only the latest review in each signed-in session can be confirmed.
+CREATE TABLE IF NOT EXISTS legacy_email_selections (
+  session_hash bytea PRIMARY KEY REFERENCES account_sessions (token_hash) ON DELETE CASCADE,
+  selection_hash bytea NOT NULL,
+  mailbox text COLLATE "C" NOT NULL,
+  choices jsonb NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS legacy_password_proofs (
   token_hash bytea PRIMARY KEY,
   source text NOT NULL,

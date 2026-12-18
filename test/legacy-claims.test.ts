@@ -510,7 +510,7 @@ test("an unshared legacy mailbox proves only its named username for the authenti
   assert.equal((await f.pool.query("SELECT * FROM legacy_recovery_tokens")).rowCount, 0);
 });
 
-test("shared mailboxes, missing proof and competing claimants enter review without linking", async t => {
+test("shared mailboxes receive proof while missing proof and competing claimants enter review", async t => {
   await using f = await accountFixture(t, false, prepareLegacyWebRole);
   const claimant = await registerHolder(f, "claimant@example.test");
   const other = await registerHolder(f, "other@example.test");
@@ -522,17 +522,18 @@ test("shared mailboxes, missing proof and competing claimants enter review witho
     f.post("recover-signpuddle", { legacyUsername, ...extra }, undefined, session);
   const evidence = "I can identify my synthetic contribution.";
   for (const name of ["Shared A", "No mailbox"]) assert.equal((await recover(name, claimant, { evidence })).status, 303);
+  assert.equal(f.mailbox[2]?.to, "shared@example.test");
   await recover("Inaccessible", claimant, { action: "review", evidence });
   await recover("Disputed", claimant);
-  await f.waitForMail(3);
-  const disputedToken = verificationLink(f.mailbox[2]).searchParams.get("token")!;
+  await f.waitForMail(4);
+  const disputedToken = verificationLink(f.mailbox[3]).searchParams.get("token")!;
   await recover("Disputed", other, { evidence });
   await f.post("verify-signpuddle", { token: disputedToken }, undefined, claimant);
-  assert.equal(f.mailbox.length, 3);
+  assert.equal(f.mailbox.length, 4);
   assert.deepEqual((await f.pool.query(`SELECT legacy_username, evidence FROM legacy_claim_requests
     ORDER BY legacy_username, evidence`)).rows,
   [{ legacy_username: "Disputed", evidence: "" }, { legacy_username: "Disputed", evidence },
-    { legacy_username: "Inaccessible", evidence }, { legacy_username: "No mailbox", evidence }, { legacy_username: "Shared A", evidence }]);
+    { legacy_username: "Inaccessible", evidence }, { legacy_username: "No mailbox", evidence }]);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT * FROM legacy_claim_accounts WHERE password_md5 IS NULL")).rowCount, 0);
 });
@@ -602,7 +603,7 @@ test("redemption rechecks mailbox eligibility and keeps legacy and reset proofs 
   assert.equal(rejected.status, 422);
   assert.match(await rejected.text(), /expired or already used/);
   assert.equal((await f.post("login", { email, password: "replacement password" })).status, 401);
-  await seed(f, "Later import", "synthetic second password");
+  await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = 'changed@example.test'");
   await f.post("verify-signpuddle", { token }, undefined, session);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_claim_requests")).rows, [{ legacy_username: "Original" }]);
@@ -625,7 +626,7 @@ test("a mailbox dispute preserves newer evidence on an existing case and invalid
   assert.notEqual(after.revision, before.revision);
 });
 
-test("mailbox redemption during an import waits for the shared address to become visible", async t => {
+test("mailbox redemption after a concurrent import links only the requested name on a shared address", async t => {
   await using f = await accountFixture(t, false, prepareLegacyWebRole);
   const session = await registerHolder(f, "claimant@example.test");
   await seed(f, "Existing", "synthetic");
@@ -647,8 +648,8 @@ test("mailbox redemption during an import waits for the shared address to become
     }
     await importer.query("COMMIT");
     assert.equal((await redemption).status, 303);
-    assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
-    assert.equal((await f.pool.query("SELECT * FROM legacy_claim_requests")).rowCount, 1);
+    assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_identities")).rows, [{ legacy_username: "Existing" }]);
+    assert.equal((await f.pool.query("SELECT * FROM legacy_claim_requests")).rowCount, 0);
   } finally {
     await importer.query("ROLLBACK");
     importer.release();
@@ -768,4 +769,240 @@ test("Linked identities keeps assistance selected and safe fields intact after v
   const html = await tooLong.text();
   assert.match(html, /value="Brook"[\s\S]*Request manual review/);
   assert.doesNotMatch(html, /Send a recovery link|x{1001}/);
+});
+
+async function identities(f: Fixture, cookie: string) {
+  const response = await fetch(f.origin + "/en/" + route, { headers: { cookie }, redirect: "manual" });
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  return response.text();
+}
+
+test("only the Verified Email holder sees exact unclaimed SignPuddle 2 matches", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const other = await registerHolder(f, "other@example.test");
+  await f.pool.query(`INSERT INTO legacy_claim_accounts (source, legacy_username, recovery_email) VALUES
+    ('sp20', 'River', E'\\tSHARED@EXAMPLE.TEST '), ('sp20', 'RIVER', 'another@example.test'),
+    ('sp20', 'Owned', 'shared@example.test'), ('other', 'Foreign', 'shared@example.test');
+    INSERT INTO legacy_identities SELECT 'sp20', 'Owned', account_id FROM global_accounts`);
+  const pending = await f.startRegistration("shared@example.test");
+  assert.doesNotMatch(await identities(f, pending.registration) + await identities(f, other), /River|RIVER|Foreign/);
+  const verified = await pending.submit({ code: pending.code });
+  const page = await identities(f, verified.headers.getSetCookie()[0].split(";")[0]);
+  assert.match(page, /River[\s\S]*>Link<[\s\S]*>Not mine</);
+  assert.doesNotMatch(page, /RIVER|Owned|Foreign|@example.test/);
+});
+
+function matchField(html: string, field: string) {
+  const match = html.match(new RegExp('name="' + field + '" value="([a-f0-9]+)"'));
+  assert.ok(match, "Missing " + field);
+  return match[1];
+}
+
+async function reviewMatches(f: Fixture, session: string, choices: Record<string, string>) {
+  const version = matchField(await identities(f, session), "version");
+  const review = await f.post(route, { action: "reviewMatches", version, ...choices }, undefined, session);
+  assert.equal(review.status, 200);
+  const summary = await review.text();
+  const selection = matchField(summary, "selection");
+  const decide = (action = "confirmMatches", cookie = session) =>
+    f.post(route, { action, selection }, undefined, cookie);
+  return { summary, decide };
+}
+
+test("a single email match requires review and cancellation invalidates that confirmation", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  await seed(f, "River", "old password");
+  const { summary, decide } = await reviewMatches(f, session, { choice1: "link" });
+  assert.match(summary, /Link <bdi>River<\/bdi>[\s\S]*Confirm choices/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+  assert.equal((await decide("cancelMatches")).status, 303);
+  assert.equal((await decide()).status, 409);
+  assert.match(await identities(f, session), /No SignPuddle 2 accounts linked yet/);
+});
+
+test("a partial claim links only Mine, remembers declines and leaves undecided names available", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  for (const name of ["Brook", "Lake", "River"]) await seed(f, name, "synthetic");
+  const { summary, decide } = await reviewMatches(f, session, { choice1: "link", choice2: "decline" });
+  assert.match(summary, /Link <bdi>Brook<\/bdi>[\s\S]*Not mine <bdi>Lake<\/bdi>[\s\S]*Decide later <bdi>River/);
+  const result = await decide();
+  assert.equal(result.status, 200);
+  const html = await result.text();
+  assert.match(html, /Linked <bdi>Brook<\/bdi>[\s\S]*@brook/);
+  assert.match(html, /Declined <bdi>Lake<\/bdi>/);
+  assert.match(html, /Still unclaimed <bdi>River<\/bdi>/);
+  assert.match(await identities(f, session), /Lake<\/bdi>[^<]*Previously declined/);
+  assert.equal((await decide()).status, 409);
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username, password_md5, protected_handle
+    FROM legacy_claim_accounts LEFT JOIN legacy_identities USING (source, legacy_username) ORDER BY legacy_username`)).rows, [
+    { legacy_username: "Brook", password_md5: null, protected_handle: "brook" },
+    { legacy_username: "Lake", password_md5: syntheticHash("synthetic"), protected_handle: null },
+    { legacy_username: "River", password_md5: syntheticHash("synthetic"), protected_handle: null },
+  ]);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
+});
+
+test("a decline-only decision belongs to the holder and can be reconsidered", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  const other = await registerHolder(f, "other@example.test");
+  await seed(f, "River", "original");
+  const decline = await reviewMatches(f, session, { choice1: "decline" });
+  assert.match(await (await decline.decide()).text(), /Declined <bdi>River/);
+  assert.match(await identities(f, session), /Previously declined/);
+  await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = 'other@example.test'");
+  const fresh = await identities(f, other);
+  assert.match(fresh, /River/);
+  assert.doesNotMatch(fresh, /Previously declined/);
+  await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = 'shared@example.test'");
+  const reconsider = await reviewMatches(f, session, { choice1: "link" });
+  const denied = await reconsider.decide("confirmMatches", other);
+  assert.equal(denied.status, 409);
+  assert.doesNotMatch(await denied.text(), /River/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+  assert.match(await (await reconsider.decide()).text(), /Linked <bdi>River[\s\S]*@river/);
+  const linked = await identities(f, session);
+  assert.match(linked, /SignPuddle 2 accounts \(1\)/);
+  assert.doesNotMatch(linked, /Previously declined|Not mine/);
+});
+
+test("after a failed write the same review can link all names with one handle per spelling group", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  for (const name of ["Blue Lake", "River", "river"]) await seed(f, name, "original");
+  const { decide } = await reviewMatches(f, session, { choice1: "link", choice2: "link", choice3: "link" });
+  await f.pool.query("ALTER TABLE legacy_identities ADD CONSTRAINT fail_last CHECK (legacy_username <> 'river')");
+  const failure = await decide();
+  assert.equal(failure.status, 503);
+  assert.match(await failure.text(), /temporarily unavailable/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_accounts WHERE password_md5 = $1", [syntheticHash("original")])).rowCount, 3);
+  await f.pool.query("ALTER TABLE legacy_identities DROP CONSTRAINT fail_last");
+  const receipt = await (await decide()).text();
+  assert.match(receipt, /Linked <bdi>Blue Lake[\s\S]*does not match the handle format/);
+  assert.match(receipt, /Linked <bdi>River[\s\S]*@river/);
+  assert.match(receipt, /Linked <bdi>river[\s\S]*shares your protected handle/);
+  assert.match(await identities(f, session), /SignPuddle 2 accounts \(3\)/);
+});
+
+test("review refuses shifted rows and confirmation reports changed membership alongside valid choices", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  await seed(f, "River", "old");
+  const version = matchField(await identities(f, session), "version");
+  await seed(f, "Brook", "old");
+  const stale = await f.post(route, { action: "reviewMatches", version, choice1: "link" }, undefined, session);
+  assert.equal(stale.status, 409);
+  assert.doesNotMatch(await stale.text(), /Brook/);
+  await seed(f, "Lake", "old");
+  const { decide } = await reviewMatches(f, session, { choice1: "link", choice2: "decline", choice3: "link" });
+  await seed(f, "New match", "old");
+  await withBarrier(f, "UPDATE legacy_claim_accounts SET recovery_email = 'other@example.test' WHERE legacy_username IN ('Brook', 'Lake')", async barrier => {
+    const submit = decide();
+    await waitForBlockedWrites(barrier, 1);
+    await barrier.query("COMMIT");
+    const receipt = await (await submit).text();
+    assert.match(receipt, /No longer available <bdi>Brook/);
+    assert.match(receipt, /No longer available <bdi>Lake/);
+    assert.match(receipt, /Linked <bdi>River/);
+    assert.match(receipt, /Still unclaimed <bdi>New match/);
+    assert.doesNotMatch(receipt, /other@example.test/);
+  });
+  assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_identities")).rows, [{ legacy_username: "River" }]);
+  assert.equal((await f.pool.query("SELECT FROM legacy_email_declines")).rowCount, 0);
+});
+
+test("a concurrent password owner keeps the exact name while other email choices commit", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  const other = await registerHolder(f, "other@example.test");
+  for (const name of ["Lake", "River"]) await seed(f, name, "synthetic password");
+  const password = await prepareConfirmation(f, other, "River");
+  const { decide } = await reviewMatches(f, session, { choice1: "link", choice2: "link" });
+  await withBarrier(f, "LOCK TABLE legacy_identities IN SHARE MODE", async barrier => {
+    const first = password();
+    await waitForBlockedWrites(barrier, 1);
+    const second = decide();
+    await waitForBlockedWrites(barrier, 2);
+    await barrier.query("COMMIT");
+    assert.equal((await first).status, 200);
+    const receipt = await (await second).text();
+    assert.match(receipt, /No longer available <bdi>River/);
+    assert.match(receipt, /Linked <bdi>Lake/);
+    assert.doesNotMatch(receipt, /@river|other@example.test/);
+  });
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username, verified_email FROM legacy_identities
+    JOIN global_accounts USING (account_id) ORDER BY legacy_username`)).rows, [
+    { legacy_username: "Lake", verified_email: "shared@example.test" },
+    { legacy_username: "River", verified_email: "other@example.test" },
+  ]);
+});
+
+test("email confirmation requires the same Verified Email and live session after lock waits", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "shared@example.test");
+  await seed(f, "River", "old");
+  const review = () => reviewMatches(f, session, { choice1: "link" });
+  const changed = await review();
+  await f.pool.query("UPDATE global_accounts SET verified_email = 'other@example.test'");
+  const denied = await changed.decide();
+  assert.equal(denied.status, 409);
+  assert.doesNotMatch(await denied.text() + await identities(f, session), /River/);
+  await f.pool.query("UPDATE global_accounts SET verified_email = 'shared@example.test'");
+  for (const reason of ["expired", "revoked"]) {
+    const { decide } = await review();
+    await withBarrier(f, "SELECT FROM legacy_claim_accounts FOR UPDATE", async barrier => {
+      const submit = decide();
+      await waitForBlockedWrites(barrier, 1);
+      if (reason === "expired") f.advance(20 * 60_000);
+      else await barrier.query("DELETE FROM account_sessions");
+      await barrier.query("COMMIT");
+      assert.equal((await submit).status, 409);
+    });
+  }
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+  assert.equal((await f.pool.query("SELECT password_md5 FROM legacy_claim_accounts")).rows[0].password_md5, syntheticHash("old"));
+});
+
+test("Portuguese email matches support skipping, review and live choice counts on phones", async t => {
+  await using f = await accountFixture(t);
+  const email = "shared@example.test";
+  await registerHolder(f, email);
+  for (const name of ["Lago", "Rio  Azul", "Vale"]) await seed(f, name, "old");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const url = f.origin + "/pt-BR/" + route;
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(4000);
+    await page.goto(url);
+    await page.locator("#email").fill(email);
+    await page.locator("#password").fill("synthetic global password");
+    await page.getByRole("button", { name: "Entrar" }).click();
+    assert.equal(await page.getByRole("radio", { checked: true }).count(), 0);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const group = (name: string) => page.getByRole("group", { name });
+    if (!javaScriptEnabled) {
+      await button("Revisar escolhas").click();
+      assert.match(await page.getByRole("alert").innerText(), /Escolha pelo menos/);
+      await group("Lago").getByLabel("É minha", { exact: true }).check();
+      await page.getByRole("link", { name: "Pular por agora" }).click();
+      await page.goto(url);
+      assert.equal(await page.getByRole("radio", { checked: true }).count(), 0);
+      await group("Lago").getByLabel("Não é minha").check();
+    }
+    await group(javaScriptEnabled ? "Vale" : "Rio Azul").getByLabel("É minha", { exact: true }).check();
+    if (javaScriptEnabled) {
+      assert.match(await page.getByRole("status").innerText(), /Vincular 1 · Não é minha 0/);
+      await group("Vale").getByLabel("Decidir depois").check();
+      await group("Lago").getByLabel("É minha", { exact: true }).check();
+    }
+    await button("Revisar escolhas").click();
+    assert.match(await page.locator("main").innerText(), /Decidir depois Vale/);
+    await button("Confirmar escolhas").click();
+    assert.match(await page.locator("main").innerText(), javaScriptEnabled ? /Nome vinculado Lago/ : /Nome vinculado Rio  Azul/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
 });

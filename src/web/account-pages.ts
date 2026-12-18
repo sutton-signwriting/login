@@ -281,6 +281,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.get("/connect-signpuddle", async (request, response) => {
     const current = await currentProfile(request, response);
     if (current) page(request, response, {
+      ...await legacyClaims.emailMatches(current),
       identities: await legacyClaims.usernames(current.id), submitted: request.query.submitted === "1",
     });
   });
@@ -288,6 +289,35 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await currentProfile(request, response);
     if (!current) return;
     const { legacyUsername, password, proof, action } = request.body;
+    if (action === "reviewMatches") {
+      const choices = new Map<number, "link" | "decline">();
+      for (const [key, value] of Object.entries(request.body)) {
+        if (!key.startsWith("choice")) continue;
+        if (!/^choice[1-9][0-9]*$/.test(key) || (value !== "link" && value !== "decline" && value !== "later")) {
+          return page(request, response.status(422), { problem: messages.invalidRequest });
+        }
+        if (value !== "later") choices.set(Number(key.slice(6)), value);
+      }
+      const review = await legacyClaims.reviewMatches(current, validToken(request.body.version), choices);
+      if (!review) return page(request, response.status(409), { problem: messages.legacyProofStale });
+      if ("invalid" in review) return page(request, response.status(422), {
+        ...review, matchError: messages.matchRequired, identities: await legacyClaims.usernames(current.id),
+      });
+      return page(request, response, review);
+    }
+    if (action === "confirmMatches") {
+      const results = await legacyClaims.confirmMatches(current, validToken(request.body.selection));
+      if (!results) return page(request, response.status(409), { problem: messages.legacyProofStale });
+      const { handleChoices } = await profiles.handleChoices(current.id);
+      const rights = new Map(handleChoices.map(choice => [choice.spelling, choice]));
+      return page(request, response, {
+        receipt: results.map(result => ({ ...result, protection: rights.get(result.username) })),
+      });
+    }
+    if (action === "cancelMatches") {
+      await legacyClaims.cancelMatches(current, validToken(request.body.selection));
+      return response.redirect(303, base + "/connect-signpuddle");
+    }
     if (action !== undefined || proof !== undefined) {
       const decidedUsername = (action === "confirm" || action === "cancel") && typeof proof === "string"
         && await legacyClaims.decidePasswordClaim(current, proof, action);

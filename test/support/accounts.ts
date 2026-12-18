@@ -112,6 +112,7 @@ export async function grantLegacyPermissions(owner: Pool) {
     GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
       ON legacy_claim_accounts TO login_web;
     GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at) ON legacy_recovery_tokens TO login_web;
+    GRANT SELECT, INSERT, DELETE ON legacy_email_selections, legacy_email_declines TO login_web;
     GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON legacy_password_proofs TO login_web;
     GRANT SELECT, INSERT ON legacy_identities TO login_web;
     GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO login_web;

@@ -6,9 +6,11 @@
 
 **Status:** ready-for-agent
 
+**Model used:** `gpt-6.3-astra` (high reasoning effort, as reported in the Codex session log).
+
 **User stories:** [Spec stories 18, 19, 21](../spec.md#user-stories)
 
-**Execution profile:** `-p astra` — The shared-mailbox policy changes proof eligibility and demands safe handling of concurrent claims.
+**Execution profile:** `-p astra` was used because email-based multi-account claiming changes shared-mailbox boundaries. Each exact name needs a fresh eligibility check, and ownership, verifier erasure and handle protection must commit atomically under competing claims.
 
 **Wayfinder:** 05 · Shared mailbox proof, 13 · Linked identities · 3007c25
 

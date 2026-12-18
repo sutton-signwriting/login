@@ -1,8 +1,17 @@
 {% extends "orbit.njk" %}
 {% from "password-field.njk" import passwordField %}
+{% macro handleResult(protection) %}
+  {% if protection %}
+    <p>
+      {% if protection.handle %}{{ messages.protectedHandles }} <bdi dir="ltr">@{{ protection.handle }}</bdi>{% endif %}
+      {% if protection.reason %}{{ messages[protection.reason] }}{% endif %}
+    </p>
+  {% endif %}
+{% endmacro %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
   <script defer src="/assets/orbit/password.js"></script>
+  <script defer src="/assets/orbit/matches.js"></script>
 {% endblock %}
 {% block card %}
   <main class="identities">
@@ -10,6 +19,27 @@
     {% if problem %}
       <p role="alert" tabindex="-1" autofocus>{{ problem }}</p>
       <nav><a href="{{ base }}{{ pagePath }}">{{ title }}</a></nav>
+    {% elif receipt %}
+      <h2 role="status" tabindex="-1" autofocus>{{ messages.matchResults }}</h2>
+      <ul>
+        {% for item in receipt %}
+          <li>{{ messages[item.status] }} <bdi>{{ item.username }}</bdi>{{ handleResult(item.protection) }}</li>
+        {% endfor %}
+      </ul>
+      <nav><a href="{{ base }}{{ pagePath }}">{{ title }}</a></nav>
+    {% elif summary %}
+      <h2>{{ messages.matchReview }}</h2>
+      <ul>
+        {% for item in summary %}
+          <li>{% if item.action == "link" %}{{ messages.matchLink }}{% elif item.action == "decline" %}{{ messages.matchDecline }}{% else %}{{ messages.matchLater }}{% endif %} <bdi>{{ item.username }}</bdi></li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="{{ base }}{{ pagePath }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="selection" value="{{ selection }}">
+        <button type="submit" name="action" value="confirmMatches">{{ messages.matchConfirm }}</button>
+        <button type="submit" name="action" value="cancelMatches">{{ messages.cancelLegacy }}</button>
+      </form>
     {% elif proof %}
       <h2>{{ messages.confirmLegacy }}</h2>
       <p>{{ messages.legacyUsername }} <bdi>{{ legacyUsername }}</bdi></p>
@@ -24,18 +54,34 @@
       {% if decidedUsername %}
         <p role="status" tabindex="-1" autofocus>{{ messages.legacyCanceled if canceled else messages.legacyLinked }} <bdi>{{ decidedUsername }}</bdi></p>
       {% endif %}
-      {% if protection %}
-        <p>
-          {% if protection.handle %}{{ messages.protectedHandles }} <bdi dir="ltr">@{{ protection.handle }}</bdi>{% endif %}
-          {% if protection.reason %}{{ messages[protection.reason] }}{% endif %}
-        </p>
-      {% endif %}
+      {{ handleResult(protection) }}
       {% if submitted %}<p role="status" tabindex="-1" autofocus>{{ messages.legacyClaimResult }}</p>{% endif %}
       <h2>{{ messages.signPuddleAccounts }} ({{ identities.length }})</h2>
       {% if identities.length %}
         <ul>{% for username in identities %}<li><bdi>{{ username }}</bdi></li>{% endfor %}</ul>
       {% else %}
         <p>{{ messages.noLinkedAccounts }}</p>
+      {% endif %}
+      {% if matches.length %}
+        <h2>{{ messages.emailMatches }}</h2>
+        <form class="matches" method="post" action="{{ base }}{{ pagePath }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="version" value="{{ version }}">
+          {% if matchError %}<p role="alert" tabindex="-1" autofocus>{{ matchError }}</p>{% endif %}
+          {% for match in matches %}
+            <fieldset>
+              <legend><bdi>{{ match.username }}</bdi>{% if match.declined %} · {{ messages.matchPrevious }}{% endif %}</legend>
+              <label><input type="radio" name="choice{{ loop.index }}" value="link">{{ messages.matchLink if matches.length == 1 else messages.matchMine }}</label>
+              <label><input type="radio" name="choice{{ loop.index }}" value="decline">{{ messages.matchDecline }}</label>
+              {% if matches.length > 1 %}
+                <label><input type="radio" name="choice{{ loop.index }}" value="later">{{ messages.matchLater }}</label>
+              {% endif %}
+            </fieldset>
+          {% endfor %}
+          <p role="status" hidden data-link="{{ messages.matchLink }}" data-decline="{{ messages.matchDecline }}"></p>
+          <button type="submit" name="action" value="reviewMatches">{{ messages.matchReview }}</button>
+        </form>
+        <nav><a href="{{ base }}/account">{{ messages.skipProfile }}</a></nav>
       {% endif %}
       <h2>{{ messages.useLegacyPassword }}</h2>
       <form method="post" action="{{ base }}{{ pagePath }}">
