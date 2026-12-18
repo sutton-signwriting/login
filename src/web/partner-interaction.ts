@@ -9,7 +9,7 @@ import { uiLocaleCookie } from "./localization.js";
 import metadata from "./locales.json" with { type: "json" };
 import type { Profiles } from "../accounts/profiles.js";
 import { lockLiveSession, type Accounts } from "../accounts/accounts.js";
-import { browserToken, loginBinding, sessionBinding, sessionCookie, formToken, hasValidFormToken, parseForm } from "./form-protection.js";
+import { browserToken, loginBinding, sessionBinding, sessionCookie, tokenPattern, formToken, hasValidFormToken, parseForm } from "./form-protection.js";
 import type english from "./messages/en.json";
 
 interface Credentials {
@@ -21,16 +21,37 @@ type Partner = { issuer: Provider; pool: Pool };
 
 // Re-read after the interaction lock. Verification in another tab may have
 // bound this prompt to the newly created session while the request waited.
-async function stillBound(provider: Provider, req: Request, res: Response) {
+async function boundInteraction(provider: Provider, req: Request, res: Response) {
   const interaction = await provider.interactionDetails(req, res);
-  return interaction.prompt.details.loginBinding === loginBinding(req);
+  if (interaction.prompt.details.loginBinding !== loginBinding(req)) throw new errors.SessionNotFound("Session changed");
+  return interaction;
+}
+
+function requiredAccount(details: Record<string, unknown>) {
+  if (typeof details.loginAccount === "string") return details.loginAccount;
+  return typeof details.recoveredAccount === "string" ? details.recoveredAccount : undefined;
+}
+
+export function resetPartnerPassword({ issuer, pool }: Partner, accounts: Accounts,
+  req: Request, res: Response, proof: string, password: string) {
+  return submitInteraction(pool, res.locals.partnerFlow.uid, async () => {
+    const interaction = await boundInteraction(issuer, req, res);
+    const details = interaction.prompt.details;
+    const id = await accounts.resetPassword(proof, password, { uid: interaction.uid, requiredAccount: requiredAccount(details) });
+    if (!id) return;
+    // Pin the next credential check without submitting a login result.
+    details.recoveredAccount = id;
+    await interaction.persist();
+    return id;
+  });
 }
 
 export function verifyPartnerRegistration({ issuer, pool }: Partner, accounts: Accounts, claims: LegacyClaims,
   req: Request, res: Response, submit: () => ReturnType<Accounts["submitRegistration"]>) {
-  const uid = res.locals.registration.uid;
+  const uid = res.locals.partnerFlow.uid;
   return submitInteraction(pool, uid, async db => {
-    if (!await stillBound(issuer, req, res)) {
+    const interaction = await boundInteraction(issuer, req, res);
+    if (requiredAccount(interaction.prompt.details)) {
       throw new errors.SessionNotFound("Registration changed");
     }
     const result = await submit();
@@ -39,7 +60,6 @@ export function verifyPartnerRegistration({ issuer, pool }: Partner, accounts: A
     if (!login) throw new errors.SessionNotFound("Missing registration session");
     const { matches } = await claims.emailMatches({ id: result.id, token: result.session }, db);
     if (matches.length) {
-      const interaction = await issuer.interactionDetails(req, res);
       const details = interaction.prompt.details;
       // Only this newly verified session may finish or cancel the pending login.
       details.loginBinding = sessionBinding(result.session);
@@ -57,11 +77,15 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
   accounts: Accounts, profiles: Profiles, locale: string, credentials: Credentials,
   messages: typeof english, render: (fields: Record<string, unknown>) => string) {
   const router = Router({ mergeParams: true });
-  const paths = ["/", "/signup", "/verify", "/connect-signpuddle"];
+  const paths = ["/", "/forgot-password", "/reset-password", "/signup", "/verify", "/connect-signpuddle"];
   router.all<{ uid: string }>(paths, async (req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+    // A 30-minute email proof can outlive the 10-minute interaction. Only
+    // the GET may fall back to a standalone form, never a partner submission.
+    const standaloneReset = req.method === "GET" && req.path === "/reset-password";
     try {
       const interaction = await provider.interactionDetails(req, res);
+      if (standaloneReset && interaction.result) return next("router");
       if (interaction.uid !== req.params.uid || interaction.result) return res.sendStatus(400);
       if (interaction.params.signpuddle) {
         const current = await provider.Session.get(provider.createContext(req, res));
@@ -82,12 +106,15 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
           signed: true, sameSite: "lax", maxAge: Math.max(0, interaction.exp * 1000 - Date.now()) });
         res.cookie(uiLocaleCookie, selected.bcp47, { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
         const step = req.query.signup;
-        const query = step === "link" || step === "offer" ? "?signup=" + step : "";
+        const token = req.query.token;
+        const query = standaloneReset && typeof token === "string" && tokenPattern.test(token) ? "?token=" + token
+          : step === "link" || step === "offer" ? "?signup=" + step : "";
         return res.redirect(translate ? 307 : 303, path + (req.path === "/" ? "" : req.path) + query);
       }
       res.locals.interaction = interaction;
       next();
     } catch (error) {
+      if (standaloneReset && error instanceof errors.SessionNotFound) return next("router");
       if (error instanceof errors.SessionNotFound) return res.sendStatus(400);
       throw error;
     }
@@ -115,7 +142,7 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
       || (session && authentication?.accountId !== session.accountId))) return res.sendStatus(403);
     const registered = prompt.details.registered === true;
     const reuse = (registered || (prompt.reasons.length === 1 && prompt.reasons[0] === "no_session")) && authentication;
-    const canRegister = entry && !session && !authentication && !consent;
+    const canRegister = entry && !session && !authentication && !consent && !requiredAccount(prompt.details);
     const requestedScopes = new Set(String(params.scope).split(" "));
     const offerRemember = consent && requestedScopes.has(rememberScope);
     const title = consent ? messages.partnerContinue.replace("{site}", String(partner)) : messages.login;
@@ -134,10 +161,11 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
     });
     if (req.path !== "/") {
       const linking = req.path === "/connect-signpuddle";
-      if (linking ? !registered || !reuse || (req.query.signup !== "offer" && req.query.signup !== "link") : !canRegister) {
-        return res.sendStatus(403);
-      }
-      res.locals.registration = { uid: interaction.uid, loginUrl: req.baseUrl, partner, entrySummary: summary,
+      const recovering = req.path === "/forgot-password" || req.path === "/reset-password";
+      const canLink = registered && reuse && (req.query.signup === "offer" || req.query.signup === "link");
+      const canRecover = entry && !consent && !reuse;
+      if (!(linking ? canLink : recovering ? canRecover : canRegister)) return res.sendStatus(403);
+      res.locals.partnerFlow = { uid: interaction.uid, loginUrl: req.baseUrl, partner, entrySummary: summary,
         continuePartner: messages.partnerContinue.replace("{site}", String(partner)) };
       return next();
     }
@@ -149,9 +177,7 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
 
     // Send cookies and redirects only after the provider result and any new session commit.
     async function submit(db?: PoolClient) {
-      if (db && !await stillBound(provider, req, res)) {
-        return () => res.sendStatus(403);
-      }
+      const current = db ? await boundInteraction(provider, req, res) : interaction;
       if (db && authentication && existing && !await lockLiveSession(db, existing, authentication.accountId, () => new Date())) {
         return () => res.sendStatus(403);
       }
@@ -189,7 +215,7 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
         const resume = await provider.interactionResult(req, res, { login: reuse }, { mergeWithLastSubmission: false });
         return () => res.redirect(303, resume);
       }
-      const token = await credentials.signIn(req, authentication?.accountId);
+      const token = await credentials.signIn(req, authentication?.accountId ?? requiredAccount(current.prompt.details));
       const login = token && await accounts.sessionAuthentication(token);
       if (!token || !login) return () => page(401, messages.signInFailed);
       const resume = await provider.interactionResult(req, res, { login }, { mergeWithLastSubmission: false });

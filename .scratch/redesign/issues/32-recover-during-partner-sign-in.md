@@ -4,7 +4,9 @@
 
 **Blocked by:** [06: Reset a forgotten password in Orbit](06-reset-password.md), [29: Sign in to SignPuddle in place](29-sign-in-to-signpuddle.md)
 
-**Status:** ready-for-agent
+**Status:** done
+
+**Model used:** `gpt-6.3-astra` (medium reasoning effort, as reported in the Codex session log).
 
 **User stories:** [Spec stories 8, 37](../spec.md#user-stories)
 
@@ -14,9 +16,9 @@
 
 ## Acceptance criteria
 
-- [ ] Offer recovery from the partner sign-in screen and retain a valid, bound return through neutral email acknowledgement, reset and renewed sign-in.
-- [ ] Keep password proof separate from partner authorization. Completing a reset alone never opens a partner session or performs an action.
-- [ ] Resume the same valid interaction after authentication. Handle expired links, canceled recovery, a lost interaction or a different account safely without disclosing prior work.
+- [x] Offer recovery from the partner sign-in screen and retain a valid, bound return through neutral email acknowledgement, reset and renewed sign-in.
+- [x] Keep password proof separate from partner authorization. Completing a reset alone never opens a partner session or performs an action.
+- [x] Resume the same valid interaction after authentication. Handle expired links, canceled recovery, a lost interaction or a different account safely without disclosing prior work.
 
 ## Test requirements
 

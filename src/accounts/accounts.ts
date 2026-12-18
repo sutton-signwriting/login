@@ -240,30 +240,33 @@ export class Accounts {
     });
   }
 
-  async requestPasswordReset(email: string) {
+  async requestPasswordReset(email: string, interactionUid?: string) {
     const token = newToken();
     const expires = new Date(this.now().getTime() + resetLifetime);
     const result = await this.pool.query(`
-      INSERT INTO account_recovery_tokens (token_hash, account_id, credential_version, purpose, recipient, expires_at)
-      SELECT $1, account_id, credential_version, 'reset-password', verified_email, $3
+      INSERT INTO account_recovery_tokens (token_hash, account_id, credential_version, purpose, recipient, expires_at, interaction_uid)
+      SELECT $1, account_id, credential_version, 'reset-password', verified_email, $3, $4
       FROM global_accounts WHERE verified_email = $2
-    `, [digest(token), email, expires]);
+    `, [digest(token), email, expires, interactionUid]);
     return result.rowCount ? token : undefined;
   }
 
-  async usablePasswordReset(token: string) {
+  async usablePasswordReset(token: string, interactionUid?: string) {
     const result = await this.pool.query(`
       SELECT 1 FROM account_recovery_tokens JOIN global_accounts USING (account_id, credential_version)
       WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2 AND recipient = verified_email
-    `, [digest(token), this.now()]);
+        AND ($3::text IS NULL OR interaction_uid = $3)
+    `, [digest(token), this.now(), interactionUid]);
     return result.rowCount === 1;
   }
 
-  async resetPassword(token: string, password: string) {
+  async resetPassword(token: string, password: string, partner?: { uid: string; requiredAccount?: string }) {
     const passwordHash = await hashPassword(password);
-    const result = await this.pool.query(`
+    const result = await tokenDatabase(this.pool).query<{ account_id: string }>(`
       WITH proof AS (
         DELETE FROM account_recovery_tokens WHERE token_hash = $1 AND purpose = 'reset-password' AND expires_at > $2
+          AND ($4::text IS NULL OR interaction_uid = $4)
+          AND ($5::uuid IS NULL OR account_id = $5)
         RETURNING account_id, credential_version, recipient
       ), changed AS (
         UPDATE global_accounts a SET credential_version = a.credential_version + 1 FROM proof
@@ -272,8 +275,9 @@ export class Accounts {
       )
       INSERT INTO account_passwords (account_id, password_hash) SELECT account_id, $3 FROM changed
       ON CONFLICT (account_id) DO UPDATE SET password_hash = EXCLUDED.password_hash
-    `, [digest(token), this.now(), passwordHash]);
-    return result.rowCount === 1;
+      RETURNING account_id
+    `, [digest(token), this.now(), passwordHash, partner?.uid, partner?.requiredAccount]);
+    return result.rows[0]?.account_id;
   }
 
   private async reauthenticate(accountId: string, password: string) {

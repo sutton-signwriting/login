@@ -3576,3 +3576,162 @@ test("SignPuddle Entry registration rolls back when authorization expires during
   assert.equal((await page.request.get(issuer.origin + "/en/account", { maxRedirects: 0 })).headers().location, "/en/login");
   assert.deepEqual(await partner.storedSessions(), []);
 });
+
+test("SignPuddle Entry recovery keeps the Portuguese task until separate sign-in and consent", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t);
+  const entry = partner.origin + readingPlace;
+  await page.goto(entry);
+  await page.getByRole("button", { name: "Bookmark locally" }).click();
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  const interaction = page.url();
+  await page.getByRole("link", { name: "Solicitar redefinição de senha" }).click();
+  assert.match(await page.locator("main").innerText(), /Salvar entrada 42.*test.signpuddle.org/s);
+  await page.locator("[name=email]").fill(email);
+  await page.getByRole("button", { name: "Solicitar redefinição de senha" }).click();
+  assert.match(await page.locator("main").innerText(), /Salvar entrada 42.*30/s);
+  await page.goto(resetLink(issuer));
+  assert.match(await page.locator("main").innerText(), /Salvar entrada 42.*Redefinir senha/s);
+  await completeReset(page);
+  assert.match(await page.getByRole("status").innerText(), /Sua senha foi redefinida/);
+  assert.deepEqual(await partner.storedSessions(), []);
+  assert.equal((await page.context().cookies()).some(cookie => cookie.name === "__Host-login-session"), false);
+  await page.getByRole("link", { name: "Entrar" }).click();
+  assert.equal(page.url(), interaction);
+  await page.locator("[name=email]").fill(email);
+  await page.locator("[name=password]").fill(replacementPassword);
+  await page.getByRole("button", { name: "Entrar" }).click();
+  assert.deepEqual(await partner.storedSessions(), []);
+  await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+  await checkReader(page, entry);
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  assert.equal((await partner.storedSessions())[0].sub, subject);
+});
+
+const replacementPassword = "synthetic replacement";
+
+function resetLink(issuer: Awaited<ReturnType<typeof issuerFixture>>) {
+  const message = issuer.mail.at(-1)!;
+  assert.equal(message.to, email);
+  return message.text.trim().split("\n").at(-1)!;
+}
+
+async function completeReset(page: Page) {
+  await page.locator("[name=password]").fill(replacementPassword);
+  await page.locator("[name=confirmation]").fill(replacementPassword);
+  await page.getByRole("button", { name: /Redefinir senha|Reset password/ }).click();
+}
+
+async function requestEntryReset(page: Page, address = email) {
+  await page.getByRole("link", { name: "Request a password reset" }).click();
+  await page.locator("[name=email]").fill(address);
+  await page.getByRole("button", { name: "Request a password reset" }).click();
+  return page.getByRole("status").innerText();
+}
+
+test("SignPuddle Entry recovery cannot transfer the pending action to another account", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  await addOtherWriter(t, issuer.database);
+  await page.goto(partner.origin + "/reader/42/start");
+  await requestEntryReset(page);
+  await page.goto(resetLink(issuer));
+  await completeReset(page);
+  await page.getByRole("link", { name: "Sign in" }).click();
+  await enterCredentials(page, "other@example.test");
+  assert.equal(await page.getByRole("alert").count(), 1);
+  assert.equal(await page.getByRole("link", { name: "Create account" }).count(), 0);
+  assert.deepEqual(await partner.storedSessions(), []);
+  await enterCredentials(page, email, replacementPassword);
+  await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  assert.equal((await partner.storedSessions())[0].sub, subject);
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+});
+
+test("SignPuddle Entry recovery replaces expired links after the interaction expires", async t => {
+  const { page, issuer, partner, clock } = await signPuddleFixture(t, true);
+  await page.goto(partner.origin + "/reader/42");
+  const login = await openEntryWindow(page, issuer.origin);
+  const unknown = await requestEntryReset(login, "absent@example.test");
+  assert.equal(issuer.mail.length, 0);
+  await login.getByRole("link", { name: "Sign in" }).click();
+  assert.equal(await requestEntryReset(login), unknown);
+  const expired = resetLink(issuer);
+  await issuer.setTime(clock + 30 * 60_000);
+  assert.equal((await login.goto(expired))?.status(), 422);
+  assert.doesNotMatch(await login.locator("main").innerText(), /contributor|@example/);
+  await requestEntryReset(login);
+  const fresh = resetLink(issuer);
+  assert.notEqual(fresh, expired);
+  await login.goto(fresh);
+  assert.doesNotMatch(await login.locator("main").innerText(), /Entry 42|signpuddle.org/);
+  await completeReset(login);
+  assert.equal(await login.getByRole("status").count(), 1);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry recovery switches language after resend in the Login window", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t, true);
+  await page.goto(partner.origin + "/reader/42");
+  const login = await openEntryWindow(page, issuer.origin);
+  await requestEntryReset(login);
+  const original = resetLink(issuer);
+  await login.getByRole("button", { name: "Resend link" }).click();
+  const fresh = resetLink(issuer);
+  assert.notEqual(fresh, original);
+  await login.goto(fresh);
+  await login.locator("summary").click();
+  await login.getByRole("link", { name: "Português (Brasil)" }).click();
+  assert.equal(await login.getByRole("button", { name: "Mostrar senha" }).count(), 1);
+  await login.getByRole("button", { name: "Mostrar senha" }).click();
+  assert.equal(await login.locator("[name=password]").getAttribute("type"), "text");
+  await completeReset(login);
+  await login.getByRole("link", { name: "Entrar" }).click();
+  assert.match(await login.locator("main").innerText(), /Salvar entrada 42/);
+  assert.deepEqual(await partner.storedSessions(), []);
+  assert.equal(await page.getByRole("link", { name: "Sign in to save" }).count(), 1);
+});
+
+test("SignPuddle Entry recovery cancellation leaves only standalone password proof", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  await page.goto(partner.origin + "/reader/42/start");
+  await requestEntryReset(page);
+  const link = resetLink(issuer);
+  await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).click();
+  assert.equal(page.url(), partner.origin + "/reader/42");
+  assert.equal(await page.getByRole("link", { name: "Sign in to save" }).count(), 1);
+  assert.equal((await page.goto(link))?.status(), 200);
+  assert.doesNotMatch(await page.locator("main").innerText(), /Entry 42|signpuddle.org/);
+  await completeReset(page);
+  await page.getByRole("link", { name: "Sign in" }).click();
+  assert.equal(page.url(), issuer.origin + "/en/login?switch=1");
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry recovery refuses a changed Login session before showing the task", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  await addOtherWriter(t, issuer.database);
+  await page.goto(partner.origin + "/reader/42/start");
+  await requestEntryReset(page);
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page, "other@example.test");
+  assert.equal((await page.goto(resetLink(issuer)))?.status(), 403);
+  assert.doesNotMatch(await page.locator("body").innerText(), /Entry 42|contributor|signpuddle.org/);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("SignPuddle Entry recovery rejects a proof transplanted into another live interaction", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t);
+  const start = partner.origin + "/reader/42/start";
+  await page.goto(start);
+  await requestEntryReset(page);
+  const link = new URL(resetLink(issuer));
+  await page.goto(start);
+  const other = page.url();
+  assert.notEqual(other + "/reset-password", link.origin + link.pathname);
+  const substituted = other + "/reset-password" + link.search;
+  assert.equal((await page.goto(substituted))?.status(), 422);
+  assert.equal(await page.locator("[name=password]").count(), 0);
+  await page.goto(link.href);
+  await completeReset(page);
+  assert.equal(await page.getByRole("status").count(), 1);
+  assert.deepEqual(await partner.storedSessions(), []);
+});

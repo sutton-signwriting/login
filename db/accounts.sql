@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS account_recovery_tokens (
   recipient text NOT NULL,
   expires_at timestamptz NOT NULL
 );
+ALTER TABLE account_recovery_tokens ADD COLUMN IF NOT EXISTS interaction_uid text;
 CREATE INDEX IF NOT EXISTS recovery_token_expiry ON account_recovery_tokens (expires_at);
 
 CREATE TABLE IF NOT EXISTS email_change_notices (

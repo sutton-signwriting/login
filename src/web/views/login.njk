@@ -1,6 +1,8 @@
 {% extends "orbit.njk" %}
-{% if notice %}{% set pagePath = "/login" %}{% set switching = true %}{% endif %}
-{% if task %}{% set localeQuery = "?task=" + task %}
+{% if notice and entrySummary %}{% set pagePath = "" %}
+{% elif notice %}{% set pagePath = "/login" %}{% set switching = true %}{% endif %}
+{% if entrySummary and token %}{% set localeQuery = "?token=" + token %}
+{% elif task %}{% set localeQuery = "?task=" + task %}
 {% elif switching %}{% set localeQuery = "?switch=1" %}{% endif %}
 {% set signup = pagePath == "/signup" %}
 {% set reset = pagePath == "/reset-password" %}
@@ -38,7 +40,7 @@
     {% elif reset and not token %}
       <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
       <nav>
-        <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
+        <a href="{{ flowBase }}/forgot-password">{{ messages.forgotPassword }}</a>
         <a href="{{ loginUrl }}">{{ messages.login }}</a>
       </nav>
     {% else %}
@@ -72,7 +74,7 @@
         {% if signup or reset %}
           <a href="{{ loginUrl }}">{{ messages.login }}</a>
         {% else %}
-          <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
+          <a href="{{ formAction if summary else base }}/forgot-password">{{ messages.forgotPassword }}</a>
           {% if not summary or canRegister %}<a href="{{ formAction if canRegister else base }}/signup">{{ messages.signup }}</a>{% endif %}
         {% endif %}
       </nav>

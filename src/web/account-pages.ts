@@ -15,7 +15,7 @@ import { Accounts, canonicalEmail, hasPassword, sessionLifetime, type AccountAct
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
 import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
 import { parseProfileForm, profileError, profileInput, signLanguageCodes } from "./profile-form.js";
-import { partnerInteraction, verifyPartnerRegistration } from "./partner-interaction.js";
+import { partnerInteraction, resetPartnerPassword, verifyPartnerRegistration } from "./partner-interaction.js";
 import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
@@ -65,7 +65,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   const routesWithPartner = Router();
   const router = Router();
   function registrationCookieName(response: Response) {
-    const registration = response.locals.registration;
+    const registration = response.locals.partnerFlow;
     return registration ? registrationCookie + "-" + registration.uid : registrationCookie;
   }
   const issuer = administration?.issuer;
@@ -103,12 +103,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const login = pagePath === "/login";
     const credentials = login || pagePath === "/signup" || pagePath === "/reset-password";
     const emailForm = login || pagePath === "/signup" || pagePath === "/forgot-password" || pagePath === "/change-email";
-    const input = emailForm && hasValidFormToken(request, response.locals.registration?.uid) ? request.body : undefined;
+    const input = emailForm && hasValidFormToken(request, response.locals.partnerFlow?.uid) ? request.body : undefined;
     const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
-    response.send(render({ pagePath, flowBase: request.baseUrl, loginUrl: base + "/login", credentials, email, task: login && returnTask(request),
+    response.send(render({ pagePath, flowBase: response.locals.partnerFlow?.loginUrl ?? base, loginUrl: base + "/login", credentials, email, task: login && returnTask(request),
       switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
       title: titles[pagePath], signupLinking: step === "link", localeQuery: step && signupQueries[step],
-      csrf: formToken(request, response, response.locals.registration?.uid), ...response.locals.registration, ...fields }));
+      csrf: formToken(request, response, response.locals.partnerFlow?.uid), ...response.locals.partnerFlow, ...fields }));
   }
 
   router.all(["/", ...routes], (_request, response, next) => {
@@ -116,7 +116,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     next();
   });
   const requireFormToken: RequestHandler = (request, response, next) => {
-    if (!hasValidFormToken(request, response.locals.registration?.uid)) {
+    if (!hasValidFormToken(request, response.locals.partnerFlow?.uid)) {
       return page(request, response.status(403), { problem: messages.invalidRequest });
     }
     next();
@@ -167,10 +167,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.post("/forgot-password", throttle("forgot-password"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
-    const token = await accounts.requestPasswordReset(email);
+    const uid = response.locals.partnerFlow?.uid;
+    const token = await accounts.requestPasswordReset(email, uid);
     if (token) {
       // Mail service latency and failures must not disclose whether this address has an account.
-      void sendLink(email, "/reset-password", token, messages.resetPassword, resetMailIntro)
+      void sendLink(email, uid ? `/partner/${uid}/reset-password` : "/reset-password", token, messages.resetPassword, resetMailIntro)
         .catch(() => console.error("Password reset email delivery failed."));
     }
     page(request, response, { email, notice: resetRequested });
@@ -193,10 +194,13 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.post("/reset-password", throttle("reset-password"), async (request, response) => {
     const { token, password, confirmation } = request.body;
     const proof = validToken(token);
-    if (!proof || !await accounts.usablePasswordReset(proof)) return unusableReset(request, response);
+    if (!proof || !await accounts.usablePasswordReset(proof, response.locals.partnerFlow?.uid)) return unusableReset(request, response);
     const error = passwordError(password, confirmation);
     if (error) return page(request, response.status(422), { token: proof, error });
-    if (!await accounts.resetPassword(proof, password)) return unusableReset(request, response);
+    const changed = response.locals.partnerFlow && administration
+      ? await resetPartnerPassword(administration, accounts, request, response, proof, password)
+      : await accounts.resetPassword(proof, password);
+    if (!changed) return unusableReset(request, response);
     page(request, response, { title: messages.resetComplete, notice: messages.resetSuccess });
   });
 
@@ -226,7 +230,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
 
   router.get("/reset-password", async (request, response) => {
     const token = validToken(request.query.token);
-    if (!token || !await accounts.usablePasswordReset(token)) return unusableReset(request, response);
+    if (!token || !await accounts.usablePasswordReset(token, response.locals.partnerFlow?.uid)) return unusableReset(request, response);
     page(request, response, { token });
   });
   router.get(["/verify-email-change", "/verify-recovery-mailbox"], (request, response) => {
@@ -250,7 +254,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const { action, email, code } = request.body;
     const submit = () => accounts.submitRegistration(token, request.ip ?? "", deviceLabel(request),
       action === "change" ? { action, email } : action === "resend" ? { action } : { action: "verify", code });
-    const registration = response.locals.registration;
+    const registration = response.locals.partnerFlow;
     const result = registration && administration
       ? await verifyPartnerRegistration(administration, accounts, legacyClaims, request, response, submit)
       : await submit();
@@ -304,7 +308,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   });
   if (administration) routesWithPartner.use("/partner/:uid", partnerInteraction(
     administration, accounts, profiles, locale, { signIn, setSession }, messages, render), (request, response, next) => {
-      if (!response.locals.registration) return next();
+      if (!response.locals.partnerFlow && !(request.method === "GET" && request.path === "/reset-password")) return next();
       router(request, response, next);
     });
   async function currentProfile(request: Request, response: Response) {
@@ -339,7 +343,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const current = await linkingProfile(request, response);
     if (!current) return;
     const view = await legacyClaims.emailMatches(current);
-    if (current.signup && !view.matches.length) return response.redirect(303, response.locals.registration?.loginUrl ?? base + "/profile");
+    if (current.signup && !view.matches.length) return response.redirect(303, response.locals.partnerFlow?.loginUrl ?? base + "/profile");
     if (current.signup === "offer") {
       return page(request, response, {
         title: messages.signPuddleAccounts, matchCount: view.matches.length, linkQuery: signupQueries.link,
