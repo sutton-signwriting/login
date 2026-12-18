@@ -301,32 +301,35 @@ test("historical reservations flag exact collisions for administrators without r
   assert.match(await unchanged.text(), /@river/);
 });
 
-test("historical reservations are rechecked after a concurrent import releases a waiting profile save", async t => {
-  await using f = await accountFixture(t);
-  const cookie = await f.register("waiting@example.test", "synthetic profile password");
-  await f.pool.query(`
-    INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'Existing');
-    SELECT reconcile_handles(ARRAY['Existing']);
-  `);
-  const importer = await f.pool.connect();
-  try {
-    await importer.query("BEGIN");
-    await importer.query("SELECT account_id FROM global_accounts FOR UPDATE");
-    const pending = f.post("profile", {
-      action: "save", preferred_locale: "en", username: "Incoming", display_name: "Rejected",
-    }, undefined, cookie);
-    const deadline = Date.now() + 5000;
-    while (!(await importer.query("SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))")).rowCount) {
-      assert.ok(Date.now() < deadline, "Profile save did not wait for the account lock");
-      await new Promise(resolve => setTimeout(resolve, 10));
+for (const lock of ["account", "import"]) {
+  test(`historical reservations are rechecked after waiting for the ${lock} lock`, async t => {
+    await using f = await accountFixture(t);
+    const cookie = await f.register("waiting@example.test", "synthetic profile password");
+    await f.pool.query(`
+      INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'Existing');
+      SELECT reconcile_handles(ARRAY['Existing']);
+    `);
+    const importer = await f.pool.connect();
+    try {
+      await importer.query("BEGIN");
+      const insert = "INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'INCOMING')";
+      await importer.query(lock === "account" ? "SELECT account_id FROM global_accounts FOR UPDATE" : insert);
+      const pending = f.post("profile", {
+        action: "save", preferred_locale: "en", username: "Incoming", display_name: "Rejected",
+      }, undefined, cookie);
+      const deadline = Date.now() + 5000;
+      while (!(await importer.query("SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))")).rowCount) {
+        assert.ok(Date.now() < deadline, `Profile save did not wait for the ${lock} lock`);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      if (lock === "account") await importer.query(insert);
+      await importer.query("COMMIT");
+      assert.equal((await pending).status, 422);
+      const profile = await fetch(f.origin + "/en/profile", { headers: { cookie } });
+      assert.doesNotMatch(await profile.text(), /Rejected|incoming/i);
+    } finally {
+      await importer.query("ROLLBACK");
+      importer.release();
     }
-    await importer.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'INCOMING')");
-    await importer.query("COMMIT");
-    assert.equal((await pending).status, 422);
-    const profile = await fetch(f.origin + "/en/profile", { headers: { cookie } });
-    assert.doesNotMatch(await profile.text(), /Rejected|incoming/i);
-  } finally {
-    await importer.query("ROLLBACK");
-    importer.release();
-  }
-});
+  });
+}
