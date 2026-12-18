@@ -47,6 +47,7 @@
   "sendEvidence": "إرسال أدلة إضافية",
   "replySent": "تم إرسال الأدلة",
   "replyInvalid": "أدخل ردًا.",
+  "replyTooLong": "اختصر ردك.",
   "replyHint": "اكتب حتى ١٠٠٠ حرف. لا تدرج كلمات المرور أو رموز التحقق.",
   "reviewRequester": "مقدم الطلب · معرّف الحساب UUID",
   "reviewChecks": "التحقق من السجلات",

@@ -47,6 +47,7 @@
   "sendEvidence": "Enviar evidências adicionais",
   "replySent": "Evidências enviadas",
   "replyInvalid": "Informe uma resposta.",
+  "replyTooLong": "Reduza a resposta.",
   "replyHint": "Escreva até 1.000 caracteres. Não inclua senhas nem códigos de verificação.",
   "reviewRequester": "Solicitante · UUID da conta",
   "reviewChecks": "Verificação dos registros",

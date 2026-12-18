@@ -47,6 +47,7 @@
   "sendEvidence": "Send additional evidence",
   "replySent": "Evidence sent",
   "replyInvalid": "A reply is required.",
+  "replyTooLong": "Shorten your reply.",
   "replyHint": "Enter up to 1,000 characters. Leave out passwords and verification codes.",
   "reviewRequester": "Requester · Account UUID",
   "reviewChecks": "Record checks",

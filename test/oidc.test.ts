@@ -2070,7 +2070,10 @@ test("additional evidence stays with the requester and invalidates an earlier as
   assert.match(await empty.text(), /Informe uma resposta/);
   const oversized = await requester.request.post(linked, { form: { ...form, csrf, reply: "á".repeat(1001) } });
   assert.equal(oversized.status(), 422);
-  assert.match(await oversized.text(), /á{1001}/);
+  const correction = await oversized.text();
+  assert.match(correction, /á{1001}/);
+  assert.match(correction, /Reduza a resposta/);
+  assert.doesNotMatch(correction, /Informe uma resposta/);
   const expired = await readBlockedQueue(db, requester, linked,
     lock => lock.query("SELECT FROM legacy_claim_requests WHERE case_id = $1 FOR UPDATE", [caseId]),
     () => issuer.setTime(clock + 365 * 86400_000), { ...form, csrf });
