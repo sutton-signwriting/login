@@ -1346,6 +1346,84 @@ async function until(check: () => Promise<boolean>, message = "Expected observab
   assert.fail(message);
 }
 
+test("Sessions revokes a racing renewal and only the selected device’s partner access and cached grants", async t => {
+  const { issuer, partner, config, page, issued } = await timedPartner(t, true);
+  const other = await page.context().browser()!.newPage({ ignoreHTTPSErrors: true,
+    userAgent: "Mozilla/5.0 (iPhone) Version/17.0 Safari/605.1.15 synthetic-private-detail" });
+  const grants = partner.origin + "/grants";
+  const start = partner.origin + "/start/login?renew=yes";
+  await page.goto(start);
+  await signInAndConsent(page);
+  assert.equal((await page.goto(grants))?.status(), 200);
+  const [kept] = await partner.storedSessions();
+  await other.goto(start);
+  await enterCredentials(other);
+  await other.getByRole("button", { name: "Continue to partner.example.test" }).click();
+  assert.equal((await other.goto(grants))?.status(), 200);
+  const target = (await partner.storedSessions()).find(s => s.sid !== kept.sid)!;
+  assert.ok(target.grantCache && kept.grantCache);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(issuer.origin + "/pt-BR/account");
+  await page.getByRole("link", { name: "Sessões" }).press("Enter");
+  assert.match(await page.innerText("main"), /Safari · iPhone/);
+  assert.doesNotMatch(await page.content(), /synthetic-private-detail/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const choose = page.getByRole("link", { name: "Sair no outro dispositivo" });
+  await choose.click();
+  await page.getByRole("link", { name: "Continuar conectado" }).click();
+  assert.equal((await other.request.get(grants)).status(), 200);
+  await choose.click();
+  const confirm = page.getByRole("button", { name: "Sair", exact: true });
+  const form = await confirm.evaluate((button: HTMLButtonElement) => Object.fromEntries(new FormData(button.form!))) as Record<string, string>;
+  const sessions = issuer.origin + "/pt-BR/sessions";
+  const forged = await page.request.post(sessions, { form, headers: { origin: "https://other.example.test" } });
+  assert.equal(forged.status(), 403);
+  assert.equal((await other.request.get(grants)).status(), 200);
+
+  // Queue renewal first and the holder's submission second on the same grant.
+  // The successor exists by the time sign-out can retire the chain.
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const lock = await db.connect();
+  const waitFor = (n: number) => until(async () => (await db.query(`
+    SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+  `)).rowCount === n, "Expected " + n + " blocked transactions");
+  const [survivingToken, selectedToken] = issued;
+  let renewal, signOut;
+  try {
+    await lock.query("BEGIN");
+    await lock.query(`SELECT id FROM oidc_objects WHERE model = 'Grant' AND id IN (
+      SELECT payload->>'grantId' FROM oidc_objects WHERE model = 'RefreshToken' AND payload->>'sid' = $1
+    ) FOR UPDATE`, [target.sid]);
+    renewal = oidc.refreshTokenGrant(config, selectedToken);
+    await waitFor(1);
+    signOut = confirm.press("Enter");
+    await waitFor(2);
+  } finally {
+    await lock.query("ROLLBACK");
+    lock.release();
+  }
+  const [successor] = await Promise.all([renewal, signOut]);
+  assert.match(await page.getByRole("status").innerText(), /Você saiu/);
+  assert.match(await page.innerText("main"), /apenas neste dispositivo/);
+  await until(async () => (await partner.storedSessions()).length === 1);
+  assert.deepEqual(partner.logoutRequests.map(token => decodeJwt(token).sid), [target.sid]);
+  assert.deepEqual((await partner.storedSessions())[0].grantCache, kept.grantCache);
+  assert.equal((await other.request.get(sessions, { maxRedirects: 0 })).status(), 303);
+  assert.equal((await other.request.get(grants)).status(), 401);
+  for (const token of [target.accessToken, successor.access_token]) {
+    await assert.rejects(oidc.fetchUserInfo(config, token, subject), oidc.WWWAuthenticateChallengeError);
+  }
+  assert.ok(successor.refresh_token);
+  await assert.rejects(oidc.refreshTokenGrant(config, successor.refresh_token), { error: "invalid_grant" });
+  assert.equal((await page.request.post(sessions, { form })).status(), 403);
+  assert.equal((await page.request.get(sessions, { maxRedirects: 0 })).status(), 200);
+  assert.equal((await page.request.get(grants)).status(), 200);
+  assert.equal((await oidc.fetchUserInfo(config, kept.accessToken, subject)).sub, subject);
+  assert.ok((await oidc.refreshTokenGrant(config, survivingToken)).refresh_token);
+});
+
 test("provider logout also asks before ending a direct-only Login session", async t => {
   const { issuer, config, page } = await timedPartner(t);
   await page.goto(issuer.origin + "/en/login");

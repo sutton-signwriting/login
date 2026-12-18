@@ -15,7 +15,7 @@ export const sessionLifetime = defaultLimits.absolute * 1000;
 const dummyHash = "$argon2id$v=19$m=65536,t=3,p=4$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 // Both Login pages and native OIDC artifacts use this account session deadline.
-export function liveAccountSession(at: "$2" | "$3") {
+export function liveAccountSession(at: "$2" | "$3" | "$4") {
   return `account_sessions.expires_at > ${at} AND account_sessions.last_activity >
     ${at}::timestamptz - ${defaultLimits.idle} * interval '1 second'`;
 }
@@ -160,7 +160,7 @@ export class Accounts {
     return pending;
   }
 
-  async submitRegistration(token: string | undefined, ip: string, submission:
+  async submitRegistration(token: string | undefined, ip: string, device: string, submission:
     { action: "resend" } | { action: "change"; email: unknown } | { action: "verify"; code: unknown }) {
     const action = submission.action === "verify" ? "verify" : "signup";
     const started = this.now();
@@ -217,7 +217,7 @@ export class Accounts {
       if (!created) return { status: "missing" } as const;
       await db.query("INSERT INTO account_passwords (account_id, password_hash) VALUES ($1, $2)",
         [created.account_id, pending.password_hash]);
-      const session = await this.createSession(db, created);
+      const session = await this.createSession(db, created, device);
       if (!session) throw Error("Could not start registration session.");
       return { status: "verified", session } as const;
     });
@@ -408,23 +408,23 @@ export class Accounts {
     `, [email, contact, this.now(), digest(email)]);
   }
 
-  async signIn(email: string, password: string) {
+  async signIn(email: string, password: string, device: string) {
     const result = await this.pool.query<{ account_id: string; password_hash: string; credential_version: string }>(`
       SELECT account_id, password_hash, credential_version FROM global_accounts JOIN account_passwords USING (account_id)
       WHERE verified_email = $1
     `, [email]);
     const credential = await matchingCredential(result.rows[0], password);
     if (!credential) return;
-    return this.createSession(this.pool, credential);
+    return this.createSession(this.pool, credential, device);
   }
 
-  private async createSession(db: Pick<Pool, "query">, credential: { account_id: string; credential_version: string }) {
+  private async createSession(db: Pick<Pool, "query">, credential: { account_id: string; credential_version: string }, device: string) {
     const token = newToken();
     const now = this.now();
     const session = await db.query(`
-      INSERT INTO account_sessions (token_hash, account_id, expires_at, last_activity)
-      SELECT $1, account_id, $3, $4 FROM global_accounts WHERE account_id = $2 AND credential_version = $5 FOR SHARE
-    `, [digest(token), credential.account_id, new Date(now.getTime() + sessionLifetime), now, credential.credential_version]);
+      INSERT INTO account_sessions (token_hash, account_id, expires_at, last_activity, device)
+      SELECT $1, account_id, $3, $4, $6 FROM global_accounts WHERE account_id = $2 AND credential_version = $5 FOR SHARE
+    `, [digest(token), credential.account_id, new Date(now.getTime() + sessionLifetime), now, credential.credential_version, device]);
     return session.rowCount ? token : undefined;
   }
 
@@ -438,6 +438,15 @@ export class Accounts {
     return result.rows[0]?.account_id;
   }
 
+  async activeSessions(token: string, id: string) {
+    const { rows } = await this.pool.query<{ here: boolean; reference: string; device: string | null; last_activity: Date }>(`
+      SELECT token_hash = $1 AS here, reference, device, last_activity FROM account_sessions
+      WHERE account_id = $3 AND ${liveAccountSession("$2")}
+      ORDER BY here DESC, last_activity DESC
+    `, [digest(token), this.now(), id]);
+    if (rows[0]?.here) return rows;
+  }
+
   async bindIssuerSession(uid: string, token: string, accountId: string) {
     const result = await this.pool.query(`
       INSERT INTO oidc_session_bindings (uid, token_hash)
@@ -448,8 +457,30 @@ export class Accounts {
   }
 
   async signOut(token: string, withIssuer = false) {
-    const db = tokenDatabase(this.pool);
+    await this.endSession(tokenDatabase(this.pool), digest(token), withIssuer);
+  }
+
+  async revokeOtherSession(token: string, id: string, reference: string, withIssuer: boolean) {
+    const holder = digest(token);
+    return inTransaction(this.pool, async db => {
+      // Two devices can try to end one another. Lock both in the same order,
+      // then sample the clock again in case either expired while waiting.
+      const pair = "account_id = $3 AND (token_hash = $1 OR reference = $2)";
+      const keys = [holder, reference, id];
+      await db.query(`SELECT 1 FROM account_sessions WHERE ${pair} ORDER BY token_hash FOR UPDATE`, keys);
+      const { rows } = await db.query<{ token_hash: Buffer }>(`
+        SELECT token_hash FROM account_sessions WHERE ${pair} AND ${liveAccountSession("$4")}
+      `, [...keys, this.now()]);
+      // A missing, foreign, expired or self-referencing target cannot yield two live rows.
+      if (rows.length !== 2) return false;
+      const target = rows.find(row => !row.token_hash.equals(holder))!;
+      await this.endSession(db, target.token_hash, withIssuer);
+      return true;
+    });
+  }
+
+  private async endSession(db: Database, hash: Buffer, withIssuer: boolean) {
     const query = withIssuer ? "SELECT end_login_account_session($1)" : "DELETE FROM account_sessions WHERE token_hash = $1";
-    await db.query(query, [digest(token)]);
+    await db.query(query, [hash]);
   }
 }

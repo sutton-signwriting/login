@@ -55,3 +55,9 @@ main [role=status], main > [role=alert] { margin-top: 12px }
 main.email-change { width: min(100%, 600px) }
 .email-change p + p { margin-top: 8px }
 .email-change button[name=cancel] { background: none; color: var(--accent); box-shadow: none; margin: 0; min-height: 44px }
+main.sessions { width: min(100%, 680px); text-align: start }
+.sessions h2 { font-size: 18px; margin: 24px 0 8px }
+.sessions p { color: var(--muted) }
+.sessions section { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 4px 16px; padding: 12px 16px; margin-block: 8px; background: #f8f8fd; border-radius: 14px }
+.sessions section a { padding-block: 10px; font-weight: 700; color: var(--accent) }

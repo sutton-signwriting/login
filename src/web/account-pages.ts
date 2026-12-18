@@ -16,12 +16,23 @@ import { partnerInteraction } from "./partner-interaction.js";
 import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
-import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern } from "./form-protection.js";
+import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern, uuid } from "./form-protection.js";
 
 const registrationCookie = "__Host-login-registration";
 const legacyProofCookie = "__Host-login-legacy-proof";
 
 type Render = (fields: Record<string, unknown>) => string;
+
+// A display hint only. Never persist the raw user agent or use it for authorization.
+function deviceLabel(request: Request) {
+  const agent = request.get("user-agent") ?? "";
+  const browser = [
+    [/Edg(iOS|A)?\//, "Edge"], [/OPR\//, "Opera"], [/Firefox\/|FxiOS\//, "Firefox"],
+    [/Chrome\/|CriOS\//, "Chrome"], [/Safari\//, "Safari"],
+  ] as const;
+  const platform = ["iPhone", "iPad", "Android", "Windows", "Macintosh", "Linux"].find(name => agent.includes(name));
+  return [browser.find(([pattern]) => pattern.test(agent))?.[1], platform].filter(Boolean).join(" · ");
+}
 
 function validToken(token: unknown) {
   return typeof token === "string" && tokenPattern.test(token) ? token : "";
@@ -52,7 +63,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   const titles: Record<string, string> = {
     "/change-email": messages.changeEmail, "/verify-email-change": messages.verifyEmailChange,
     "/recovery-review": messages.recoveryReview, "/verify-recovery-mailbox": messages.verifyRecoveryMailbox,
-    "/change-password": messages.changePassword,
+    "/change-password": messages.changePassword, "/sessions": messages.sessions,
     "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
     "/connect-signpuddle": messages.connectSignPuddle, "/recover-signpuddle": messages.recoverSignPuddle,
@@ -93,7 +104,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     next();
   };
   router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password",
-    "/change-email", "/verify-email-change"], (request, response, next) => {
+    "/change-email", "/verify-email-change", "/sessions"], (request, response, next) => {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
@@ -213,7 +224,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.post("/verify", async (request, response) => {
     const token = browserToken(request, registrationCookie);
     const { action, email, code } = request.body;
-    const result = await accounts.submitRegistration(token, request.ip ?? "",
+    const result = await accounts.submitRegistration(token, request.ip ?? "", deviceLabel(request),
       action === "change" ? { action, email } : action === "resend" ? { action } : { action: "verify", code });
     const correction = action === "change" && typeof email === "string" ? email.trim().slice(0, 254) : undefined;
     if (result.status === "renewed") {
@@ -242,7 +253,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   async function signIn(request: Request, response: Response) {
     const email = canonicalEmail(request.body.email);
     const password = request.body.password;
-    const token = email && typeof password === "string" && password && await accounts.signIn(email, password);
+    const token = email && typeof password === "string" && password && await accounts.signIn(email, password, deviceLabel(request));
     if (!token) return;
     setSession(response, token);
     return token;
@@ -525,6 +536,32 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     editProfile(request, response.status(422), fields, onboarding, options, error);
   });
+  const activity = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "long", timeZone: "UTC" });
+  const sessionsPage: RequestHandler = async (request, response) => {
+    const token = browserToken(request, sessionCookie);
+    const id = token && await accounts.session(token);
+    const signInAgain = () => response.redirect(303, signInPath(base, request.path));
+    if (!id) return signInAgain();
+    const submit = request.method === "POST";
+    const reference = uuid(submit ? request.body.end : request.query.end);
+    const denied = () => page(request, response.status(403), { problem: messages.invalidRequest });
+    if (submit && (!reference || !await accounts.revokeOtherSession(token, id, reference, !!issuer))) return denied();
+
+    const sessions = await accounts.activeSessions(token, id);
+    if (!sessions) return signInAgain();
+    const [current, ...others] = sessions.map(({ reference, device, last_activity }) => ({
+      reference, device, time: last_activity.toISOString(), activity: activity.format(last_activity),
+    }));
+    if (!submit && request.query.end !== undefined) {
+      const selected = others.find(other => other.reference === reference);
+      if (!selected) return denied();
+      return page(request, response, { selected, localeQuery: "?end=" + selected.reference });
+    }
+    page(request, response, { current, others, notice: submit && messages.deviceSignedOut });
+  };
+  router.get("/sessions", sessionsPage);
+  router.post("/sessions", sessionsPage);
+
   router.get("/logout", async (request, response) => {
     if (await currentProfile(request, response)) page(request, response);
   });

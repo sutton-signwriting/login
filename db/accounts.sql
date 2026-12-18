@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS account_sessions (
   expires_at timestamptz NOT NULL,
   last_activity timestamptz NOT NULL
 );
+-- Separate public selection from the bearer credential and its stored digest.
+ALTER TABLE account_sessions ADD COLUMN IF NOT EXISTS reference uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE account_sessions ADD COLUMN IF NOT EXISTS device text;
+CREATE UNIQUE INDEX IF NOT EXISTS session_reference ON account_sessions (reference);
+CREATE INDEX IF NOT EXISTS holder_sessions ON account_sessions (account_id);
 CREATE INDEX IF NOT EXISTS session_expiry ON account_sessions (expires_at);
 
 CREATE TABLE IF NOT EXISTS account_attempts (

@@ -1,0 +1,46 @@
+{% extends "orbit.njk" %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+  <script defer src="/assets/orbit/sessions.js"></script>
+{% endblock %}
+{% macro details(session, index) %}
+  <p{% if index %} id="activity-{{ index }}"{% endif %}>
+    {% if session.device %}<strong><bdi dir="ltr">{{ session.device }}</bdi></strong><br>{% endif %}
+    {{ messages.lastActive }} <time datetime="{{ session.time }}">{{ session.activity }}</time></p>
+{% endmacro %}
+{% block card %}
+  <main class="sessions">
+    <h1>{{ title }}</h1>
+    {% if problem %}<p role="alert" tabindex="-1" autofocus>{{ problem }}</p>{% endif %}
+    {% if notice %}<p role="status" tabindex="-1" autofocus>{{ notice }}</p>{% endif %}
+    {% if selected %}
+      <h2>{{ messages.logoutOther }}</h2>
+      <section>{{ details(selected) }}</section>
+      <p>{{ messages.logoutOtherEffect }}</p>
+      <form method="post" action="{{ base }}/sessions">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="end" value="{{ selected.reference }}">
+        <button type="submit">{{ messages.logout }}</button>
+      </form>
+      <nav><a href="{{ base }}/sessions">{{ messages.staySignedIn }}</a></nav>
+    {% elif current %}
+      <h2>{{ messages.thisDevice }}</h2>
+      <section>
+        {{ details(current) }}
+        <a href="{{ base }}/logout">{{ messages.logoutHere }}</a>
+      </section>
+      <h2>{{ messages.otherDevices }}</h2>
+      {% for other in others %}
+        <section>
+          {{ details(other, loop.index) }}
+          <a href="{{ base }}/sessions?end={{ other.reference }}" aria-describedby="activity-{{ loop.index }}">{{ messages.logoutOther }}</a>
+        </section>
+      {% else %}
+        <p>{{ messages.onlyDevice }}</p>
+      {% endfor %}
+    {% endif %}
+    <nav>
+      {% if problem %}<a href="{{ base }}/sessions">{{ messages.sessions }}</a>{% endif %}
+      <a href="{{ base }}/account">{{ messages.account }}</a></nav>
+  </main>
+{% endblock %}
