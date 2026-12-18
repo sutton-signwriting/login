@@ -39,9 +39,11 @@ export function resetPartnerPassword({ issuer, pool }: Partner, accounts: Accoun
     const details = interaction.prompt.details;
     const id = await accounts.resetPassword(proof, password, { uid: interaction.uid, requiredAccount: requiredAccount(details) });
     if (!id) return;
-    // Pin the next credential check without submitting a login result.
-    details.recoveredAccount = id;
-    await interaction.persist();
+    // The credential write may have waited past authorization expiry.
+    // Pin the next sign-in only if the interaction is still live.
+    const current = await boundInteraction(issuer, req, res);
+    current.prompt.details.recoveredAccount = id;
+    await current.persist();
     return id;
   });
 }
@@ -50,8 +52,8 @@ export function verifyPartnerRegistration({ issuer, pool }: Partner, accounts: A
   req: Request, res: Response, submit: () => ReturnType<Accounts["submitRegistration"]>) {
   const uid = res.locals.partnerFlow.uid;
   return submitInteraction(pool, uid, async db => {
-    const interaction = await boundInteraction(issuer, req, res);
-    if (requiredAccount(interaction.prompt.details)) {
+    const initial = await boundInteraction(issuer, req, res);
+    if (requiredAccount(initial.prompt.details)) {
       throw new errors.SessionNotFound("Registration changed");
     }
     const result = await submit();
@@ -60,6 +62,7 @@ export function verifyPartnerRegistration({ issuer, pool }: Partner, accounts: A
     if (!login) throw new errors.SessionNotFound("Missing registration session");
     const { matches } = await claims.emailMatches({ id: result.id, token: result.session }, db);
     if (matches.length) {
+      const interaction = await boundInteraction(issuer, req, res);
       const details = interaction.prompt.details;
       // Only this newly verified session may finish or cancel the pending login.
       details.loginBinding = sessionBinding(result.session);

@@ -3769,26 +3769,30 @@ test("SignPuddle Entry recovery offers standalone retry when the interaction exp
   assert.deepEqual(await partner.storedSessions(), []);
 });
 
-test("SignPuddle Entry recovery keeps the proof private and usable after expiry under lock", async t => {
-  const { page, issuer, partner, clock } = await signPuddleFixture(t);
-  const db = new Pool({ ...issuer.database, maxUses: 1 });
-  t.after(() => db.end());
-  await page.goto(partner.origin + "/reader/42/start");
-  await requestEntryReset(page);
-  const link = new URL(resetLink(issuer));
-  await page.goto(link.href);
-  const csrf = await page.locator("[name=csrf]").first().inputValue();
-  const token = link.searchParams.get("token")!;
-  const reply = await readBlockedQueue(db, page, link.origin + link.pathname,
-    lock => lock.query("SELECT 1 FROM oidc_objects WHERE model = 'Interaction' FOR UPDATE"),
-    () => issuer.setTime(clock + 601_000), { csrf, token, password: replacementPassword, confirmation: replacementPassword });
-  assert.equal(reply.status(), 422);
-  const body = await reply.text();
-  assert.match(body, /href="\/en\/forgot-password"/);
-  assert.doesNotMatch(body, /Entry 42|contributor|signpuddle\.org/);
-  assert.ok(!body.includes(token));
-  await page.goto(link.href);
-  await completeReset(page);
-  assert.equal(await page.getByRole("status").count(), 1);
-  assert.deepEqual(await partner.storedSessions(), []);
-});
+for (const stage of ["interaction lock", "password write"]) {
+  test(`SignPuddle Entry recovery keeps the proof private and usable after expiry during the ${stage}`, async t => {
+    const { page, issuer, partner, clock } = await signPuddleFixture(t);
+    const db = new Pool({ ...issuer.database, maxUses: 1 });
+    t.after(() => db.end());
+    await page.goto(partner.origin + "/reader/42/start");
+    await requestEntryReset(page);
+    const link = new URL(resetLink(issuer));
+    await page.goto(link.href);
+    const csrf = await page.locator("[name=csrf]").first().inputValue();
+    const token = link.searchParams.get("token")!;
+    const reply = await readBlockedQueue(db, page, link.origin + link.pathname,
+      lock => lock.query(stage === "interaction lock"
+        ? "SELECT 1 FROM oidc_objects WHERE model = 'Interaction' FOR UPDATE"
+        : "LOCK TABLE account_passwords IN ACCESS EXCLUSIVE MODE"),
+      () => issuer.setTime(clock + 601_000), { csrf, token, password: replacementPassword, confirmation: replacementPassword });
+    assert.equal(reply.status(), 422);
+    const body = await reply.text();
+    assert.match(body, /href="\/en\/forgot-password"/);
+    assert.doesNotMatch(body, /Entry 42|contributor|signpuddle\.org/);
+    assert.ok(!body.includes(token));
+    await page.goto(link.href);
+    await completeReset(page);
+    assert.equal(await page.getByRole("status").count(), 1);
+    assert.deepEqual(await partner.storedSessions(), []);
+  });
+}
