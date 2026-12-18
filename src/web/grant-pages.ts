@@ -175,7 +175,7 @@ export function grantPages(context: AdminPageContext, services: AdminServices) {
     const result = await grants.mutate(session, target, mutation);
     if (result === "saved") return response.redirect(303, path + "?target=" + target + "&saved=1");
     if (result === "reauthenticate") return reauthenticate(request, response, session);
-    if (addition && (result === "duplicate" || result === "stale")) {
+    if (addition && (result === "duplicate" || result === "stale" || result === "invalid")) {
       return show(request, response, placeFields(target, addition.proposed), result);
     }
     denied(request, response, target, result);

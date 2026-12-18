@@ -620,6 +620,14 @@ test("an administrator delegates country and region grants with JavaScript disab
   const submit = (extra: Record<string, string>) => page.request.post(localized, { form: { ...confirmation, ...extra }, maxRedirects: 0 });
   assert.equal((await submit({ role: "admin" })).status(), 422);
   assert.equal((await submit({ review: review + "x" })).status(), 422);
+  const { rows: [removed] } = await db.query("DELETE FROM place_subdivisions WHERE code = 'US-CA' RETURNING name");
+  const retired = await submit({});
+  assert.equal(retired.status(), 422);
+  const retry = await retired.text();
+  assert.match(retry, /name="site" value="partner.example.test".*value="US" selected.*name="role" value="add"/s);
+  assert.doesNotMatch(retry, /value="US-CA"/);
+  assert.deepEqual(await grants(), [{ scope: "country", country: "US", site: "*", role: "edit" }]);
+  await db.query("INSERT INTO place_subdivisions (code, country, name) VALUES ('US-CA', 'US', $1)", [removed.name]);
   await db.query("UPDATE oidc_registered_sites SET sites = array_remove(sites, 'partner.example.test')");
   assert.equal((await submit({})).status(), 422);
   await db.query("UPDATE oidc_registered_sites SET sites = array_append(sites, 'partner.example.test')");
