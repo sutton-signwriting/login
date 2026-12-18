@@ -46,7 +46,7 @@ test("only an operator can resolve established ownership after the replacement m
   assert.equal((await f.post("login", { email: replacement, password })).status, 401);
   run("resolved", "resolve", active);
   const oldSession = await f.post("change-email", { email: "unused@example.test", password }, undefined, session);
-  assert.equal(oldSession.headers.get("location"), "/en/login");
+  assert.equal(oldSession.headers.get("location"), "/en/login?task=change-email");
   run("refused", "resolve", active);
   assert.equal((await f.post("login", { email: original, password })).status, 401);
   assert.equal((await f.post("login", { email: replacement, password })).status, 401);

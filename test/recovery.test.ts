@@ -65,7 +65,7 @@ test("changing Verified Email requires reauthentication and mailbox proof, and p
   const address = "replacement@example.test";
   const requestChange = (password: string, cookie = session) => f.post("change-email",
     { email: " Replacement@Example.Test ", password }, undefined, cookie);
-  assert.equal((await requestChange(original, "")).headers.get("location"), "/en/login");
+  assert.equal((await requestChange(original, "")).headers.get("location"), "/en/login?task=change-email");
   assert.equal((await requestChange("wrong password")).status, 401);
   assert.equal(f.mailbox.length, 1);
   await f.post("forgot-password", { email: owner });

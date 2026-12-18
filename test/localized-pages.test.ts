@@ -1,3 +1,4 @@
+import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
@@ -19,9 +20,11 @@ test("visitors can navigate localized pages and read regional fallback messages"
   const regional = await fetch(base + "/pt-BR/");
   const page = await regional.text();
   assert.match(page, /<html lang="pt-BR" dir="ltr">/);
-  assert.match(page, /Bem-vindo ao SignWriting/);
-  assert.match(page, /href="\/pt-BR\/form">Experimentar o formulário/);
+  assert.match(page, /<h1>Entrar<\/h1>/);
   assert.match(page, /SignWriting Login/);
+  assert.match(page, /href="\/pt-BR\/forgot-password">Solicitar redefinição de senha/);
+  assert.doesNotMatch(page, /href="[^"]*\/(form|location|map|directory)\b/);
+  assert.match(page, /href="\/pt-BR\/signup">Criar conta/);
   const discovery = await fetch(base + "/.well-known/openid-configuration");
   assert.equal(discovery.status, 404);
   assert.equal(new URL(discovery.url).pathname, "/.well-known/openid-configuration");
@@ -76,4 +79,62 @@ test("the Arabic form validates and requires a token bound to the browser cookie
   const valid = await submit(validFields);
   assert.equal(valid.status, 200);
   assert.match(await valid.text(), /تم إرسال النموذج بنجاح/);
+});
+
+test("Orbit fits the approved phone, tablet and desktop widths and supports keyboard password reveal", async t => {
+  const server = startLogin(0);
+  t.after(() => server[Symbol.asyncDispose]());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${address.port}/en/`);
+  await page.evaluate(() => document.fonts.ready);
+  for (const [width, height, cardWidth] of [[390, 844, 351], [768, 1024, 440], [1440, 900, 440]]) {
+    await page.setViewportSize({ width, height });
+    const card = await page.getByRole("main").boundingBox();
+    assert.ok(card);
+    assert.equal(card.width, cardWidth);
+    assert.equal(card.x, (width - cardWidth) / 2);
+    assert.ok(card.y > 0 && card.y + card.height < height);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  assert.ok(await page.evaluate(() => [...document.fonts].some(font => font.family === "Manrope" && font.status === "loaded")));
+  const password = page.getByLabel("Password", { exact: true });
+  await password.fill("synthetic password");
+  await password.press("Tab");
+  assert.equal(await page.locator(":focus").getAttribute("aria-label"), "Show password");
+  await page.keyboard.press("Space");
+  assert.equal(await password.getAttribute("type"), "text");
+  await page.getByRole("button", { name: "Hide password" }).press("Enter");
+  assert.equal(await password.getAttribute("type"), "password");
+  assert.equal(await password.inputValue(), "synthetic password");
+});
+
+test("unavailable and oversized Arabic sign-in responses offer a private retry", async t => {
+  const server = startLogin(0, { host: "/nonexistent-login-test-socket" });
+  t.after(() => server[Symbol.asyncDispose]());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}/ar/login?task=profile`;
+  const form = await fetch(url);
+  const cookie = form.headers.getSetCookie()[0].split(";")[0];
+  const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
+  for (const oversized of [false, true]) {
+    const retry = await fetch(url, {
+      method: "POST", headers: { cookie },
+      body: new URLSearchParams({ csrf, email: "retry@example.test", password: "synthetic-secret".repeat(oversized ? 400 : 1) }),
+    });
+    assert.equal(retry.status, oversized ? 413 : 503);
+    assert.match(retry.headers.get("cache-control")!, /no-store/);
+    const html = await retry.text();
+    assert.match(html, /role="alert"/);
+    assert.match(html, oversized ? /كبيرة جدًا/ : /غير متاحة مؤقتًا/);
+    assert.match(html, /action="\/ar\/login\?task=profile"/);
+    assert.doesNotMatch(html, /synthetic-secret|nonexistent-login/);
+    if (!oversized) assert.match(html, /value="retry@example.test"/);
+  }
 });

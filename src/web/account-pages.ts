@@ -1,3 +1,4 @@
+import { loginTask, signInPath } from "./login-task.js";
 import type { adminPage } from "./admin-page.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { LegacyClaims } from "../accounts/legacy-claims.js";
@@ -51,13 +52,17 @@ export function accountPages(locale: string, messages: typeof english, render: R
   };
   const routes = Object.keys(titles);
   function page(request: Request, response: Response, fields: Record<string, unknown> = {}) {
-    const pagePath = request.path.toLowerCase().replace(/\/$/, "");
-    response.send(render({ pagePath, title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
+    const pagePath = request.path.toLowerCase().replace(/\/$/, "") || "/login";
+    const login = pagePath === "/login";
+    const input = login && hasValidFormToken(request) ? request.body : undefined;
+    const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
+    response.send(render({ pagePath, email, task: login && loginTask(request.query.task),
+      legacyToken: login && validToken(input?.legacyToken ?? request.query.legacyToken), title: titles[pagePath], recoveryForm: Object.hasOwn(recoveryTitles, pagePath),
       csrf: formToken(request, response), ...fields }));
   }
 
-  router.all(routes, (_request, response, next) => {
-    response.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  router.all(["/", ...routes], (_request, response, next) => {
+    response.set({ "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" });
     next();
   });
   const requireFormToken: RequestHandler = (request, response, next) => {
@@ -66,6 +71,17 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   };
+  router.post("/login", (request, response, next) => {
+    const source = request.get("origin");
+    const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
+    const site = request.get("sec-fetch-site");
+    // A no-referrer form can send Origin: null even on a same-origin navigation.
+    const redacted = source === "null" && site === "same-origin";
+    if (site === "cross-site" || (source && source !== expected && !redacted)) {
+      return page(request, response.status(403), { problem: messages.invalidRequest });
+    }
+    next();
+  });
   router.post(routes.filter(path => path !== "/profile"), parseForm, requireFormToken);
   router.post("/profile", parseProfileForm, requireFormToken);
 
@@ -121,7 +137,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
   });
 
   router.get(["/signup", "/forgot-password", "/recovery-review"], (request, response) => page(request, response));
-  router.get("/login", (request, response) => page(request, response, { legacyToken: validToken(request.query.legacyToken) }));
+  router.get(["/", "/login"], async (request, response) => {
+    const session = browserToken(request, sessionCookie);
+    if (session && await accounts.session(session)) return response.redirect(303, base + "/account");
+    page(request, response);
+  });
   router.post("/signup", throttle("signup"), async (request, response) => {
     const email = canonicalEmail(request.body.email);
     const { password, confirmation } = request.body;
@@ -159,9 +179,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.post("/login", throttle("login"), async (request, response) => {
     const legacyToken = validToken(request.body.legacyToken);
     if (!await signIn(request, response)) {
-      return page(request, response.status(401), { legacyToken, email: canonicalEmail(request.body.email), error: messages.signInFailed });
+      return page(request, response.status(401), { error: messages.signInFailed });
     }
-    response.redirect(303, legacyToken ? base + "/verify-signpuddle?token=" + legacyToken : base + "/account");
+    const task = loginTask(request.query.task);
+    response.redirect(303, legacyToken ? base + "/verify-signpuddle?token=" + legacyToken : base + "/" + (task || "account"));
   });
   if (issuer) router.use("/partner/:uid", partnerInteraction(issuer, accounts, profiles, locale, signIn, messages, render));
   async function currentProfile(request: Request, response: Response) {
@@ -169,7 +190,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const id = token && await accounts.session(token);
     const profile = id ? await profiles.get(id) : undefined;
     if (id && profile) return { id, profile };
-    response.redirect(303, base + "/login");
+    response.redirect(303, signInPath(base, request.path));
   }
 
   router.get("/connect-signpuddle", async (request, response) => {

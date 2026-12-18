@@ -1,6 +1,6 @@
 import { createAdminPages } from "./admin-destinations.js";
 import { fileURLToPath } from "node:url";
-import { Router, type ErrorRequestHandler, type Request, type Response } from "express";
+import { static as serveStatic, Router, type ErrorRequestHandler, type Request, type Response } from "express";
 import metadata from "./locales.json" with { type: "json" };
 import { pageContext, templates } from "./localization.js";
 
@@ -31,6 +31,7 @@ export function createPages(places: Places, directory: Directory, activityMap: A
   const { accounts, administration } = services;
   const pages = Router();
   const issuer = administration?.issuer;
+  pages.use("/assets/orbit", serveStatic(fileURLToPath(new URL("./views/orbit/", import.meta.url))));
   pages.use("/assets/signwriting", signWritingAssets());
 
   const pickerScript = fileURLToPath(new URL("./location-picker.js", import.meta.url));
@@ -46,18 +47,17 @@ export function createPages(places: Places, directory: Directory, activityMap: A
     if (issuer) pages.get(base + "/signed-out", (_req, res) => {
       res.send(templates.render("provider-logout.njk", { ...context, pagePath: "/signed-out", title: messages.signedOut }));
     });
-    pages.get(`${base}/`, (_request, response) => {
-      response.send(templates.render("home.njk", { ...context, pagePath: "/" }));
-    });
-
     const placeOptions = localizedPlaceOptions(places, locale.bcp47);
     pages.get(base + "/map", mapPage(context, placeOptions, activityMap));
     pages.use(base, directoryPages(context, accounts, directory, placeOptions));
     const adminPages = administration
       ? createAdminPages(context, { accounts, ...administration, directory, placeOptions }) : [];
     for (const { router } of adminPages) pages.use(base, router);
-    pages.use(base, accountPages(locale.bcp47, messages, (fields) =>
-      templates.render("account.njk", { ...context, ...fields }), placeOptions, services, adminPages.map(page => page.link)));
+    const adminLinks = adminPages.map(page => page.link).filter(link => link.path !== base + "/admin/directory");
+    pages.use(base, accountPages(locale.bcp47, messages, fields => {
+      const directLogin = fields.pagePath === "/login" && !fields.partner;
+      return templates.render(directLogin ? "login.njk" : "account.njk", { ...context, ...fields });
+    }, placeOptions, services, adminLinks));
 
     const locationPath = `${base}/location`;
     const locationContext = { ...context, pagePath: "/location", locationPath };

@@ -299,8 +299,8 @@ test("localized admin links lead to registered step-up returns without JavaScrip
   for (const locale of ["en", "ar", "pt", "pt-BR"]) {
     await page.goto(issuer.origin + "/" + locale + "/account");
     const links = await page.locator('a[href*="/admin/"]').evaluateAll(anchors => anchors.map(a => a.getAttribute("href")));
-    assert.deepEqual(links, [`/${locale}/admin/directory`, `/${locale}/admin/legacy-claims`, `/${locale}/admin/grants`]);
-    for (const link of links) {
+    assert.deepEqual(links, [`/${locale}/admin/legacy-claims`, `/${locale}/admin/grants`]);
+    for (const link of [...links, `/${locale}/admin/directory`]) {
       const destination = issuer.origin + link;
       assert.equal((await page.goto(destination))!.status(), 200);
       const href = await page.locator('a[href*="redirect_uri="]').getAttribute("href");
@@ -1647,7 +1647,7 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   await page.goto(issuer.origin + "/en/login");
   await enterCredentials(page, reviewerEmail);
-  await page.getByRole("link", { name: "Review Directory Entries" }).click({ timeout: 3000 });
+  await page.goto(issuer.origin + "/en/admin/directory");
   await page.getByRole("link", { name: "Confirm sign-in" }).click();
   await enterCredentials(page, reviewerEmail);
   await page.getByText("Private school evidence").waitFor();
@@ -1663,7 +1663,7 @@ test("Directory Entry review, correction and jurisdiction changes work without J
   const contributor = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   await contributor.goto(issuer.origin + "/en/login");
   await enterCredentials(contributor);
-  await contributor.getByRole("link", { name: "My Directory Entries" }).click({ timeout: 3000 });
+  await contributor.goto(issuer.origin + "/en/directory/submissions");
   await contributor.getByRole("link", { name: "Synthetic Rejected School" }).click();
   assert.equal(await contributor.getByRole("status").innerText(), "Rejected");
   assert.equal(await contributor.getByRole("link", { name: "Edit and resubmit" }).count(), 0);

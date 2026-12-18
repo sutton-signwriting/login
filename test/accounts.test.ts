@@ -162,7 +162,7 @@ test("expired, wrong-purpose, and unconfirmed proofs cannot activate sign-in", a
   fixture.advance(20 * 60_000);
   assert.equal(await (await post("verify", { token: fresh, password })).text(), notice);
   assert.equal((await login()).status, 401);
-  assert.equal((await post("profile", { action: "save" })).headers.get("location"), "/en/login");
+  assert.equal((await post("profile", { action: "save" })).headers.get("location"), "/en/login?task=profile");
   for (const path of ["signup", "verify", "login", "logout", "profile"]) {
     assert.equal((await post(path, { csrf: "", email, password, token })).status, 403);
   }
@@ -179,6 +179,12 @@ test("verification charges the token recipient and sign-in charges the canonical
     assert.equal(verify.status, i === 5 ? 429 : 200);
     const login = await fixture.post("login", { email: i % 2 ? email : " OWNER@example.test ", password: "invalid" }, ip);
     assert.equal(login.status, i === 5 ? 429 : 401);
+    if (i === 5) {
+      const html = await login.text();
+      assert.match(html, /Try again in 10 minutes/);
+      assert.match(html, /value="owner@example.test"/);
+      assert.doesNotMatch(html, /value="invalid"/);
+    }
   }
 });
 
@@ -359,5 +365,75 @@ test("the profile schema preserves existing Account UUIDs and only offers onboar
     ]);
   } finally {
     await pool.end();
+  }
+});
+
+test("direct visits recognize a session and resume only the localized task after expiry", async t => {
+  await using f = await accountFixture(t);
+  const email = "returning@example.test";
+  const password = "synthetic returning password";
+  await f.signup(email, password);
+  await f.post("verify", { password, token: verificationLink(f.mailbox[0]).searchParams.get("token")! });
+  const login = await f.post("login", { email, password });
+  const cookie = login.headers.getSetCookie()[0].split(";")[0];
+  await f.post("profile", { action: "skip" }, undefined, cookie);
+  for (const path of ["/", "/en/login", "/pt-BR/"]) {
+    const account = await fetch(f.origin + path, { headers: { cookie } });
+    assert.equal(new URL(account.url).pathname, path.startsWith("/pt") ? "/pt-BR/account" : "/en/account");
+    assert.doesNotMatch(await account.text(), /href="[^"]*\/(directory|form|map)\b/);
+  }
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  await page.goto(f.origin + "/en/");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  assert.equal(await page.getByRole("heading").first().innerText(), "My account");
+  f.advance(8 * 60 * 60_000);
+  await page.goto(f.origin + "/en/change-email?token=discard-me");
+  assert.equal(new URL(page.url()).pathname, "/en/login");
+  assert.doesNotMatch(page.url() + await page.content(), /discard-me/);
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "Português (Brasil)", exact: true }).click();
+  assert.equal(await page.getByRole("button").count(), 1);
+  await page.getByLabel("E-mail").fill(email);
+  await page.getByLabel("Senha").fill("wrong synthetic password");
+  await page.getByRole("button", { name: "Entrar" }).click();
+  assert.equal(await page.getByRole("alert").innerText(), "Não foi possível entrar com esses dados.");
+  assert.equal(await page.getByLabel("E-mail").inputValue(), email);
+  assert.equal(await page.getByLabel("Senha").inputValue(), "");
+  await page.getByLabel("Senha").fill(password);
+  await page.getByRole("button", { name: "Entrar" }).click();
+  assert.equal(new URL(page.url()).pathname, "/pt-BR/change-email");
+});
+
+test("Arabic sign-in rejects cross-site submissions and ignores forged return destinations", async t => {
+  await using f = await accountFixture(t);
+  const email = "local@example.test";
+  const password = "synthetic secret";
+  await f.signup(email, password);
+  await f.post("verify", { password, token: verificationLink(f.mailbox[0]).searchParams.get("token")! });
+  const url = f.origin + "/ar/login";
+  const form = await fetch(url);
+  const cookie = form.headers.getSetCookie()[0].split(";")[0];
+  const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
+  function submit(query: string, headers: Record<string, string>, fields = {}) {
+    return fetch(url + query, {
+      method: "POST", redirect: "manual", headers: { cookie, ...headers },
+      body: new URLSearchParams({ csrf, email, password, ...fields }),
+    });
+  }
+  const foreign: Record<string, string>[] = [{ origin: "https://elsewhere.example.test" }, { "sec-fetch-site": "cross-site" }];
+  for (const headers of foreign) {
+    const denied = await submit("", headers);
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /synthetic secret|local@example/);
+    assert.equal(denied.headers.get("set-cookie"), null);
+  }
+  for (const task of ["//elsewhere.example.test", "profile/../../logout", "https://elsewhere.example.test"]) {
+    const response = await submit("?task=" + encodeURIComponent(task), {}, { returnTo: task });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), "/ar/account");
   }
 });

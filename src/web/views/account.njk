@@ -1,6 +1,5 @@
 {% extends "layout.njk" %}
 {% if token %}{% set localeQuery = "?token=" + token %}{% endif %}
-{% if legacyToken %}{% set localeQuery = "?legacyToken=" + legacyToken %}{% endif %}
 {% if resume %}{% set localeQuery = "?resume=" + resume %}{% endif %}
 {% block head %}
   {% if signs.length %}
@@ -27,8 +26,6 @@
     {% for link in adminLinks %}
       <p><a href="{{ link.path }}">{{ link.title }}</a></p>
     {% endfor %}
-    <p><a href="{{ base }}/directory/submissions">{{ messages.directoryMyEntries }}</a></p>
-    <p><a href="{{ base }}/directory/submit">{{ messages.directorySubmit }}</a></p>
     <p><a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a></p>
     <p><a href="{{ base }}/change-email">{{ messages.changeEmail }}</a></p>
     <form method="post" action="{{ base }}/logout">
@@ -87,7 +84,6 @@
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ base }}{{ pagePath }}{% endif %}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      {% if pagePath == "/login" and legacyToken %}<input type="hidden" name="legacyToken" value="{{ legacyToken }}">{% endif %}
       {% if pagePath == "/verify" %}
         <input type="hidden" name="token" value="{{ token }}">
       {% else %}

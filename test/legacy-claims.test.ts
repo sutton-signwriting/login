@@ -44,7 +44,7 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
   assert.match(await account.text(), /href="\/en\/connect-signpuddle">Connect your existing SignPuddle account</);
 
   const url = f.origin + "/en/" + route;
-  assert.equal((await fetch(url, { redirect: "manual" })).headers.get("location"), "/en/login");
+  assert.equal((await fetch(url, { redirect: "manual" })).headers.get("location"), "/en/login?task=connect-signpuddle");
   const form = await fetch(url, { headers: { cookie: session } });
   const html = await form.text();
   assert.match(html, /method="post" action="\/en\/connect-signpuddle"/);
@@ -53,7 +53,7 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
 
   for (const name of ["Synthetic One", "Synthetic Two"]) await seed(f, name, name + " password");
   const fields = { legacyUsername: "Synthetic One", password: "Synthetic One password" };
-  assert.equal((await f.post(route, fields)).headers.get("location"), "/en/login");
+  assert.equal((await f.post(route, fields)).headers.get("location"), "/en/login?task=connect-signpuddle");
   assert.equal((await f.post(route, { ...fields, csrf: "" }, undefined, session)).status, 403);
   for (const [field, error] of [["legacyUsername", "Enter your SignPuddle 2.0 username."], ["password", "Enter your password."]]) {
     const invalid = await f.post(route, { ...fields, [field]: "" }, undefined, session);

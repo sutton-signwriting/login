@@ -1,0 +1,5 @@
+<ul>
+  {% for option in locales %}
+  <li><a href="{% if localeLinks %}{{ localeLinks[option.bcp47] }}{% elif partner %}{{ formAction }}?language={{ option.bcp47 }}{% else %}/{{ option.bcp47 }}{{ pagePath }}{{ localeQuery }}{% endif %}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
+  {% endfor %}
+</ul>

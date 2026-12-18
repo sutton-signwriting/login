@@ -132,8 +132,7 @@ test("visitors browse public Activity Telemetry shades", async (t) => {
         const context = await browser.newContext({ javaScriptEnabled });
         try {
           const page = await context.newPage();
-          await page.goto(new URL(".", map).href);
-          await page.getByRole("link", { name: "Activity map" }).click();
+          await page.goto(map);
           const country = page.locator('path[data-country="BR"]');
           assert.equal(await country.locator("title").textContent(), "Brazil · Medium");
           assert.equal(await country.getAttribute("data-shade"), "medium");

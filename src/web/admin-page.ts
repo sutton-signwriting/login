@@ -1,3 +1,4 @@
+import { signInPath } from "./login-task.js";
 import type { AdminPageContext } from "./admin-destinations.js";
 import type { LegacyReviews } from "../accounts/legacy-reviews.js";
 import type { Directory } from "../directory.js";
@@ -44,7 +45,7 @@ export function adminPage(context: AdminPageContext, { accounts, issuer, grants 
   router.all(pagePath, async (request, response, next) => {
     const token = browserToken(request, sessionCookie);
     const accountId = token && await accounts.session(token);
-    if (!token || !accountId) return response.redirect(303, base + "/login");
+    if (!token || !accountId) return response.redirect(303, signInPath(base, pagePath));
     const admins = await grants.adminGrants(accountId);
     if (!allowed(admins)) return render(request, response, 403, { problem: messages.grantForbidden });
     const issuerSession = await issuer.Session.get(issuer.createContext(request, response));

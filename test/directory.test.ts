@@ -35,7 +35,7 @@ test("a contributor submits a pending Directory Entry through localized forms wi
     await page.getByLabel("Senha", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Entrar" }).click();
     await page.getByRole("button", { name: "Pular por agora" }).click();
-    await page.getByRole("link", { name: "Enviar local para análise" }).click();
+    await page.goto(origin + "/pt-BR/directory/submit");
 
     await page.getByLabel("Nome público").fill("Synthetic SignWriting School");
     await page.getByLabel("Categoria").selectOption("school");

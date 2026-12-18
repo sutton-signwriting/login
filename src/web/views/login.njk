@@ -1,0 +1,53 @@
+{% extends "layout.njk" %}
+{% if task %}{% set localeQuery = "?task=" + task %}{% endif %}
+{% if legacyToken %}{% set localeQuery = "?legacyToken=" + legacyToken %}{% endif %}
+{% block head %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+  <script defer src="/assets/orbit/password.js"></script>
+{% endblock %}
+{% block body %}
+  <a class="brand" href="{{ base }}/" dir="ltr" aria-label="{{ messages.siteName }}">
+    <span class="mark"></span>SignWriting <span>Login</span>
+  </a>
+  <main>
+    <h1>{{ title }}</h1>
+    <p>{{ messages.loginIntro }}</p>
+    <form method="post" action="{{ base }}/login{% if task %}?task={{ task }}{% endif %}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if legacyToken %}<input type="hidden" name="legacyToken" value="{{ legacyToken }}">{% endif %}
+      {% if problem or error %}
+        <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
+      {% endif %}
+      <div class="field">
+        <label for="email">{{ messages.email }}</label>
+        <input id="email" type="email" name="email" value="{{ email }}" dir="ltr" autocomplete="username" spellcheck="false" required>
+      </div>
+      <div class="field">
+        <label for="password">{{ messages.password }}</label>
+        <input id="password" type="password" name="password" dir="ltr" autocomplete="current-password" required>
+        <button type="button" hidden aria-controls="password"
+                data-show="{{ messages.showPassword }}" data-hide="{{ messages.hidePassword }}">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M2 12Q6 5 12 5t10 7q-4 7-10 7T2 12Z"/><circle cx="12" cy="12" r="3.2"/>
+            <path class="slash" d="M3 3l18 18"/>
+          </svg>
+        </button>
+      </div>
+      <button type="submit">{{ title }}</button>
+    </form>
+    <nav>
+      <a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a>
+      <a href="{{ base }}/signup">{{ messages.signup }}</a>
+    </nav>
+  </main>
+  <details>
+    <summary aria-label="{{ messages.language }} · {{ locale.native }}">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.3"/><ellipse cx="12" cy="12" rx="4" ry="9.3"/><path d="M3 12h18"/>
+      </svg>
+      {{ locale.native }}
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+    </summary>
+    {% include "languages.njk" %}
+  </details>
+{% endblock %}
