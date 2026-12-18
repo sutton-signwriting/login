@@ -63,9 +63,14 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
   return true;
 }
 
-// Once a reviewer asks a question, keep the submission that prompted it.
+// The audit event is the pending referral until a recipient is agreed.
+function referralPending(request: "r" | "legacy_claim_requests") {
+  return `EXISTS (SELECT FROM legacy_review_audit a WHERE a.case_id = ${request}.case_id AND a.outcome = 'referred')`;
+}
+
+// Preserve evidence already attached to a question or referral.
 const canUpdateIntake = `NOT legacy_claim_requests.manual_assistance
-  AND NOT legacy_claim_requests.referral_pending
+  AND NOT ${referralPending("legacy_claim_requests")}
   AND legacy_claim_requests.question IS NULL AND legacy_claim_requests.replies = '[]'::jsonb`;
 
 const mergeReviewEvidence = `ON CONFLICT (source, legacy_username, account_id) DO UPDATE
@@ -139,7 +144,7 @@ async function unclaimedMatches(db: Database, id: string, mailbox?: string) {
 
 const openRequests = `FROM legacy_claim_requests r
   LEFT JOIN legacy_identities i USING (source, legacy_username)
-  WHERE r.source = 'sp20' AND NOT r.referral_pending AND i.account_id IS DISTINCT FROM r.account_id`;
+  WHERE r.source = 'sp20' AND NOT ${referralPending("r")} AND i.account_id IS DISTINCT FROM r.account_id`;
 
 export const pendingRequests = `${openRequests} AND r.question IS NULL`;
 export const waitingRequests = `${openRequests} AND r.question IS NOT NULL`;
@@ -213,17 +218,17 @@ export class LegacyClaims {
 
   async assistanceStatus(accountId: string) {
     const status = { pending: [] as string[], disputed: [] as string[], referred: [] as string[], denied: [] as string[], approved: [] as string[] };
-    type Waiting = { state: "waiting"; legacy_username: string; case_id: string; revision: string; question: string };
+    type Waiting = { state: "waiting"; disputed: boolean; legacy_username: string; case_id: string; revision: string; question: string };
     const waiting: Waiting[] = [];
     const { rows } = await this.pool.query<Waiting | { legacy_username: string; state: keyof typeof status }>(`
-      SELECT r.legacy_username, CASE WHEN r.referral_pending THEN 'referred' WHEN r.question IS NOT NULL THEN 'waiting'
-        WHEN i.account_id IS NOT NULL THEN 'disputed' ELSE 'pending' END AS state, r.case_id, r.revision, r.question
+      SELECT r.legacy_username, CASE WHEN ${referralPending("r")} THEN 'referred' WHEN r.question IS NOT NULL THEN 'waiting'
+        WHEN i.account_id IS NOT NULL THEN 'disputed' ELSE 'pending' END AS state, r.case_id, r.revision, r.question, i.account_id IS NOT NULL AS disputed
       FROM legacy_claim_requests r LEFT JOIN legacy_identities i USING (source, legacy_username)
-      WHERE r.source = 'sp20' AND r.account_id = $1 AND (r.manual_assistance OR r.referral_pending OR EXISTS (
-        SELECT FROM legacy_review_audit a WHERE a.case_id = r.case_id AND a.outcome IN ('unresolved', 'waiting')
+      WHERE r.source = 'sp20' AND r.account_id = $1 AND (r.manual_assistance OR EXISTS (
+        SELECT FROM legacy_review_audit a WHERE a.case_id = r.case_id AND a.outcome IN ('unresolved', 'waiting', 'referred')
       ))
       UNION
-      SELECT a.legacy_username, a.outcome, NULL, NULL, NULL FROM legacy_review_audit a
+      SELECT a.legacy_username, a.outcome, NULL, NULL, NULL, false FROM legacy_review_audit a
       WHERE a.source = 'sp20' AND a.claimant = $1 AND a.outcome IN ('approved', 'denied')
         AND NOT EXISTS (SELECT FROM legacy_claim_requests r WHERE r.source = a.source
           AND r.legacy_username = a.legacy_username AND r.account_id = a.claimant)

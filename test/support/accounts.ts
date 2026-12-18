@@ -118,7 +118,7 @@ export async function grantLegacyPermissions(owner: Pool) {
     GRANT SELECT, INSERT, DELETE ON legacy_email_selections, legacy_email_declines TO login_web;
     GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON legacy_password_proofs TO login_web;
     GRANT SELECT, INSERT ON legacy_identities TO login_web;
-    GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence, manual_assistance, question, replies, referral_pending) ON legacy_claim_requests TO login_web;
+    GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence, manual_assistance, question, replies) ON legacy_claim_requests TO login_web;
     GRANT SELECT, INSERT ON legacy_review_audit TO login_web;
   `);
 }

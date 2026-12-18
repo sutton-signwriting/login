@@ -245,7 +245,6 @@ CREATE OR REPLACE TRIGGER legacy_mailbox_import
 ALTER TABLE legacy_claim_requests
   ADD COLUMN IF NOT EXISTS question text,
   ADD COLUMN IF NOT EXISTS replies jsonb NOT NULL DEFAULT '[]',
-  ADD COLUMN IF NOT EXISTS referral_pending boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS manual_assistance boolean,
   ADD COLUMN IF NOT EXISTS case_id uuid NOT NULL DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS revision uuid NOT NULL DEFAULT gen_random_uuid(),

@@ -28,11 +28,16 @@
       <nav><a href="{{ base }}{{ pagePath }}{{ localeQuery }}">{{ title }}</a></nav>
     {% elif receipt %}
       <h2 role="status" tabindex="-1" autofocus>{{ messages.matchResults }}</h2>
+      {% set conflict = false %}
       <ul>
         {% for item in receipt %}
+          {% if item.status == "matchConflict" %}{% set conflict = true %}{% endif %}
           <li>{{ messages[item.status] }} <bdi>{{ item.username }}</bdi>{{ handleResult(item.protection) }}</li>
         {% endfor %}
       </ul>
+      {% if conflict %}
+        <p>{{ messages.disputeGuide }} <a href="{{ base }}/recover-signpuddle">{{ messages.recoverSignPuddle }}</a></p>
+      {% endif %}
       {% if not signupLinking %}<nav><a href="{{ base }}{{ pagePath }}">{{ title }}</a></nav>{% endif %}
     {% elif summary %}
       <h2>{{ messages.matchReview }}</h2>
@@ -66,7 +71,8 @@
         {% if submitted %}<p role="status" tabindex="-1" autofocus>{{ messages.legacyClaimResult }}</p>{% endif %}
         {% if answered %}<p role="status" tabindex="-1" autofocus>{{ messages.replySent }} · <bdi>{{ answered }}</bdi></p>{% endif %}
         {% for item in waiting %}
-          <h2><bdi>{{ item.legacy_username }}</bdi> · {{ messages.waitingEvidence }}</h2>
+          <h2><bdi>{{ item.legacy_username }}</bdi> · {% if item.disputed %}{{ messages.ownershipDisputes }} · {% endif %}{{ messages.waitingEvidence }}</h2>
+          {% if item.disputed %}<p>{{ messages.disputeLimits }}</p>{% endif %}
           <p dir="auto">{{ item.question }}</p>
           <form method="post" action="{{ base }}{{ pagePath }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">

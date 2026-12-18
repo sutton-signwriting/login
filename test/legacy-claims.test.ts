@@ -944,6 +944,7 @@ test("a concurrent password owner keeps the exact name while other email choices
     assert.equal((await first).status, 200);
     const receipt = await (await second).text();
     assert.match(receipt, /No longer available <bdi>River/);
+    assert.match(receipt, /Ownership disputes.*cannot transfer[\s\S]*href="\/en\/recover-signpuddle"/);
     assert.match(receipt, /Linked <bdi>Lake/);
     assert.doesNotMatch(receipt, /@river|other@example.test/);
   });

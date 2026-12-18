@@ -89,8 +89,9 @@ export class LegacyReviews {
       const { rows: [row] } = await db.query<{ draft: Preview }>(`SELECT assistance_review AS draft FROM account_sessions
         WHERE token_hash = $1 AND assistance_review->>'reference' = $2`, key);
       const draft = row?.draft;
-      if (!draft || draft.dispute !== dispute || !reviewOutcomes(dispute).includes(draft.outcome) || draft.uid !== session.uid || draft.authTime !== session.authTime) return "changed";
-      if (draft.claimant === session.accountId) return "forbidden";
+      if (!draft || draft.dispute !== dispute || !reviewOutcomes(dispute).includes(draft.outcome)
+        || draft.uid !== session.uid || draft.authTime !== session.authTime) return "changed";
+      if (draft.claimant === session.accountId || draft.owner === session.accountId) return "forbidden";
       const claim = await lockClaim(db, draft.username, draft.claimant);
       if (!claim) return "changed";
       const [pending] = await cases(db, session.accountId, dispute, draft, true);
@@ -118,8 +119,7 @@ export class LegacyReviews {
           await db.query(`DELETE FROM legacy_recovery_tokens WHERE source = 'sp20'
             AND legacy_username = $1 AND account_id = $2`, [username, claimant]);
         } else if (outcome !== "approved") {
-          await db.query(`UPDATE legacy_claim_requests SET revision = gen_random_uuid(), question = $2,
-            referral_pending = $3 WHERE case_id = $1`, [caseId, question, outcome === "referred"]);
+          await db.query("UPDATE legacy_claim_requests SET revision = gen_random_uuid(), question = $2 WHERE case_id = $1", [caseId, question]);
         }
         return [{ username, claimant, outcome }];
       };

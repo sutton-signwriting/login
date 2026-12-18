@@ -1988,11 +1988,11 @@ async function reviewFixture(t: TestContext) {
   t.after(() => browser.close());
   const url = issuer.origin + "/pt-BR/admin/legacy-claims";
   const linked = issuer.origin + "/pt-BR/connect-signpuddle";
-  async function signIn(address: string, javaScriptEnabled = false) {
+  async function signIn(address: string, javaScriptEnabled = false, review = address === reviewerEmail) {
     const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled });
     await page.goto(issuer.origin + "/en/login");
     await enterCredentials(page, address);
-    if (address === reviewerEmail) {
+    if (review) {
       await page.goto(issuer.origin + "/en/admin/legacy-claims");
       await page.getByRole("link", { name: "Confirm sign-in" }).click();
       await enterCredentials(page, address);
@@ -2024,7 +2024,21 @@ test("ownership disputes keep the current owner through evidence and pending ref
   assert.equal((await page.request.post(assistance, { form })).status(), 409);
   assert.equal((await db.query("SELECT FROM legacy_review_audit")).rowCount, 0);
   const requester = await signIn(email);
-  assert.equal((await requester.request.get(url)).status(), 403);
+  const denied = await requester.request.get(url);
+  assert.equal(denied.status(), 403);
+  assert.doesNotMatch(await denied.text(), new RegExp(owner + "|Workshop records"));
+
+  await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [owner]);
+  await db.query("INSERT INTO account_passwords VALUES ($1,$2)", [owner, await argon2.hash(password)]);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global','*','admin')", [owner]);
+  const ownerPage = await signIn("owner@example.test", false, true);
+  await ownerPage.goto(linked);
+  const self = await ownerPage.request.post(url, { form: { ...form, outcome: "unresolved",
+    csrf: await ownerPage.locator("[name=csrf]").first().inputValue() } });
+  assert.equal(self.status(), 403);
+  assert.doesNotMatch(await self.text(), /Workshop records/);
+  assert.equal((await db.query("SELECT FROM legacy_review_audit")).rowCount, 0);
+
   async function propose(outcome: string, assessment: string) {
     await page.locator("[name=assessment]").fill(assessment);
     if (outcome === "waiting") await page.locator("[name=question]").fill("Which workshop?");
@@ -2041,6 +2055,7 @@ test("ownership disputes keep the current owner through evidence and pending ref
   assert.match(await (await page.request.get(url + "?waiting=1")).text(), /Which workshop/);
   assert.doesNotMatch(await (await page.request.get(assistance + "?waiting=1")).text(), /Which workshop/);
   await requester.goto(linked);
+  assert.match(await requester.locator("main").innerText(), /Atlas.*Disputas de titularidade.*Aguardando evidências/);
   await requester.locator("[name=reply]").fill("Recife 2012");
   await requester.locator("[value=reply]").click();
   await page.goto(url);
@@ -2065,6 +2080,9 @@ test("ownership disputes keep the current owner through evidence and pending ref
   assert.match(await requester.locator("main").innerText(), /Atlas.*Encaminhamento pendente/);
   assert.doesNotMatch(await requester.content(), new RegExp(owner + "|Private findings"));
   assert.doesNotMatch(await (await page.request.get(url)).text(), /Atlas/);
+  const privateHistory = await ownerPage.request.get(url + "?reviewed=1");
+  assert.equal(privateHistory.status(), 200);
+  assert.doesNotMatch(await privateHistory.text(), /Atlas|Private findings/);
   assert.match(await (await page.request.get(url + "?reviewed=1")).text(), /Atlas[\s\S]*Encaminhamento pendente/);
   assert.deepEqual((await db.query("SELECT account_id, protected_handle FROM legacy_identities")).rows,
     [{ account_id: owner, protected_handle: "atlas" }]);
