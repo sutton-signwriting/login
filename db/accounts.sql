@@ -191,6 +191,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS protected_handle_owner ON legacy_identities (p
   WHERE protected_handle IS NOT NULL;
 CREATE INDEX IF NOT EXISTS legacy_identity_owner ON legacy_identities (account_id);
 
+-- Pre-upgrade links have no claim timestamps. Apply the eligibility rules at
+-- migration time only where the owner is certain, never replacing a winner.
+WITH previous_claims AS (
+  SELECT lower(legacy_username) AS folded, min(legacy_username) AS spelling
+  FROM legacy_identities
+  WHERE source = 'sp20' AND legacy_username ~ '^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$'
+    AND lower(legacy_username) NOT IN
+      ('admin', 'login', 'logout', 'api', 'oauth', 'oidc', 'account', 'directory', 'map', 'support', 'healthz')
+  GROUP BY lower(legacy_username)
+  HAVING count(DISTINCT account_id) = 1 AND count(protected_handle) = 0
+)
+UPDATE legacy_identities i SET protected_handle = p.folded
+FROM previous_claims p WHERE i.source = 'sp20' AND i.legacy_username = p.spelling;
+
 CREATE OR REPLACE VIEW historical_handle_collisions AS
   SELECT a.account_id, a.username, h.legacy_username
   FROM global_accounts a JOIN historical_handle_names h ON a.username = h.folded

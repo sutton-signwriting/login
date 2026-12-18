@@ -135,6 +135,15 @@ From the account page, choose **Connect your existing SignPuddle account** to pr
 
 The account schema keeps imported `sp20` records in `legacy_claim_accounts`. A successful claim records the exact Legacy Identity, clears its `password_md5` and settles pending proofs and requests in one transaction. The first claim for an eligible Community Handle stores its lowercase spelling in `legacy_identities.protected_handle`. Other capitalization variants keep their exact Legacy Identities. A claim leaves the active handle unchanged. After reconciliation the owner can select a protected handle in the profile. Switching or clearing it preserves the protection.
 
+On upgrade, earlier links with one known owner receive protection. Earlier links have no claim timestamp, so different owners of case variants require private reconciliation. Their handle stays reserved even if another variant is claimed. The schema owner can find groups to check with the following query. Exclude site reservations and incompatible names from review.
+
+```sql
+SELECT lower(legacy_username) AS folded, array_agg(legacy_username ORDER BY legacy_username) AS spellings
+FROM legacy_identities WHERE source = 'sp20'
+GROUP BY lower(legacy_username)
+HAVING count(DISTINCT account_id) > 1 AND count(protected_handle) = 0;
+```
+
 Choose **Recover a SignPuddle username** to request a 20-minute link at the saved address or submit evidence for manual review. Shared addresses, missing proof and conflicting claims go to the review queue. The link must be confirmed while signed in to the requesting Global Account.
 
 On the account page, **Review SignPuddle claims** opens pending requests for a global admin covering the configured Login hostname or all sites. Decisions require sign-in within the past 15 minutes. The reviewer records an evidence assessment and can approve, deny or leave a case unresolved. An existing link keeps its owner. The audit retains the evidence assessed, the reviewer, the time and the outcome.

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import type { PoolClient } from "pg";
 import { accountFixture, prepareLegacyWebRole, verificationLink } from "./support/accounts.js";
@@ -74,6 +75,38 @@ test("one holder protects several eligible handles without changing the active h
     { legacy_username: "River", username: "current", protected_handle: "river" },
     { legacy_username: "Kelvin", username: "current", protected_handle: null },
   ]);
+});
+
+test("upgrading protects earlier owners and leaves competing historical owners for reconciliation", async t => {
+  await using f = await accountFixture(t);
+  const earlier = await registerHolder(f, "earlier@example.test");
+  const later = await registerHolder(f, "later@example.test");
+  for (const name of ["River", "RIVER", "Bird", "BIRD", "bird", "Admin", "Kelvin"]) {
+    await seed(f, name, "synthetic password");
+  }
+  await f.pool.query(`
+    DROP VIEW historical_handle_collisions;
+    ALTER TABLE legacy_identities DROP COLUMN protected_handle;
+    INSERT INTO legacy_identities (source, legacy_username, account_id)
+      SELECT source, legacy_username, account_id FROM legacy_claim_accounts JOIN global_accounts
+        ON verified_email = CASE WHEN legacy_username = 'BIRD' THEN 'later@example.test' ELSE 'earlier@example.test' END
+      WHERE legacy_username NOT IN ('RIVER', 'bird');
+    UPDATE legacy_claim_accounts SET password_md5 = NULL WHERE legacy_username NOT IN ('RIVER', 'bird');
+    SELECT reconcile_handles(ARRAY['River', 'RIVER', 'Bird', 'BIRD', 'bird', 'Admin', 'Kelvin']);
+  `);
+  const schema = await readFile("db/accounts.sql", "utf8");
+  await f.pool.query(schema);
+  for (const legacyUsername of ["RIVER", "bird"]) {
+    assert.equal((await f.post(route, { legacyUsername, password: "synthetic password" }, undefined, later)).status, 303);
+  }
+  await f.pool.query(schema);
+  assert.deepEqual((await f.pool.query(`SELECT legacy_username, verified_email, protected_handle
+    FROM legacy_identities JOIN global_accounts USING (account_id) WHERE protected_handle IS NOT NULL`)).rows,
+    [{ legacy_username: "River", verified_email: "earlier@example.test", protected_handle: "river" }]);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 7);
+  const save = (username: string) => f.post("profile", { action: "save", preferred_locale: "en", username }, undefined, earlier);
+  assert.equal((await save("River")).status, 303);
+  assert.equal((await save("Bird")).status, 422);
 });
 
 async function waitForBlockedWrites(db: PoolClient, count: number) {

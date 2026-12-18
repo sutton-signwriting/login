@@ -35,7 +35,8 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
   const key = [username, claimant];
   const linked = await db.query(`INSERT INTO legacy_identities (source, legacy_username, account_id, protected_handle)
     SELECT 'sp20', $1, $2, CASE WHEN NOT EXISTS (
-      SELECT FROM legacy_identities WHERE protected_handle = $3
+      SELECT FROM historical_handle_names h JOIN legacy_identities i USING (legacy_username)
+      WHERE h.folded = $3 AND i.source = 'sp20'
     ) THEN $3 END
     ON CONFLICT (source, legacy_username) DO NOTHING`, [...key, handle]);
   if (!linked.rowCount) return false;
