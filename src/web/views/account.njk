@@ -8,7 +8,7 @@
     <p role="status">{{ notice }}</p>
     <p><a href="{{ base }}/login">{{ messages.login }}</a></p>
     <p><a href="{{ base }}/signup">{{ messages.signup }}</a></p>
-  {% elif pagePath == "/recover-signpuddle" or pagePath == "/assist-signpuddle" or pagePath == "/verify-signpuddle" %}
+  {% elif pagePath == "/recover-signpuddle" or pagePath == "/verify-signpuddle" %}
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% if submitted %}<p role="status">{{ messages.legacyRecoveryRequested }}</p>{% endif %}
     <form method="post" action="{{ base }}{{ pagePath }}">
@@ -16,11 +16,7 @@
       {% if pagePath != "/verify-signpuddle" %}
         <p><label>{{ messages.legacyUsername }} <input name="legacyUsername" value="{{ legacyUsername }}" autocomplete="off" required></label></p>
         <p><label>{{ messages.legacyEvidence }} <textarea name="evidence" maxlength="1000">{{ evidence }}</textarea></label></p>
-        {% if pagePath == "/assist-signpuddle" %}
-          <button>{{ messages.legacyRequestReview }}</button>
-        {% else %}
-          <button>{{ messages.legacyEmailRecovery }}</button>
-        {% endif %}
+        <button>{{ messages.legacyEmailRecovery }}</button>
       {% else %}
         <input type="hidden" name="proof" value="{{ proof }}">
         <button>{{ title }}</button>

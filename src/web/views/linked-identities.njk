@@ -63,6 +63,7 @@
         {% endif %}
         {{ handleResult(protection) }}
         {% if submitted %}<p role="status" tabindex="-1" autofocus>{{ messages.legacyClaimResult }}</p>{% endif %}
+        {% for username in pending %}<p><bdi>{{ username }}</bdi> · {{ messages.assistancePending }}</p>{% endfor %}
         <h2>{{ messages.signPuddleAccounts }} ({{ identities.length }})</h2>
         {% if identities.length %}
           <ul>{% for username in identities %}<li><bdi>{{ username }}</bdi></li>{% endfor %}</ul>

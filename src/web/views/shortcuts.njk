@@ -37,7 +37,7 @@
     <a href="{{ base }}/change-email">{{ messages.emailAddress }}</a>
     <a href="{{ base }}/sessions">{{ messages.sessions }}</a>
     <h2>{{ messages.linkedIdentities }}</h2>
-    <a href="{{ base }}/connect-signpuddle">{{ messages.signPuddleAccounts }}</a>
+    <a href="{{ base }}/connect-signpuddle">{{ messages.signPuddleAccounts }}{% if pending.length %} <span>{{ pending.length }} {{ messages.pendingCount }}</span>{% endif %}</a>
     {% if adminLinks.length %}
       <h2>{{ messages.administration }}</h2>
       {% for link in adminLinks %}

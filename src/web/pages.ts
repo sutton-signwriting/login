@@ -60,6 +60,7 @@ export function createPages(places: Places, directory: Directory, activityMap: A
       const template = fields.credentials ? "login.njk"
         : fields.pagePath === "/profile" ? "profile.njk"
         : fields.pagePath === "/connect-signpuddle" ? "linked-identities.njk"
+        : fields.pagePath === "/assist-signpuddle" ? "assistance.njk"
         : fields.pagePath === "/sessions" ? "sessions.njk"
         : fields.pagePath === "/change-password" ? "change-password.njk"
         : fields.pagePath === "/change-email" || fields.pagePath === "/verify-email-change" ? "change-email.njk"

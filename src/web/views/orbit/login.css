@@ -93,3 +93,17 @@ main.identities { width: min(100%, 600px); text-align: start }
 .matches input:focus-visible { outline: 3px solid var(--accent) }
 .matches label:has(:checked) { color: var(--accent) }
 .matches [role=status] { margin: 0; font-size: 14px; color: var(--muted) }
+.assistance label.writing { display: grid; gap: 6px; margin-block: 8px; padding: 0 }
+.assistance .writing :is(input, textarea) {
+  font: inherit;
+  color: #211e42;
+  background: #f8f8fd;
+  width: 100%;
+  height: auto;
+  padding: 12px;
+  border: 1px solid #d6d5e4;
+  border-radius: 12px;
+}
+.assistance textarea { min-height: 100px; resize: vertical }
+.assistance button:not([type]) { color: var(--accent); min-height: 44px; font-weight: 700 }
+.assistance fieldset p { margin-block: 8px }

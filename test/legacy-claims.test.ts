@@ -537,7 +537,8 @@ test("shared mailboxes receive proof while missing proof and competing claimants
   const evidence = "I can identify my synthetic contribution.";
   for (const name of ["Shared A", "No mailbox"]) assert.equal((await recover(name, claimant, { evidence })).status, 303);
   assert.equal(f.mailbox[2]?.to, "shared@example.test");
-  await recover("Inaccessible", claimant, { action: "review", evidence });
+  const review = await assistance(f, claimant, "Inaccessible", { source0: "Notebook", detail0: evidence });
+  await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, claimant);
   await recover("Disputed", claimant);
   await f.waitForMail(4);
   const disputedToken = verificationLink(f.mailbox[3]).searchParams.get("token")!;
@@ -547,7 +548,7 @@ test("shared mailboxes receive proof while missing proof and competing claimants
   assert.deepEqual((await f.pool.query(`SELECT legacy_username, evidence FROM legacy_claim_requests
     ORDER BY legacy_username, evidence`)).rows,
   [{ legacy_username: "Disputed", evidence: "" }, { legacy_username: "Disputed", evidence },
-    { legacy_username: "Inaccessible", evidence }, { legacy_username: "No mailbox", evidence }]);
+    { legacy_username: "Inaccessible", evidence: "Notebook\n" + evidence }, { legacy_username: "No mailbox", evidence }]);
   assert.equal((await f.pool.query("SELECT * FROM legacy_identities")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT * FROM legacy_claim_accounts WHERE password_md5 IS NULL")).rowCount, 0);
 });
@@ -632,7 +633,9 @@ test("a mailbox dispute preserves newer evidence on an existing case and invalid
   const second = await registerHolder(f, "second@example.test");
   const fields = { legacyUsername: "Pending" };
   await seed(f, fields.legacyUsername, "synthetic password");
-  await f.post("assist-signpuddle", fields, undefined, first);
+  await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = NULL");
+  await f.post("recover-signpuddle", fields, undefined, first);
+  await f.pool.query("UPDATE legacy_claim_accounts SET recovery_email = 'shared@example.test'");
   const { rows: [before] } = await f.pool.query("SELECT case_id, revision FROM legacy_claim_requests");
   const evidence = "Details of an earlier synthetic contribution.";
   await f.post("recover-signpuddle", { ...fields, evidence }, undefined, first);
@@ -679,19 +682,19 @@ test("Linked identities counts only the holder's exact names and keeps claim det
     assert.equal((await confirm()).status, 200);
   }
   await seed(f, "Unclaimed", "unrelated secret");
-  await f.post("recover-signpuddle", {
-    legacyUsername: "Unclaimed", action: "review", evidence: "Private proof for reviewer",
-  }, undefined, second);
+  const review = await assistance(f, second, "Unclaimed", { source0: "Book", detail0: "Private proof for reviewer" });
+  await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, second);
 
   async function read(cookie: string) {
     const response = await fetch(f.origin + "/en/" + route + "?account_id=other", { headers: { cookie } });
     assert.equal(response.headers.get("cache-control"), "private, no-store");
     const html = await response.text();
-    assert.doesNotMatch(html, /@example\.test|Unclaimed|Private proof|password_md5/);
+    assert.doesNotMatch(html, /@example\.test|Private proof|password_md5/);
     assert.ok(!html.includes(syntheticHash("unrelated secret")));
     return html;
   }
   const mine = await read(first);
+  assert.doesNotMatch(mine, /Unclaimed/);
   assert.match(mine, /SignPuddle 2 accounts \(2\)/);
   assert.match(mine, /River/);
   assert.match(mine, /river/);
@@ -732,9 +735,12 @@ test("Linked identities resumes safely in Portuguese and offers each proof befor
       assert.equal(f.mailbox[1].to, "historical@example.test");
       await page.getByRole("link", { name: "Identidades vinculadas" }).click();
       await page.getByRole("link", { name: "Solicitar assistência manual" }).click();
-      const name = page.getByRole("textbox", { name: "Nome de usuário do SignPuddle 2.0" });
-      await name.fill("Ajuda");
-      await name.press("Enter");
+      await page.getByLabel(/Nomes de usuário/).fill("Ajuda");
+      await page.getByRole("button", { name: "Adicionar evidências" }).click();
+      await page.getByLabel(/Onde podemos/).fill("Mapa");
+      await page.getByLabel(/Explique/).fill("Eu escrevi a entrada de Ajuda.");
+      await page.getByRole("button", { name: "Revisar solicitações" }).click();
+      await page.getByRole("button", { name: "Enviar solicitações" }).click();
       await page.getByRole("status").waitFor();
       assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_claim_requests")).rows,
         [{ legacy_username: "Ajuda" }]);
@@ -767,13 +773,13 @@ test("Linked identities keeps assistance selected and safe fields intact after v
   const path = "assist-signpuddle";
   const signedOut = await fetch(f.origin + "/en/" + path, { redirect: "manual" });
   assert.equal(signedOut.headers.get("location"), "/en/login?task=assist-signpuddle");
-  const missing = await f.post(path, { evidence: "A synthetic entry" }, undefined, session);
+  const missing = await f.post(path, { action: "select", names: "" }, undefined, session);
   assert.equal(missing.status, 422);
-  assert.match(await missing.text(), /A synthetic entry[\s\S]*Request manual review/);
-  const tooLong = await f.post(path, { legacyUsername: "Brook", evidence: "x".repeat(1001) }, undefined, session);
+  assert.match(await missing.text(), /Select or enter 1 to 10 usernames/);
+  const tooLong = await assistance(f, session, "Brook", { source0: "A synthetic entry", detail0: "x".repeat(1001) });
   assert.equal(tooLong.status, 422);
   const html = await tooLong.text();
-  assert.match(html, /value="Brook"[\s\S]*Request manual review/);
+  assert.match(html, /Brook[\s\S]*A synthetic entry[\s\S]*Review requests/);
   assert.doesNotMatch(html, /Send a recovery link|x{1001}/);
 });
 
@@ -1215,4 +1221,151 @@ test("large signup reviews and receipts switch language within the ordinary form
   const result = await translated(receipt);
   assert.match(result, /Linked <bdi>Writer1</);
   assert.equal(result.match(/Still unclaimed <bdi>Writer/g)?.length, 1499);
+});
+
+async function assistance(f: Fixture, session: string, names: string, evidence: Record<string, string>) {
+  const post = (fields: Record<string, string>) => f.post("assist-signpuddle", fields, undefined, session);
+  const selection = await post({ action: "select", names });
+  assert.equal(selection.status, 200);
+  const draft = matchField(await selection.text(), "draft");
+  return post({ action: "review", draft, ...evidence });
+}
+
+test("manual assistance validates and reviews each username before opening a case", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const session = await registerHolder(f, "assist@example.test");
+  for (const name of ["Lake", "River"]) await seed(f, name, "old");
+  const evidence = { source0: "Atlas", detail0: "I wrote the entry for Lake.", source1: "", detail1: "short" };
+  const invalid = await assistance(f, session, "Lake\nRiver", evidence);
+  assert.equal(invalid.status, 422);
+  const html = await invalid.text();
+  assert.match(html, /Atlas[\s\S]*River[\s\S]*20 characters/);
+  const review = await f.post("assist-signpuddle", { action: "review", draft: matchField(html, "draft"),
+    ...evidence, source1: "Notebook", detail1: "I illustrated the River entry." }, undefined, session);
+  assert.equal(review.status, 200);
+  assert.match(await review.text(), /Lake[\s\S]*Atlas[\s\S]*River[\s\S]*Notebook[\s\S]*Submit/);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
+});
+
+const riverEvidence = { source0: "Atlas", detail0: "My private River contribution." };
+
+test("manual assistance races independent sessions, excludes owned names and permits automatic proof", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const holder = await registerHolder(f, "holder@example.test");
+  const other = await registerHolder(f, "other@example.test");
+  const login = await f.post("login", { email: "holder@example.test", password: "synthetic global password" });
+  const second = login.headers.getSetCookie()[0].split(";")[0];
+  for (const name of ["River", "Hill"]) await seed(f, name, "old");
+  const submit = async (cookie: string) => {
+    const review = await assistance(f, cookie, "River\nHill", {
+      ...riverEvidence, source1: "Map", detail1: "My private Hill contribution.",
+    });
+    const draft = matchField(await review.text(), "draft");
+    return (session = cookie) => f.post("assist-signpuddle", { action: "submit", draft }, undefined, session);
+  };
+  const firstSubmit = await submit(holder);
+  const secondSubmit = await submit(second);
+  assert.equal((await firstSubmit(other)).status, 409);
+  await (await prepareConfirmation(f, other, "Hill", "old"))();
+  const results = await Promise.all([firstSubmit(), secondSubmit()]);
+  const receipts = await Promise.all(results.map(response => response.text()));
+  assert.equal(receipts.filter(html => /Submitted[\s\S]*River[\s\S]*Left out[\s\S]*Hill/.test(html)).length, 1);
+  assert.equal(receipts.filter(html => /Left out[\s\S]*River[\s\S]*Hill/.test(html)).length, 1);
+  assert.deepEqual((await f.pool.query("SELECT legacy_username, evidence FROM legacy_claim_requests")).rows,
+    [{ legacy_username: "River", evidence: "Atlas\nMy private River contribution." }]);
+  assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_identities")).rows, [{ legacy_username: "Hill" }]);
+  assert.match(await identities(f, holder), /River[\s\S]*Pending review/);
+  assert.doesNotMatch(await identities(f, other), /River|private|Atlas/);
+  const account = await fetch(f.origin + "/en/account", { headers: { cookie: holder } });
+  assert.match(await account.text(), /SignPuddle 2 accounts[\s\S]*1 pending/);
+  assert.equal((await (await prepareConfirmation(f, holder, "River", "old"))()).status, 200);
+  assert.doesNotMatch(await identities(f, holder), /Pending review/);
+});
+
+test("manual assistance preserves edits across selection changes and invalidates canceled reviews", async t => {
+  await using f = await accountFixture(t);
+  const holder = await registerHolder(f, "shared@example.test");
+  for (const name of ["Lake", "River"]) await seed(f, name, "old");
+  const post = async (action: string, html: string, fields = {}) => {
+    const response = await f.post("assist-signpuddle", { action, draft: matchField(html, "draft"), ...fields }, undefined, holder);
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  const initial = await (await assistance(f, holder, "Lake\nRiver", {
+    source0: "Map", detail0: "I wrote the Lake caption.", source1: "Atlas", detail1: "My private River contribution.",
+  })).text();
+  const edit = await post("edit", initial);
+  assert.match(edit, /value="Atlas"/);
+  const back = await post("back", edit, { source1: "Revised", detail1: "My private River contribution." });
+  const changed = await post("select", back, { chosen: "River" });
+  assert.match(changed, /value="Revised"/);
+  const review = await post("review", changed, { source1: "Revised", detail1: "My private River contribution." });
+  assert.match(review, /River[\s\S]*Revised[\s\S]*Left out[\s\S]*Lake/);
+  const decide = (action: string, html: string) =>
+    f.post("assist-signpuddle", { action, draft: matchField(html, "draft") }, undefined, holder);
+  assert.equal((await decide("cancel", review)).status, 303);
+  for (const old of [initial, review]) assert.equal((await decide("submit", old)).status, 409);
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
+  const fresh = await (await assistance(f, holder, "Lake", riverEvidence)).text();
+  assert.match(await (await decide("submit", fresh)).text(), /Submitted[\s\S]*Lake[\s\S]*Left out[\s\S]*River/);
+});
+
+test("enhanced manual assistance counts selected and typed usernames in Portuguese", async t => {
+  await using f = await accountFixture(t);
+  const email = "shared@example.test";
+  await registerHolder(f, email);
+  await seed(f, "Lago", "old");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(4000);
+  await page.goto(f.origin + "/pt-BR/assist-signpuddle");
+  await page.locator("#email").fill(email);
+  await page.locator("#password").fill("synthetic global password");
+  await page.getByRole("button", { name: "Entrar" }).click();
+  await page.getByLabel("Lago").check();
+  await page.getByLabel(/Nomes de usuário/).fill("Lago\nRio");
+  assert.equal(await page.getByRole("status").innerText(), "Selecionados 2");
+  await page.getByRole("button", { name: "Adicionar evidências" }).click();
+  assert.equal(await page.locator("main").getByRole("group").count(), 2);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 390);
+});
+
+test("manual assistance adds reviewed evidence to a missing-mailbox case exactly once", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const holder = await registerHolder(f, "holder@example.test");
+  await f.pool.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20','River')");
+  const recover = () => f.post("recover-signpuddle", { legacyUsername: "River", evidence: "Earlier note" }, undefined, holder);
+  await recover();
+  const { rows: [before] } = await f.pool.query("SELECT case_id, revision FROM legacy_claim_requests");
+  const review = await assistance(f, holder, "River", riverEvidence);
+  const receipt = await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, holder);
+  assert.ok((await receipt.text()).includes("Submitted (1)"));
+  await recover();
+  const { rows } = await f.pool.query("SELECT case_id, revision, evidence FROM legacy_claim_requests");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].case_id, before.case_id);
+  assert.notEqual(rows[0].revision, before.revision);
+  assert.match(rows[0].evidence, /Earlier note[\s\S]*Atlas[\s\S]*My private River/);
+  assert.match(await identities(f, holder), /River[\s\S]*Pending review/);
+});
+
+test("manual assistance submits exact names independently and omits unavailable names without disclosing why", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const holder = await registerHolder(f, "holder@example.test");
+  for (const name of [" River", "River"]) await seed(f, name, "old");
+  const review = await assistance(f, holder, " River\nRiver\nMissing", {
+    ...riverEvidence, source1: "Map", detail1: "My other River contribution.",
+    source2: "Index", detail2: "My missing contribution.",
+  });
+  const receipt = await f.post("assist-signpuddle", { action: "submit", draft: matchField(await review.text(), "draft") }, undefined, holder);
+  const html = await receipt.text();
+  assert.ok(html.includes("Submitted (2)"));
+  assert.match(html, /Left out \(1\)[\s\S]*Missing/);
+  assert.deepEqual((await f.pool.query("SELECT legacy_username, evidence FROM legacy_claim_requests ORDER BY legacy_username")).rows, [
+    { legacy_username: " River", evidence: "Atlas\nMy private River contribution." },
+    { legacy_username: "River", evidence: "Map\nMy other River contribution." },
+  ]);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 0);
+  assert.equal((await identities(f, holder)).match(/Pending review/g)?.length, 2);
 });

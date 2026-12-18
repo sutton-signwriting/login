@@ -29,7 +29,7 @@ GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (
 GRANT SELECT, INSERT, DELETE ON legacy_email_selections, legacy_email_declines TO :"web_role";
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON legacy_password_proofs TO :"web_role";
 GRANT SELECT, INSERT ON legacy_identities TO :"web_role";
-GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO :"web_role";
+GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence, manual_assistance) ON legacy_claim_requests TO :"web_role";
 GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at)
   ON legacy_recovery_tokens TO :"web_role";
 GRANT SELECT, INSERT ON legacy_review_audit TO :"web_role";

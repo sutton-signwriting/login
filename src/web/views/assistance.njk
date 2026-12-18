@@ -1,0 +1,63 @@
+{% extends "orbit.njk" %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+  <script defer src="/assets/orbit/assistance.js"></script>
+{% endblock %}
+{% block card %}
+<main class="identities">
+  <h1>{{ title }}</h1>
+  {% if problem %}
+    <p role="alert">{{ problem }}</p>
+  {% elif receipt %}
+    <h2 role="status" tabindex="-1" autofocus>{{ messages.assistanceSent }} ({{ receipt.submitted.length }})</h2>
+    {% for username in receipt.submitted %}<p><bdi>{{ username }}</bdi> · {{ messages.assistancePending }}</p>{% endfor %}
+    <h2>{{ messages.assistanceOmitted }} ({{ receipt.omitted.length }})</h2>
+    {% for username in receipt.omitted %}<p><bdi>{{ username }}</bdi></p>{% endfor %}
+  {% else %}
+    <p>{{ messages.assistanceWarning }}</p>
+    <form class="matches assistance" method="post" action="{{ base }}{{ pagePath }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if draft %}<input type="hidden" name="draft" value="{{ draft }}">{% endif %}
+      {% if error %}<p role="alert" tabindex="-1" autofocus>{{ messages[error] }}</p>{% endif %}
+      {% if step == "choose" %}
+        {% for entry in entries %}
+          <label><input type="checkbox" name="chosen" value="{{ entry.username }}"{% if entry.selected %} checked{% endif %}><bdi>{{ entry.username }}</bdi></label>
+        {% endfor %}
+        <label class="writing">{{ messages.assistanceNames }}<textarea name="names" dir="auto" maxlength="8000"></textarea></label>
+        <p role="status" hidden data-selected="{{ messages.assistanceSelected }}"></p>
+        <button type="submit" name="action" value="select">{{ messages.addEvidence }}</button>
+      {% elif step == "evidence" %}
+        {% for entry in entries %}
+          {% if entry.selected %}
+            <fieldset>
+              <legend><bdi>{{ entry.username }}</bdi></legend>
+              <label class="writing">{{ messages.assistanceSource }}<input name="source{{ loop.index0 }}" value="{{ entry.source }}" maxlength="300" dir="auto" required></label>
+              <label class="writing">{{ messages.assistanceDetail }}<textarea name="detail{{ loop.index0 }}" maxlength="1000" minlength="20" dir="auto" required>{{ entry.detail }}</textarea></label>
+            </fieldset>
+          {% endif %}
+        {% endfor %}
+        <button type="submit" name="action" value="review">{{ messages.reviewAssistance }}</button>
+      {% else %}
+        <h2>{{ messages.reviewAssistance }}</h2>
+        {% for entry in entries %}
+          {% if entry.selected %}
+            <fieldset>
+              <legend><bdi>{{ entry.username }}</bdi></legend>
+              <p><bdi>{{ entry.source }}</bdi></p>
+              <p><bdi>{{ entry.detail }}</bdi></p>
+            </fieldset>
+          {% endif %}
+        {% endfor %}
+        {% for entry in entries %}
+          {% if not entry.selected %}<p>{{ messages.assistanceOmitted }} · <bdi>{{ entry.username }}</bdi></p>{% endif %}
+        {% endfor %}
+        <button type="submit" name="action" value="submit">{{ messages.submitAssistance }}</button>
+        <button name="action" value="edit">{{ messages.editEvidence }}</button>
+      {% endif %}
+      {% if step != "choose" %}<button name="action" value="back" formnovalidate>{{ messages.changeSelection }}</button>{% endif %}
+      <button name="action" value="cancel" formnovalidate>{{ messages.cancelLegacy }}</button>
+    </form>
+  {% endif %}
+  <nav><a href="{{ base }}/connect-signpuddle">{{ messages.linkedIdentities }}</a></nav>
+</main>
+{% endblock %}

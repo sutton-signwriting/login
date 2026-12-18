@@ -1,3 +1,4 @@
+import { readDraft, replaceDraft, type AssistanceDraft } from "./assistance.js";
 import { createHash, createHmac } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { inTransaction, type Database } from "../database.js";
@@ -65,7 +66,7 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
 // A reviewer must reassess the case if a claimant supplies different evidence.
 const mergeReviewEvidence = `ON CONFLICT (source, legacy_username, account_id) DO UPDATE
       SET evidence = EXCLUDED.evidence, revision = gen_random_uuid()
-      WHERE EXCLUDED.evidence <> '' AND legacy_claim_requests.evidence <> EXCLUDED.evidence`;
+      WHERE NOT legacy_claim_requests.manual_assistance AND EXCLUDED.evidence <> '' AND legacy_claim_requests.evidence <> EXCLUDED.evidence`;
 
 async function queueRequest(db: PoolClient, username: string, claimant: string, evidence = "") {
   await db.query(`INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence)
@@ -80,7 +81,7 @@ function validMailbox(mailbox: string | null): mailbox is string {
 
 async function competingClaims(db: PoolClient, username: string, accountId: string, now: Date) {
   const { rowCount } = await db.query(`SELECT 1 FROM legacy_claim_requests
-    WHERE source = 'sp20' AND legacy_username = $1 AND account_id <> $2
+    WHERE source = 'sp20' AND legacy_username = $1 AND account_id <> $2 AND NOT manual_assistance
     UNION ALL SELECT 1 FROM legacy_recovery_tokens
     WHERE source = 'sp20' AND legacy_username = $1 AND account_id <> $2 AND expires_at > $3 LIMIT 1`,
   [username, accountId, now]);
@@ -133,6 +134,60 @@ async function unclaimedMatches(db: Database, id: string, mailbox?: string) {
 
 export class LegacyClaims {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
+
+  async assistanceDraft(holder: AccountSession, reference: string): Promise<AssistanceDraft | undefined> {
+    if (reference) return readDraft(this.pool, holder, reference);
+    const { matches } = await this.emailMatches(holder);
+    return { step: "choose", entries: matches.map(({ username }) => ({
+      username, selected: false, source: "", detail: "",
+    })) };
+  }
+
+  saveAssistance(holder: AccountSession, reference: string, draft?: AssistanceDraft) {
+    return replaceDraft(this.pool, holder, reference, draft);
+  }
+
+  async submitAssistance(holder: AccountSession, reference: string) {
+    return inTransaction(this.pool, async db => {
+      const draft = await readDraft(db, holder, reference);
+      if (draft?.step !== "review" || !await lockClaimant(db, holder.id)) return;
+      const names = draft.entries.filter(entry => entry.selected).map(entry => entry.username);
+      const candidates = await lockLegacyAccounts(db, names);
+      if (!await lockLiveSession(db, holder.token, holder.id, this.now)
+        || !await replaceDraft(db, holder, reference)) return;
+
+      const submitted: string[] = [];
+      const omitted: string[] = [];
+      for (const entry of draft.entries) {
+        const { username, source, detail } = entry;
+        if (entry.selected && candidates.some(candidate => candidate.username === username)) {
+          const result = await db.query(`INSERT INTO legacy_claim_requests
+            (source, legacy_username, account_id, evidence, manual_assistance)
+            SELECT 'sp20', $1, $2, $3, true WHERE NOT EXISTS (
+              SELECT FROM legacy_identities WHERE source = 'sp20' AND legacy_username = $1
+            ) ON CONFLICT (source, legacy_username, account_id) DO UPDATE
+              SET manual_assistance = true, revision = gen_random_uuid(),
+                evidence = concat_ws(chr(10), nullif(legacy_claim_requests.evidence, ''), EXCLUDED.evidence)
+              WHERE NOT legacy_claim_requests.manual_assistance`,
+          [username, holder.id, source + "\n" + detail]);
+          if (result.rowCount) {
+            submitted.push(username);
+            continue;
+          }
+        }
+        omitted.push(username);
+      }
+      return { submitted, omitted };
+    });
+  }
+
+  async pendingAssistance(accountId: string) {
+    const { rows } = await this.pool.query<{ legacy_username: string }>(`
+      SELECT legacy_username FROM legacy_claim_requests
+      WHERE source = 'sp20' AND account_id = $1 AND manual_assistance ORDER BY legacy_username
+    `, [accountId]);
+    return rows.map(row => row.legacy_username);
+  }
 
   async pendingReviewsForOthers(reviewer: string) {
     const { rows: [row] } = await this.pool.query<{ pending: number }>(`
@@ -305,14 +360,14 @@ export class LegacyClaims {
     });
   }
 
-  async requestRecovery(accountId: string, username: string, review: boolean, evidence: string) {
+  async requestRecovery(accountId: string, username: string, evidence: string) {
     return inTransaction(this.pool, async db => {
       const [candidate] = await lockLegacyAccounts(db, [username]);
       if (!candidate) return;
       const mailbox = candidate.recovery_mailbox;
       const owner = await db.query("SELECT 1 FROM legacy_identities WHERE source = 'sp20' AND legacy_username = $1", [username]);
       const now = this.now();
-      if (review || owner.rowCount || !validMailbox(mailbox)
+      if (owner.rowCount || !validMailbox(mailbox)
         || await competingClaims(db, username, accountId, now)) {
         await queueMailboxClaimants(db, username, now);
         await queueRequest(db, username, accountId, evidence);

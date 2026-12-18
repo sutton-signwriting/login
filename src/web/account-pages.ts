@@ -1,3 +1,4 @@
+import { updateAssistance } from "../accounts/assistance.js";
 import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, resetLifetime, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
 import type { AdminShortcut } from "./admin-destinations.js";
@@ -125,7 +126,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   });
-  router.post(routes.filter(path => path !== "/profile" && path !== "/connect-signpuddle"), parseForm, requireFormToken);
+  router.post(routes.filter(path => path !== "/profile" && path !== "/connect-signpuddle" && path !== "/assist-signpuddle"), parseForm, requireFormToken);
+  // Allow ten URL-encoded sources and explanations in any script.
+  router.post("/assist-signpuddle", urlencoded({ extended: false, limit: "160kb" }), requireFormToken);
   // A shared mailbox can submit hundreds of independent radio groups.
   router.post("/connect-signpuddle", urlencoded({ extended: false, limit: "64kb", parameterLimit: 4096 }), requireFormToken);
   router.post("/profile", parseProfileForm, requireFormToken);
@@ -307,6 +310,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
     return { ...current, signup };
   }
 
+  async function linkedIdentities(id: string) {
+    return { identities: await legacyClaims.usernames(id), pending: await legacyClaims.pendingAssistance(id) };
+  }
+
   router.get("/connect-signpuddle", async (request, response) => {
     const current = await linkingProfile(request, response);
     if (!current) return;
@@ -319,7 +326,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     page(request, response, {
       ...view,
-      identities: await legacyClaims.usernames(current.id), submitted: request.query.submitted === "1",
+      ...await linkedIdentities(current.id), submitted: request.query.submitted === "1",
     });
   });
   router.post("/connect-signpuddle", async (request, response) => {
@@ -350,7 +357,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
         validToken(request.body.recovery) || undefined);
       if (!review) return page(request, response.status(409), { problem: messages.legacyProofStale });
       if ("invalid" in review) return page(request, response.status(422), {
-        ...review, matchError: messages.matchRequired, identities: await legacyClaims.usernames(current.id),
+        ...review, matchError: messages.matchRequired, ...await linkedIdentities(current.id),
       });
       return page(request, response, { ...review, choiceReference: signup && review.selection });
     }
@@ -370,6 +377,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
       if (!decidedUsername) return page(request, response.status(409), { problem: messages.legacyProofStale });
       const { handleChoices } = await profiles.handleChoices(current.id);
       return page(request, response, {
+        pending: await legacyClaims.pendingAssistance(current.id),
         decidedUsername, canceled: action === "cancel", identities: handleChoices.map(choice => choice.spelling),
         protection: handleChoices.find(choice => choice.spelling === decidedUsername),
       });
@@ -385,26 +393,55 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const pending = !error && await legacyClaims.prove(current, username, password);
     if (!pending) return page(request, response.status(422), {
       error: error || messages.legacyProofFailed, legacyUsername: validUsername ? username : "",
-      identities: await legacyClaims.usernames(current.id),
+      ...await linkedIdentities(current.id),
     });
     page(request, response, { proof: pending, legacyUsername: username, destination: current.profile.verified_email });
   });
 
-  const recoveryPaths = ["/recover-signpuddle", "/assist-signpuddle"];
-  router.get(recoveryPaths, async (request, response) => {
-    if (await currentProfile(request, response)) page(request, response, { submitted: request.query.submitted === "1" });
+  router.get("/assist-signpuddle", async (request, response) => {
+    const current = await currentProfile(request, response);
+    if (current) page(request, response, await legacyClaims.assistanceDraft(current, ""));
   });
-  router.post(recoveryPaths, async (request, response) => {
+  router.post("/assist-signpuddle", async (request, response) => {
     const current = await currentProfile(request, response);
     if (!current) return;
-    const review = accountPath(request) === "/assist-signpuddle" || request.body.action === "review";
-    const pagePath = review ? "/assist-signpuddle" : "/recover-signpuddle";
+    const reference = validToken(request.body.draft);
+    const stale = () => page(request, response.status(409), { problem: messages.legacyProofStale });
+    if (request.body.action === "cancel") {
+      if (reference) await legacyClaims.saveAssistance(current, reference);
+      return response.redirect(303, base + "/connect-signpuddle");
+    }
+    if (request.body.action === "submit") {
+      if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, "", "assistance")) {
+        return page(request, response.status(429), { problem: messages.tooManyAttempts });
+      }
+      const receipt = reference && await legacyClaims.submitAssistance(current, reference);
+      if (!receipt) return stale();
+      return page(request, response, { receipt });
+    }
+    const draft = await legacyClaims.assistanceDraft(current, reference);
+    if (!draft) return stale();
+    const error = updateAssistance(draft, request.body);
+    if (error === "invalidRequest") return page(request, response.status(422), { problem: messages.invalidRequest });
+    const next = await legacyClaims.saveAssistance(current, reference, draft);
+    if (!next) return stale();
+    page(request, response.status(error ? 422 : 200), { ...draft, draft: next, error });
+  });
+
+  const recoveryPath = "/recover-signpuddle";
+  router.get(recoveryPath, async (request, response) => {
+    if (await currentProfile(request, response)) page(request, response, { submitted: request.query.submitted === "1" });
+  });
+  router.post(recoveryPath, async (request, response) => {
+    const current = await currentProfile(request, response);
+    if (!current) return;
+    if (request.body.action === "review") return response.redirect(303, base + "/assist-signpuddle");
     const username = request.body.legacyUsername;
     const evidence = request.body.evidence ?? "";
     const validEvidence = typeof evidence === "string" && !evidence.includes("\0") && evidence.length <= 1000;
     if (typeof username !== "string" || !username || username.includes("\0")) {
       return page(request, response.status(422), {
-        pagePath, title: titles[pagePath], error: messages.legacyUsernameRequired, evidence: validEvidence ? evidence : "",
+        error: messages.legacyUsernameRequired, evidence: validEvidence ? evidence : "",
       });
     }
     if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, username, "legacy-recovery")) {
@@ -412,13 +449,13 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     if (!validEvidence) {
       return page(request, response.status(422), {
-        pagePath, title: titles[pagePath], error: messages.legacyEvidenceError, legacyUsername: username,
+        error: messages.legacyEvidenceError, legacyUsername: username,
       });
     }
-    const proof = await legacyClaims.requestRecovery(current.id, username, review, evidence.trim());
+    const proof = await legacyClaims.requestRecovery(current.id, username, evidence.trim());
     if (proof) void sendLink(proof.mailbox, "/verify-signpuddle", proof.token, messages.verifySignPuddle, messages.legacyMailIntro)
       .catch(() => console.error("Legacy recovery email delivery failed."));
-    response.redirect(303, base + pagePath + "?submitted=1");
+    response.redirect(303, base + recoveryPath + "?submitted=1");
   });
   router.get("/verify-signpuddle", async (request, response) => {
     const incoming = validToken(request.query.token);
@@ -449,7 +486,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (confirmed) response.clearCookie(legacyProofCookie, { path: "/", secure: true });
     if (matches) return page(request, response, {
       pagePath: "/connect-signpuddle", title: messages.linkedIdentities,
-      ...matches, identities: await legacyClaims.usernames(current.id),
+      ...matches, ...await linkedIdentities(current.id),
     });
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
@@ -564,6 +601,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
       await profilePlaces(shared.country, shared.region ?? ""));
     page(request, response, {
       shared, location, initials, username, displayName,
+      pending: await legacyClaims.pendingAssistance(current.id),
       accountId: current.id, adminLinks: await adminShortcuts(current.id),
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
     });
