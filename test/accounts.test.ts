@@ -405,6 +405,11 @@ test("the attempt cap survives a throttle window and concurrent guesses", async 
   const guesses = await Promise.all(Array.from({ length: 5 }, (_, i) =>
     f.post("verify", { code: wrongCode(code) }, "192.0.2." + (1 + i), registration)));
   assert.deepEqual(guesses.map(result => result.status), [422, 422, 422, 422, 422]);
+  const immediate = await f.post("verify", { code }, undefined, registration);
+  assert.equal(immediate.status, 422);
+  const html = await immediate.text();
+  assert.match(html, /Start registration again/);
+  assert.doesNotMatch(html, /name="code"|Resend code|Change email/);
   f.advance(10 * 60_000);
   const denied = await f.post("verify", { code }, undefined, registration);
   assert.equal(denied.status, 422);

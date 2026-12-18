@@ -51,4 +51,4 @@ main bdi { overflow-wrap: anywhere }
 }
 main summary::after { content: "▾" }
 main details[open] summary::after { transform: rotate(180deg) }
-main [role=status] { margin-top: 12px }
+main [role=status], main > [role=alert] { margin-top: 12px }

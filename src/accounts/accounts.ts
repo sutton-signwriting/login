@@ -173,11 +173,11 @@ export class Accounts {
       `, [tokenHash]);
       const now = this.now();
       if (!pending || pending.expires_at <= registrationCutoff(now)) return { status: "missing" } as const;
+      if (pending.failed_attempts >= registrationPolicy.attemptLimit) return { status: "exhausted" } as const;
       const email = submission.action === "change" ? canonicalEmail(submission.email) : pending.email;
       if (!email) return { status: "invalidEmail", email: pending.email } as const;
       // Charge the destination under the same lock that protects the proof.
       if (!await countAttempt(db, action, "email", email, now)) return { status: "limited", email: pending.email } as const;
-      if (pending.failed_attempts >= registrationPolicy.attemptLimit) return { status: "exhausted" } as const;
       if (submission.action !== "verify") {
         const firstEmail = pending.code_history_email ?? pending.email;
         const { code, tags } = replacementCode(token, firstEmail, pending.issued_code_tags ?? [pending.code_digest]);
