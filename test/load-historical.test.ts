@@ -81,6 +81,9 @@ test("reject incomplete, duplicate and invalid sources before opening handle sel
   const partial = f.load({ ...batch, accounts: batch.accounts.slice(1) });
   refused(partial);
   assert.match(partial.stderr, /missing=1 unexpected=0 duplicates=0/);
+  const unexpected = f.load({ ...batch, accounts: [...batch.accounts, { username: "Extra" }] });
+  refused(unexpected);
+  assert.match(unexpected.stderr, /missing=0 unexpected=1 duplicates=0/);
   const duplicate = f.load({ ...batch, accounts: [...batch.accounts, batch.accounts[0]] });
   refused(duplicate);
   assert.match(duplicate.stderr, /missing=0 unexpected=0 duplicates=1/);
@@ -152,5 +155,7 @@ test("reruns after a claim preserve its owner and cleared proof, rejecting confl
     legacy_username: "River", protected_handle: "river", password_md5: null }]);
   const select = (username: string) => f.post("profile", { action: "save", preferred_locale: "en", username }, undefined, session);
   assert.equal((await select("Added")).status, 422);
+  assert.equal((await f.pool.query("SELECT username FROM global_accounts")).rows[0].username, "alone");
   assert.equal((await select("River")).status, 303);
+  assert.equal((await f.pool.query("SELECT username FROM global_accounts")).rows[0].username, "river");
 });
