@@ -2,7 +2,7 @@ import { createRemoteJWKSet, customFetch, errors, jwtVerify, type JWTVerifyOptio
 import * as oidc from "openid-client";
 
 // Resolve keys only from the trusted registration's discovery document.
-export function issuerToken(config: oidc.Configuration, options: JWTVerifyOptions) {
+export function createIssuerTokenVerifier(config: oidc.Configuration, options: JWTVerifyOptions) {
   const { issuer, jwks_uri } = config.serverMetadata();
   const request = config[oidc.customFetch];
   const keys = createRemoteJWKSet(new URL(jwks_uri!), request && {

@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import express from "express";
 import type { Pool } from "pg";
 import type { Configuration } from "openid-client";
-import { issuerToken } from "../../src/partner/issuer-token.js";
+import { createIssuerTokenVerifier } from "../../src/partner/issuer-token.js";
 
 function uuid(value: unknown) {
   return typeof value === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -12,7 +12,7 @@ export function partnerClaims(app: express.Express, origin: string, pool: Pool) 
   const audience = origin + "/account-claims";
   const requests: string[] = [];
   const delivery = { receipt: undefined as string | undefined };
-  let pairing: { verify: ReturnType<typeof issuerToken>; clientId: string; secret: string } | undefined;
+  let pairing: { verify: ReturnType<typeof createIssuerTokenVerifier>; clientId: string; secret: string } | undefined;
   app.post("/account-claims", express.text({ type: "application/jwt", limit: "16kb" }), async (req, res) => {
     if (!pairing || typeof req.body !== "string") return res.sendStatus(400);
     const { verify, clientId, secret } = pairing;
@@ -43,7 +43,7 @@ export function partnerClaims(app: express.Express, origin: string, pool: Pool) 
       PRIMARY KEY (issuer, claim_id), UNIQUE (issuer, source, legacy_username)
     )`);
     const { client_id, client_secret } = config.clientMetadata();
-    const verify = issuerToken(config, {
+    const verify = createIssuerTokenVerifier(config, {
       audience, typ: "account-claim+jwt", maxTokenAge: 60, requiredClaims: ["exp", "iat", "sub"],
     });
     pairing = { verify, clientId: client_id, secret: client_secret! };

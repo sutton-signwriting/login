@@ -1,4 +1,4 @@
-import { issuerToken } from "./issuer-token.js";
+import { createIssuerTokenVerifier } from "./issuer-token.js";
 import type * as oidc from "openid-client";
 import type { Pool } from "pg";
 
@@ -8,7 +8,7 @@ const event = "http://schemas.openid.net/event/backchannel-logout";
 export function partnerLogout(config: oidc.Configuration, pool: Pool) {
   const { issuer } = config.serverMetadata();
   const audience = config.clientMetadata().client_id;
-  const verify = issuerToken(config, {
+  const verify = createIssuerTokenVerifier(config, {
     audience, typ: "logout+jwt", maxTokenAge: "2 minutes",
     requiredClaims: ["exp", "iat", "jti", "events", "sid", "sub"],
   });

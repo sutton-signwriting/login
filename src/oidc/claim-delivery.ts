@@ -1,5 +1,5 @@
 import { createHmac, createPrivateKey, timingSafeEqual } from "node:crypto";
-import { SignJWT } from "jose";
+import { calculateJwkThumbprint, SignJWT } from "jose";
 import type { JWK } from "oidc-provider";
 import type { Pool } from "pg";
 import { stagingOrigin, stagingPartnerOrigin } from "./staging.js";
@@ -27,6 +27,8 @@ export function claimDelivery(pool: Pool, issuer: string, jwk: JWK,
   }
   const endpoint = origin + "/account-claims";
   const key = createPrivateKey({ format: "jwk", key: { ...jwk } });
+  // Match oidc-provider's published key ID even when two rotation keys overlap.
+  const kid = jwk.kid ?? calculateJwkThumbprint({ kty: "RSA", e: jwk.e, n: jwk.n });
   return async () => {
     // Lease committed work before network I/O. Another worker can pick it up after a crash.
     const { rows: [claim] } = await pool.query<Delivery>(`
@@ -44,7 +46,7 @@ export function claimDelivery(pool: Pool, issuer: string, jwk: JWK,
     const { account_id, claim_id, source, legacy_username } = claim;
     const issued = Math.floor(Date.now() / 1000);
     const token = await new SignJWT({ claim_id, source, legacy_username, client_id: client.id })
-      .setProtectedHeader({ alg: "RS256", typ: "account-claim+jwt", kid: jwk.kid })
+      .setProtectedHeader({ alg: "RS256", typ: "account-claim+jwt", kid: await kid })
       .setIssuer(issuer).setSubject(account_id).setAudience(endpoint)
       .setIssuedAt(issued).setExpirationTime(issued + 60).sign(key);
     const response = await fetch(endpoint, {
