@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fork, spawnSync, type ForkOptions } from "node:child_process";
 import { test, type TestContext } from "node:test";
-import { Pool, type PoolClient } from "pg";
+import { Pool, type PoolConfig, type PoolClient } from "pg";
 import { request as proxyRequest } from "node:http";
 import { httpsOrigin } from "./support/oidc-https.js";
 import { chromium, type Page } from "playwright";
@@ -3011,7 +3011,8 @@ test("the staging issuer accepts only test sites with matching test destinations
 
 async function signPuddleFixture(t: TestContext, javaScriptEnabled = false, site = "test.signpuddle.org") {
   const clock = Date.now();
-  const partner = await testPartner(t);
+  let readerTime = clock;
+  const partner = await testPartner(t, undefined, () => readerTime);
   const issuer = await issuerFixture(t, partner, { site, allowRenewal: true, clock });
   const config = await partner.register("login", issuer, "partner", site);
   const browser = await chromium.launch();
@@ -3024,7 +3025,7 @@ async function signPuddleFixture(t: TestContext, javaScriptEnabled = false, site
       code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()), signpuddle,
     };
   }
-  return { partner, issuer, config, page, clock, requestEntry };
+  return { partner, issuer, config, page, clock, requestEntry, advanceReader(ms: number) { readerTime += ms; } };
 }
 
 test("SignPuddle Entry context comes from the confidential client and survives language changes", async t => {
@@ -3065,26 +3066,132 @@ test("SignPuddle Entry redirect cancels before sign-in without sending credentia
   assert.deepEqual(await partner.storedSessions(), []);
 });
 
+const readingPlace = "/reader/42?lang=pt-BR&search=water&filter=ASL&layout=compact&position=7#example-7";
+
+async function checkReader(page: Page, entry: string) {
+  assert.equal(page.url(), entry);
+  const main = await page.locator("main").innerText();
+  assert.match(main, /Entry 42/);
+  assert.match(main, /Local bookmarks: 42/);
+  assert.match(main, /Search: water · Filter: ASL · Layout: compact/);
+  assert.equal(await page.getByText("Example 7", { exact: true }).evaluate(el => Math.abs(el.getBoundingClientRect().top) < 1), true);
+}
+
 test("SignPuddle Entry consent in Portuguese can be canceled and resumed without reentering credentials", async t => {
   const { page, partner, issuer } = await signPuddleFixture(t);
-  const entry = partner.origin + "/reader/42";
-  await page.goto(entry + "/start?lang=pt-BR");
+  const entry = partner.origin + readingPlace;
+  await page.goto(entry);
+  const bookmark = page.getByRole("button", { name: "Bookmark locally" });
+  assert.equal(await bookmark.count(), 1);
+  await bookmark.click();
+  await checkReader(page, entry);
+  await page.getByRole("link", { name: "Sign in to save" }).click();
   await page.locator("[name=email]").fill(email);
   await page.locator("[name=password]").fill(password);
   await page.getByRole("button", { name: "Entrar" }).click();
   assert.match(await page.locator("main").innerText(), /Salvar entrada 42.*identificador.*idioma.*sessão iniciada/s);
   await page.getByRole("button", { name: "Cancelar e voltar ao SignPuddle" }).click();
-  assert.equal(page.url(), entry);
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 401);
   assert.deepEqual(await partner.storedSessions(), []);
-  await page.goto(entry + "/start?lang=pt-BR");
+  await checkReader(page, entry);
+  await page.getByRole("link", { name: "Sign in to save" }).click();
   assert.equal(new URL(page.url()).origin, issuer.origin);
   assert.equal(await page.locator("[name=password]").count(), 0);
   await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
-  assert.equal(page.url(), entry);
-  assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 1);
+  await checkReader(page, entry);
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  await page.getByRole("button", { name: "Save to account" }).click();
+  await checkReader(page, entry);
+  assert.match(await page.locator("main").innerText(), /Account saves: 1/);
+  assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 0);
   const [session] = await partner.storedSessions();
   assert.equal(session.sub, subject);
   assert.equal(session.remembered, false);
+});
+
+async function captureConfirmation(page: Page) {
+  const button = page.getByRole("button", { name: "Save to account" });
+  const { url, confirmation } = await button.evaluate((element: HTMLButtonElement) =>
+    ({ url: element.form!.action, confirmation: element.value }));
+  return () => page.request.post(url, { headers: { origin: new URL(url).origin }, form: { confirmation } });
+}
+
+test("SignPuddle Entry action expiry keeps the session and requires restart before confirmation", async t => {
+  const { page, partner, issuer, advanceReader } = await signPuddleFixture(t, true);
+  const entry = partner.origin + readingPlace.replace("pt-BR", "en");
+  await page.goto(entry);
+  await page.getByRole("button", { name: "Bookmark locally" }).click();
+  const login = await openEntryWindow(page, issuer.origin);
+  await enterCredentials(login);
+  advanceReader(301_000);
+  const closed = login.waitForEvent("close");
+  await login.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  await closed;
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  await checkReader(page, entry);
+  assert.equal((await page.request.get(partner.origin + "/account")).status(), 200);
+  assert.match(await page.locator("main").innerText(), /Action expired. Nothing was saved/);
+  assert.equal(await page.getByRole("button", { name: "Save to account" }).count(), 0);
+  await page.getByRole("button", { name: "Start again" }).click();
+  await checkReader(page, entry);
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  const save = page.getByRole("button", { name: "Save to account" });
+  const replay = await captureConfirmation(page);
+  advanceReader(301_000);
+  await save.click();
+  assert.match(await page.locator("main").innerText(), /Action expired. Nothing was saved/);
+  await page.getByRole("button", { name: "Start again" }).click();
+  assert.equal((await replay()).status(), 403);
+  await page.reload();
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  await save.click();
+  assert.match(await page.locator("main").innerText(), /Account saves: 1/);
+});
+
+async function addOtherWriter(t: TestContext, database: PoolConfig) {
+  const db = new Pool({ ...database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query(`WITH other AS (
+    INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ('other@example.test', 'en') RETURNING account_id
+  ) INSERT INTO account_passwords SELECT other.account_id, p.password_hash FROM other
+    JOIN account_passwords p ON p.account_id = $1`, [subject]);
+}
+
+test("SignPuddle Entry cancellation and account switching keep a draft private to its writer", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  await addOtherWriter(t, issuer.database);
+  const entry = partner.origin + "/reader/42";
+  const draft = writerDraft(page, partner.origin);
+  async function returnAs(address: string) {
+    await page.goto(entry + "/start");
+    await enterCredentials(page, address);
+    await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+    assert.equal(page.url(), entry);
+  }
+  async function signOut() {
+    await confirmDirectLogout(page, issuer.origin);
+    await until(async () => (await page.request.get(draft.url)).status() === 401);
+  }
+
+  await returnAs(email);
+  const replay = await captureConfirmation(page);
+  assert.equal((await draft.update("Private river draft")).status(), 204);
+  await signOut();
+  await page.goto(entry + "/start");
+  await page.getByRole("button", { name: "Cancel and return to SignPuddle" }).click();
+  assert.equal(page.url(), entry);
+  assert.equal((await page.request.get(draft.url)).status(), 401);
+
+  await returnAs("other@example.test");
+  assert.doesNotMatch(await page.content(), /Private river draft/);
+  assert.equal((await page.request.get(draft.url)).status(), 404);
+  assert.equal((await replay()).status(), 403);
+  await page.reload();
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
+  await signOut();
+  await returnAs(email);
+  assert.deepEqual(await (await page.request.get(draft.url)).json(), { body: "Private river draft" });
+  assert.match(await page.locator("main").innerText(), /Account saves: 0/);
 });
 
 async function openEntryWindow(page: Page, issuer: string) {
@@ -3189,12 +3296,7 @@ test("SignPuddle Entry rejects forged context, invalid bindings and unregistered
 
 test("SignPuddle Entry recent authentication cannot switch the signed-in Global Account", async t => {
   const { page, partner, issuer, config, clock, requestEntry } = await signPuddleFixture(t);
-  const db = new Pool({ ...issuer.database, maxUses: 1 });
-  t.after(() => db.end());
-  await db.query(`WITH other AS (
-    INSERT INTO global_accounts (verified_email, preferred_locale) VALUES ('other@example.test', 'en') RETURNING account_id
-  ) INSERT INTO account_passwords SELECT other.account_id, p.password_hash FROM other
-    JOIN account_passwords p ON p.account_id = $1`, [subject]);
+  await addOtherWriter(t, issuer.database);
   await page.goto(issuer.origin + "/en/login");
   await enterCredentials(page);
   await issuer.setTime(clock + 901_000);

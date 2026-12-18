@@ -4,7 +4,9 @@
 
 **Blocked by:** [29: Sign in to SignPuddle in place](29-sign-in-to-signpuddle.md)
 
-**Status:** ready-for-agent
+**Status:** done
+
+**Model used:** `gpt-6.3-astra` (medium reasoning effort, as reported in the Codex session log).
 
 **User stories:** [Spec stories 37, 38, 40](../spec.md#user-stories)
 
@@ -14,10 +16,10 @@
 
 ## Acceptance criteria
 
-- [ ] Demonstrate through the synthetic partner that the same Entry, search, filters, layout and reading position survive sign-in. Sign in to save requires a separate Save to account choice.
-- [ ] On cancellation, return as a visitor with local bookmarks intact and no account save. Preserve unsaved work for its original owner only.
-- [ ] If the pending action expired after successful authentication, stay signed in on the same Entry, explain that nothing was saved and offer Start again before a new confirmation.
-- [ ] Distinguish action expiry from invalid authorization. An expired authorization interaction cannot create a session. Keep actual bookmark and Entry behavior in SignPuddle.
+- [x] Demonstrate through the synthetic partner that the same Entry, search, filters, layout and reading position survive sign-in. Sign in to save requires a separate Save to account choice.
+- [x] On cancellation, return as a visitor with local bookmarks intact and no account save. Preserve unsaved work for its original owner only.
+- [x] If the pending action expired after successful authentication, stay signed in on the same Entry, explain that nothing was saved and offer Start again before a new confirmation.
+- [x] Distinguish action expiry from invalid authorization. An expired authorization interaction cannot create a session. Keep actual bookmark and Entry behavior in SignPuddle.
 
 ## Test requirements
 

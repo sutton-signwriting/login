@@ -11,16 +11,8 @@ if (start && overlay && "BroadcastChannel" in window) {
     const channel = new BroadcastChannel(crypto.randomUUID());
     const url = new URL(start.href);
     url.searchParams.set("window", channel.name);
-    channel.onmessage = async () => {
-      // A notification conveys no identity or authority. Read our own session again.
-      overlay.close();
-      if ((await fetch("/account", { cache: "no-store" })).ok) {
-        const save = document.querySelector<HTMLButtonElement>("#save")!;
-        start.hidden = true;
-        save.hidden = false;
-        save.focus();
-      }
-    };
+    // A notification carries no authority. Render the partner's current session and action again.
+    channel.onmessage = () => window.location.reload();
     overlay.onclose = () => channel.close();
     overlay.showModal();
     login.location.replace(url);
