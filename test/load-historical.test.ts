@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
+import { importTestPlaces } from "./support/postgres.js";
 import { accountFixture, prepareLegacyWebRole } from "./support/accounts.js";
 
 const password = "invented old password";
@@ -49,11 +50,16 @@ test("rehearsal publishes exact names and only reports totals", async t => {
   assert.equal((await f.pool.query("SELECT FROM global_accounts")).rowCount, 0);
 });
 
-function refused(result: ReturnType<Awaited<ReturnType<typeof rehearsal>>["load"]>) {
+function refused(result: SpawnSyncReturns<string>) {
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /^Historical rehearsal refused/);
   assert.doesNotMatch(result.stderr, new RegExp("River|group@|" + passwordMd5, "i"));
+}
+
+async function assertUnpublished(f: Awaited<ReturnType<typeof rehearsal>>) {
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_accounts")).rowCount, 0);
+  assert.equal((await f.pool.query("SELECT FROM handle_reconciliation")).rowCount, 0);
 }
 
 test("staging requires opt-in, isolated issuer, database and import privileges", async t => {
@@ -67,15 +73,19 @@ test("staging requires opt-in, isolated issuer, database and import privileges",
     await f.pool.query("UPDATE oidc_registered_sites SET sites = $1", [sites]);
     refused(f.load());
   }
-  assert.equal((await f.pool.query("SELECT FROM legacy_claim_accounts")).rowCount, 0);
-  assert.equal((await f.pool.query("SELECT FROM handle_reconciliation")).rowCount, 0);
+  await assertUnpublished(f);
 });
 
 test("reject incomplete, duplicate and invalid sources before opening handle selection", async t => {
   await using f = await rehearsal(t);
+  const partial = f.load({ ...batch, accounts: batch.accounts.slice(1) });
+  refused(partial);
+  assert.match(partial.stderr, /missing=1 unexpected=0 duplicates=0/);
+  const duplicate = f.load({ ...batch, accounts: [...batch.accounts, batch.accounts[0]] });
+  refused(duplicate);
+  assert.match(duplicate.stderr, /missing=0 unexpected=0 duplicates=1/);
   const replace = (value: object) => [{ ...batch.accounts[0], ...value }, ...batch.accounts.slice(1)];
   for (const change of [
-    { accounts: batch.accounts.slice(1) }, { accounts: [...batch.accounts, batch.accounts[0]] },
     { expectedNames: [...batch.expectedNames, "Missing"] }, { expectedNames: [" Old ", "River", "River", "Alone"] },
     { accounts: [], expectedNames: [] }, { synthetic: false }, { source: "other" },
     { accounts: replace({ recoveryEmail: "malformed" }) }, { accounts: replace({ recoveryEmail: "user@example.com" }) },
@@ -83,8 +93,7 @@ test("reject incomplete, duplicate and invalid sources before opening handle sel
     { accounts: [{ username: "" }], expectedNames: [""] },
     { accounts: [{ username: "\ud800" }], expectedNames: ["\ud800"] },
   ]) refused(f.load({ ...batch, ...change }));
-  assert.equal((await f.pool.query("SELECT FROM legacy_claim_accounts")).rowCount, 0);
-  assert.equal((await f.pool.query("SELECT FROM handle_reconciliation")).rowCount, 0);
+  await assertUnpublished(f);
 });
 
 test("an interruption at publication rolls back all names and the gate together", async t => {
@@ -94,14 +103,26 @@ test("an interruption at publication rolls back all names and the gate together"
     CREATE CONSTRAINT TRIGGER interrupt AFTER INSERT ON handle_reconciliation
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION interrupt_load()`);
   refused(f.load());
-  assert.equal((await f.pool.query("SELECT FROM legacy_claim_accounts")).rowCount, 0);
-  assert.equal((await f.pool.query("SELECT FROM handle_reconciliation")).rowCount, 0);
+  await assertUnpublished(f);
   await f.pool.query("DROP TRIGGER interrupt ON handle_reconciliation");
   assert.equal(f.load().status, 0);
 });
 
 test("reruns after a claim preserve its owner and cleared proof, rejecting conflicting additions", async t => {
   await using f = await rehearsal(t);
+  // Simulate an upgrade from a runtime role with stale import privileges.
+  importTestPlaces(f.config);
+  for (const schema of ["site-grants", "operator", "directory", "activity-telemetry"]) {
+    await f.pool.query(await readFile(`db/${schema}.sql`, "utf8"));
+  }
+  await f.pool.query(`GRANT ALL ON legacy_claim_accounts, handle_reconciliation TO login_web;
+    GRANT EXECUTE ON FUNCTION reconcile_handles(text[]) TO login_web`);
+  f.psql(["-v", "web_role=login_web", "-f", "db/web-role.sql"]);
+  assert.deepEqual((await f.pool.query(`SELECT
+    has_any_column_privilege('login_web', 'legacy_claim_accounts', 'INSERT') AS import,
+    has_table_privilege('login_web', 'handle_reconciliation', 'INSERT, UPDATE, DELETE, TRUNCATE') AS publish,
+    has_function_privilege('login_web', 'reconcile_handles(text[])', 'EXECUTE') AS reconcile`)).rows,
+    [{ import: false, publish: false, reconcile: false }]);
   const session = await f.register("holder@example.test", "synthetic global password");
   await f.pool.query("UPDATE global_accounts SET username = 'alone'");
   const first = f.load();
@@ -113,14 +134,23 @@ test("reruns after a claim preserve its owner and cleared proof, rejecting confl
   assert.equal(repeat.inserted, 0);
   const addition = { ...batch, expectedNames: [...batch.expectedNames, "Added"],
     accounts: [...batch.accounts, { username: "Added" }] };
-  refused(f.load({ ...addition, accounts: addition.accounts.map(row =>
-    row.username === "Alone" ? { ...row, recoveryEmail: "changed@example.test" } : row) }));
+  for (const change of [{ recoveryEmail: "changed@example.test" }, { passwordMd5: null }]) {
+    const conflict = f.load({ ...addition, accounts: addition.accounts.map(row =>
+      row.username === "Alone" ? { ...row, ...change } : row) });
+    refused(conflict);
+    assert.match(conflict.stderr, /proofConflicts=1/);
+  }
   assert.equal((await f.pool.query("SELECT FROM legacy_claim_accounts")).rowCount, 4);
   assert.equal(JSON.parse(f.load(addition).stdout).inserted, 1);
-  refused(f.load());
+  const omission = f.load();
+  refused(omission);
+  assert.match(omission.stderr, /unexpected=1/);
   assert.equal((await f.pool.query("SELECT FROM handle_reconciliation")).rowCount, 1);
   assert.deepEqual((await f.pool.query(`SELECT verified_email, username, legacy_username, protected_handle, password_md5
     FROM legacy_claim_accounts JOIN legacy_identities USING (source, legacy_username)
     JOIN global_accounts USING (account_id)`)).rows, [{ verified_email: "holder@example.test", username: "alone",
     legacy_username: "River", protected_handle: "river", password_md5: null }]);
+  const select = (username: string) => f.post("profile", { action: "save", preferred_locale: "en", username }, undefined, session);
+  assert.equal((await select("Added")).status, 422);
+  assert.equal((await select("River")).status, 303);
 });

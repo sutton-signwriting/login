@@ -9,23 +9,27 @@ async function readBatch() {
   const input = new TextDecoder("utf-8", { fatal: true }).decode(await buffer(process.stdin));
   const { accounts, expectedNames, source, synthetic, ...extra } = JSON.parse(input);
   if (source !== "sp20" || synthetic !== true || Object.keys(extra).length ||
-      !Array.isArray(accounts) || !accounts.length || !Array.isArray(expectedNames) ||
-      accounts.length !== expectedNames.length) throw Error();
-  const missing = new Set(expectedNames);
+      !Array.isArray(accounts) || !Array.isArray(expectedNames) || !expectedNames.length) throw Error();
   const rows = accounts.map(({ username, recoveryEmail, passwordMd5, ...unknown }) => {
     if (Object.keys(unknown).length || typeof username !== "string" || !username ||
-        /[\0\uD800-\uDFFF]/u.test(username) || !missing.delete(username)) throw Error();
+        /[\0\uD800-\uDFFF]/u.test(username)) throw Error();
     const email = canonicalEmail(recoveryEmail);
     if (recoveryEmail != null && !email.endsWith(".test")) throw Error();
     if (passwordMd5 != null && (typeof passwordMd5 !== "string" || !/^[0-9a-f]{32}$/.test(passwordMd5))) throw Error();
     return { username, email: email || null, verifier: passwordMd5 ?? null };
   });
+  const expected = new Set(expectedNames);
+  const supplied = new Set(rows.map(row => row.username));
+  const duplicates = expectedNames.length - expected.size + rows.length - supplied.size;
+  const missing = [...expected].filter(name => !supplied.has(name)).length;
+  const unexpected = [...supplied].filter(name => !expected.has(name)).length;
+  if (missing || unexpected || duplicates) {
+    throw new ReconciliationError(`missing=${missing} unexpected=${unexpected} duplicates=${duplicates}`);
+  }
   return { rows, expectedNames };
 }
 
-class ProofConflict extends Error {
-  constructor(readonly count: number) { super(); }
-}
+class ReconciliationError extends Error {}
 
 async function publish(db: PoolClient, { rows, expectedNames }: Awaited<ReturnType<typeof readBatch>>) {
   const { rows: [registration] } = await db.query<{ sites: string[] }>(
@@ -47,9 +51,16 @@ async function publish(db: PoolClient, { rows, expectedNames }: Awaited<ReturnTy
       ON a.legacy_username = batch.username COLLATE "C"
     WHERE source = 'sp20' AND (a.recovery_mailbox IS DISTINCT FROM batch.email
       OR a.password_md5 IS DISTINCT FROM CASE WHEN i.account_id IS NULL THEN batch.verifier END)`, [payload]);
-  if (conflicts) throw new ProofConflict(conflicts);
+  if (conflicts) throw new ReconciliationError(`proofConflicts=${conflicts}`);
   const reconciliation = await db.query("SELECT reconcile_handles($1::text[]) AS ready", [expectedNames]);
-  if (!reconciliation.rows[0].ready) throw Error();
+  if (!reconciliation.rows[0].ready) {
+    const { rows: [difference] } = await db.query(`
+      SELECT count(*) FILTER (WHERE h.legacy_username IS NULL) AS missing,
+             count(*) FILTER (WHERE e.name IS NULL) AS unexpected
+      FROM historical_handle_names h FULL JOIN unnest($1::text[]) e(name)
+        ON h.legacy_username = e.name COLLATE "C"`, [expectedNames]);
+    throw new ReconciliationError(`missing=${difference.missing} unexpected=${difference.unexpected}`);
+  }
 
   const handles = rows.filter(row => !handleError(row.username)).map(row => row.username.toLowerCase());
   const { rows: [counts] } = await db.query(`
@@ -79,7 +90,7 @@ async function main() {
 }
 
 main().catch(error => {
-  if (error instanceof ProofConflict) console.error("Historical rehearsal refused. Proof conflicts:", error.count);
+  if (error instanceof ReconciliationError) console.error("Historical rehearsal refused.", error.message);
   else console.error("Historical rehearsal refused. Check staging settings, source inventory, proofs and permissions.");
   process.exitCode = 1;
 });

@@ -2106,10 +2106,17 @@ test("the staging issuer accepts only test sites with matching test destinations
   const client = { id: "test", secret: secret(), site: "test.signpuddle.org",
     redirectUri: "https://test.signpuddle.org/callback", postLogoutUri: "https://test.signpuddle.org/logout",
     backchannelLogoutUri: "http://127.0.0.1:3002/logout" };
-  for (const change of [{}, { site: "www.signpuddle.org" }, { redirectUri: "https://www.signpuddle.org/callback" },
-    { postLogoutUri: "https://www.signpuddle.org/logout" }]) {
-    await writeFile(file, JSON.stringify({ jwks, cookieKeys: [secret()], clients: [{ ...client, ...change }] }), { mode: 0o600 });
-    if (Object.keys(change).length) assert.throws(configure, /Could not configure OIDC/);
-    else assert.doesNotThrow(configure);
+  const smoke = { ...client, site: "smoke.example.test", redirectUri: "https://login-test.signwriting.org/__smoke/callback",
+    postLogoutUri: "https://login-test.signwriting.org/signed-out" };
+  const register = (registration: typeof client) =>
+    writeFile(file, JSON.stringify({ jwks, cookieKeys: [secret()], clients: [registration] }), { mode: 0o600 });
+  for (const valid of [client, smoke]) {
+    await register(valid);
+    assert.doesNotThrow(configure);
+  }
+  for (const invalid of [{ ...client, site: "www.signpuddle.org" }, { ...client, redirectUri: "https://www.signpuddle.org/callback" },
+    { ...client, postLogoutUri: "https://www.signpuddle.org/logout" }, { ...smoke, redirectUri: client.redirectUri }]) {
+    await register(invalid);
+    assert.throws(configure, /Could not configure OIDC/);
   }
 });
