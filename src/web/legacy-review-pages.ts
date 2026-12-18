@@ -16,10 +16,10 @@ export function legacyReviewPages(context: AdminPageContext, services: AdminServ
   router.get(pagePath, async (request, response, next) => {
     const waiting = request.query.waiting === "1";
     if (!waiting && request.query.reviewed !== "1") return next();
-    const history = waiting ? await reviews.waiting(response.locals.admin.session) : await reviews.reviewed(response.locals.admin.session);
-    if (history === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
-    if (history === "reauthenticate") return render(request, response, 200, { authorize });
-    render(request, response, 200, waiting ? { waiting: history, localeQuery: "?waiting=1" } : { history, localeQuery: "?reviewed=1" });
+    const result = waiting ? await reviews.waiting(response.locals.admin.session) : await reviews.reviewed(response.locals.admin.session);
+    if (result === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
+    if (result === "reauthenticate") return render(request, response, 200, { authorize });
+    render(request, response, 200, waiting ? { waiting: result, localeQuery: "?waiting=1" } : { history: result, localeQuery: "?reviewed=1" });
   });
   reviewQueue("cases", session => reviews.pending(session));
   router.post(pagePath, async (request, response) => {

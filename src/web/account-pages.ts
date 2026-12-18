@@ -345,10 +345,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
           invalidReply: { caseId, revision, reply },
         });
       }
-      if (!caseId || !revision || !await legacyClaims.replyToQuestion(current, caseId, revision, reply)) {
-        return page(request, response.status(409), { problem: messages.legacyProofStale });
-      }
-      return response.redirect(303, base + "/connect-signpuddle");
+      const answered = caseId && revision && await legacyClaims.replyToQuestion(current, caseId, revision, reply);
+      if (!answered) return page(request, response.status(409), { problem: messages.legacyProofStale });
+      return page(request, response, {
+        ...await linkedIdentities(current.id), ...await legacyClaims.emailMatches(current), answered,
+      });
     }
     if (signup && action === "language") {
       const reference = validToken(request.body.reference);

@@ -64,6 +64,7 @@
         {% endif %}
         {{ handleResult(protection) }}
         {% if submitted %}<p role="status" tabindex="-1" autofocus>{{ messages.legacyClaimResult }}</p>{% endif %}
+        {% if answered %}<p role="status" tabindex="-1" autofocus>{{ messages.replySent }} · <bdi>{{ answered }}</bdi></p>{% endif %}
         {% for item in waiting %}
           <h2><bdi>{{ item.legacy_username }}</bdi> · {{ messages.waitingEvidence }}</h2>
           <p dir="auto">{{ item.question }}</p>
@@ -73,7 +74,7 @@
             <input type="hidden" name="revision" value="{{ item.revision }}">
             {% set invalid = invalidReply.caseId == item.case_id and invalidReply.revision == item.revision %}
             <label for="reply-{{ item.case_id }}">{{ messages.additionalEvidence }}</label>
-            <p id="hint-{{ item.case_id }}"{% if invalid %} role="alert" autofocus tabindex="-1"{% endif %}>{{ messages.replyHint }}</p>
+            <p id="hint-{{ item.case_id }}"{% if invalid %} role="alert" autofocus tabindex="-1"{% endif %}>{% if invalid %}{{ messages.replyInvalid }} {% endif %}{{ messages.replyHint }}</p>
             <textarea id="reply-{{ item.case_id }}" name="reply" rows="4" dir="auto" required maxlength="1000" aria-describedby="hint-{{ item.case_id }}">{% if invalid %}{{ invalidReply.reply }}{% endif %}</textarea>
             <output for="reply-{{ item.case_id }}"></output>
             <button type="submit" name="action" value="reply">{{ messages.sendEvidence }}</button>

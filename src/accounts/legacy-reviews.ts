@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { coversSite, type ActingSession, type DelegatedGrants } from "../delegated-grants.js";
 import type { SiteGrant } from "../site-grants.js";
-import { linkLegacyIdentity, lockClaim, unclaimedRequests } from "./legacy-claims.js";
+import { linkLegacyIdentity, lockClaim, pendingRequests, waitingRequests } from "./legacy-claims.js";
 import { lockLiveSession } from "./accounts.js";
 import { digest } from "./proofs.js";
 
@@ -24,7 +24,7 @@ async function cases(db: PoolClient, reviewer: string, decision?: Decision, lock
     (SELECT assessment FROM legacy_review_audit a WHERE a.case_id = r.case_id ORDER BY event_id DESC LIMIT 1) AS last_assessment,
     (SELECT coalesce(c.recovery_mailbox = a.verified_email, false) FROM legacy_claim_accounts c, global_accounts a
       WHERE c.source = r.source AND c.legacy_username = r.legacy_username AND a.account_id = r.account_id) AS mailbox_match
-    ${unclaimedRequests} AND r.question IS NULL AND ${decision ? "r.case_id = $1 AND r.revision = $2" : "r.account_id <> $1"}
+    ${pendingRequests} AND ${decision ? "r.case_id = $1 AND r.revision = $2" : "r.account_id <> $1"}
     ORDER BY r.requested_at, r.case_id ${lock ? "FOR UPDATE OF r" : ""}`, decision ? [decision.caseId, decision.revision] : [reviewer]);
   return rows;
 }
@@ -44,7 +44,7 @@ export class LegacyReviews {
   waiting(session: ActingSession) {
     return this.grants.review(session, this.authorized, async db => {
       const { rows } = await db.query(`SELECT r.legacy_username, r.account_id, r.question
-        ${unclaimedRequests} AND r.question IS NOT NULL AND r.account_id <> $1 ORDER BY r.requested_at`, [session.accountId]);
+        ${waitingRequests} AND r.account_id <> $1 ORDER BY r.requested_at`, [session.accountId]);
       return rows;
     });
   }

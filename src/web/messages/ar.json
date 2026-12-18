@@ -45,6 +45,8 @@
   "questionInvalid": "أدخل تقييمًا وسؤالًا محددًا، بحد أقصى ١٠٠٠ حرف لكل منهما.",
   "additionalEvidence": "أدلة إضافية",
   "sendEvidence": "إرسال أدلة إضافية",
+  "replySent": "تم إرسال الأدلة",
+  "replyInvalid": "أدخل ردًا.",
   "replyHint": "اكتب حتى ١٠٠٠ حرف. لا تدرج كلمات المرور أو رموز التحقق.",
   "reviewRequester": "مقدم الطلب · معرّف الحساب UUID",
   "reviewChecks": "التحقق من السجلات",

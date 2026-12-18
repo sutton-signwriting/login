@@ -63,10 +63,13 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
   return true;
 }
 
-// A reviewer must reassess the case if a claimant supplies different evidence.
+// Once a reviewer asks a question, keep the submission that prompted it.
+const canUpdateIntake = `NOT legacy_claim_requests.manual_assistance
+  AND legacy_claim_requests.question IS NULL AND legacy_claim_requests.replies = '[]'::jsonb`;
+
 const mergeReviewEvidence = `ON CONFLICT (source, legacy_username, account_id) DO UPDATE
       SET evidence = EXCLUDED.evidence, revision = gen_random_uuid()
-      WHERE NOT legacy_claim_requests.manual_assistance AND legacy_claim_requests.question IS NULL
+      WHERE ${canUpdateIntake}
         AND EXCLUDED.evidence <> '' AND legacy_claim_requests.evidence <> EXCLUDED.evidence`;
 
 async function queueRequest(db: PoolClient, username: string, claimant: string, evidence = "") {
@@ -133,10 +136,13 @@ async function unclaimedMatches(db: Database, id: string, mailbox?: string) {
   return rows;
 }
 
-export const unclaimedRequests = `FROM legacy_claim_requests r
+const unclaimedRequests = `FROM legacy_claim_requests r
   WHERE r.source = 'sp20' AND NOT EXISTS (
     SELECT FROM legacy_identities i WHERE i.source = r.source AND i.legacy_username = r.legacy_username
   )`;
+
+export const pendingRequests = `${unclaimedRequests} AND r.question IS NULL`;
+export const waitingRequests = `${unclaimedRequests} AND r.question IS NOT NULL`;
 
 export class LegacyClaims {
   constructor(private readonly pool: Pool, private readonly now: () => Date) {}
@@ -174,7 +180,7 @@ export class LegacyClaims {
             ) ON CONFLICT (source, legacy_username, account_id) DO UPDATE
               SET manual_assistance = true, revision = gen_random_uuid(),
                 evidence = concat_ws(chr(10), nullif(legacy_claim_requests.evidence, ''), EXCLUDED.evidence)
-              WHERE NOT legacy_claim_requests.manual_assistance AND legacy_claim_requests.question IS NULL`,
+              WHERE ${canUpdateIntake}`,
           [username, holder.id, source + "\n" + detail]);
           if (result.rowCount) {
             submitted.push(username);
@@ -190,18 +196,17 @@ export class LegacyClaims {
   replyToQuestion(holder: AccountSession, caseId: string, revision: string, reply: string) {
     return inTransaction(this.pool, async db => {
       const key = [holder.id, caseId, revision];
-      const { rows: [item] } = await db.query(`SELECT r.legacy_username ${unclaimedRequests}
-        AND r.account_id = $1 AND r.case_id = $2 AND r.revision = $3 AND r.question IS NOT NULL`, key);
-      if (!item || !await lockClaim(db, item.legacy_username, holder.id)
-        || !await lockLiveSession(db, holder.token, holder.id, this.now)) return false;
-      const updated = await db.query(`UPDATE legacy_claim_requests r SET
-          replies = replies || jsonb_build_object('question', question, 'reply', $4::text),
+      const lookup = `SELECT r.legacy_username ${waitingRequests}
+        AND r.account_id = $1 AND r.case_id = $2 AND r.revision = $3`;
+      const { rows: [item] } = await db.query<{ legacy_username: string }>(lookup, key);
+      if (!item || !await lockClaim(db, item.legacy_username, holder.id)) return;
+      const locked = await db.query(lookup + " AND r.legacy_username = $4 FOR UPDATE OF r", [...key, item.legacy_username]);
+      if (!locked.rowCount || !await lockLiveSession(db, holder.token, holder.id, this.now)) return;
+      await db.query(`UPDATE legacy_claim_requests SET
+          replies = replies || jsonb_build_object('question', question, 'reply', $2::text),
           revision = gen_random_uuid(), question = NULL
-        WHERE r.account_id = $1 AND r.case_id = $2 AND r.revision = $3 AND r.question IS NOT NULL
-          AND r.legacy_username = $5 AND NOT EXISTS (
-            SELECT FROM legacy_identities i WHERE i.source = r.source AND i.legacy_username = r.legacy_username
-          )`, [...key, reply, item.legacy_username]);
-      return updated.rowCount === 1;
+        WHERE case_id = $1`, [caseId, reply]);
+      return item.legacy_username;
     });
   }
 
@@ -234,7 +239,7 @@ export class LegacyClaims {
 
   async pendingReviewsForOthers(reviewer: string) {
     const { rows: [row] } = await this.pool.query<{ pending: number }>(`
-      SELECT count(*)::int AS pending ${unclaimedRequests} AND r.question IS NULL AND r.account_id <> $1
+      SELECT count(*)::int AS pending ${pendingRequests} AND r.account_id <> $1
     `, [reviewer]);
     return row.pending;
   }

@@ -1970,7 +1970,8 @@ test("legacy reviews require recent authentication and current global Login auth
 });
 
 test("additional evidence stays with the requester and invalidates an earlier assistance decision", async t => {
-  const issuer = await issuerFixture(t, discoveryPartner, { restrictedWebRole: true });
+  const clock = Date.now();
+  const issuer = await issuerFixture(t, discoveryPartner, { clock, restrictedWebRole: true });
   const db = new Pool({ ...issuer.database, maxUses: 1 });
   t.after(() => db.end());
   const reviewer = "11111111-1111-4111-8111-111111111111";
@@ -1982,7 +1983,7 @@ test("additional evidence stays with the requester and invalidates an earlier as
   await db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global','*','admin')", [reviewer]);
   await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username, password_md5) VALUES ('sp20','Atlas',md5('synthetic'))");
   await db.query(`INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence, manual_assistance)
-    VALUES ('sp20','Atlas',$1,'Workshop records',true)`, [subject]);
+    VALUES ('sp20','Atlas',$1,'Workshop records',false)`, [subject]);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const url = issuer.origin + "/pt-BR/admin/legacy-claims";
@@ -2034,6 +2035,11 @@ test("additional evidence stays with the requester and invalidates an earlier as
   assert.match(await requester.locator("main").innerText(), /Atlas[\s\S]*Aguardando evidências[\s\S]*Qual foi a oficina/);
   assert.doesNotMatch(await requester.content(), /Private assessment/);
   assert.equal(await requester.getByLabel("Evidências adicionais", { exact: true }).count(), 1);
+  async function reviewShortcut() {
+    await page.goto(issuer.origin + "/en/account");
+    return page.getByRole("link", { name: /Assistance reviews/ }).innerText();
+  }
+  assert.equal(await reviewShortcut(), "Assistance reviews");
   await page.goto(url);
   assert.doesNotMatch(await page.content(), /Atlas/);
   await page.getByRole("link", { name: "Aguardando evidências" }).click();
@@ -2057,15 +2063,30 @@ test("additional evidence stays with the requester and invalidates an earlier as
   assert.equal(forged.status(), 409);
   assert.doesNotMatch(await forged.text(), /Qual foi|Private assessment/);
   assert.equal((await db.query("SELECT FROM legacy_identities")).rowCount, 0);
+  assert.equal((await db.query("SELECT FROM historical_handle_names WHERE folded = 'atlas'")).rowCount, 1);
   const csrf = await requester.locator("[name=csrf]").first().inputValue();
+  const empty = await requester.request.post(linked, { form: { ...form, csrf, reply: "   " } });
+  assert.equal(empty.status(), 422);
+  assert.match(await empty.text(), /Informe uma resposta/);
   const oversized = await requester.request.post(linked, { form: { ...form, csrf, reply: "á".repeat(1001) } });
   assert.equal(oversized.status(), 422);
   assert.match(await oversized.text(), /á{1001}/);
+  const expired = await readBlockedQueue(db, requester, linked,
+    lock => lock.query("SELECT FROM legacy_claim_requests WHERE case_id = $1 FOR UPDATE", [caseId]),
+    () => issuer.setTime(clock + 365 * 86400_000), { ...form, csrf });
+  await issuer.setTime(clock);
+  assert.equal(expired.status(), 409);
   await requester.getByLabel("Evidências adicionais", { exact: true }).fill(reply);
   await requester.getByRole("button", { name: "Enviar evidências adicionais" }).click();
+  assert.match(await requester.getByRole("status").innerText(), /Evidências enviadas.*Atlas/);
   assert.match(await requester.locator("main").innerText(), /Atlas[\s\S]*Aguardando análise/);
   assert.equal((await requester.request.post(linked, { form: { ...form, csrf } })).status(), 409);
   assert.equal((await old.request.post(url, { form: stale })).status(), 409);
+  const recovery = await requester.request.post(issuer.origin + "/pt-BR/recover-signpuddle", {
+    form: { csrf, legacyUsername: "Atlas", evidence: "Replacement note" }, maxRedirects: 0,
+  });
+  assert.equal(recovery.status(), 303);
+  assert.match(await reviewShortcut(), /Assistance reviews\s+1 pending/);
   await page.goto(url);
   assert.match(await page.locator("main").innerText(), /Workshop records[\s\S]*Qual foi a oficina[\s\S]*Oficina de Recife[\s\S]*Private assessment/);
   await page.getByLabel("Avaliação das evidências").fill("Independent records match");

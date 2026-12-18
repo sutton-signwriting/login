@@ -45,6 +45,8 @@
   "questionInvalid": "Enter an assessment and a specific question, each up to 1,000 characters.",
   "additionalEvidence": "Additional evidence",
   "sendEvidence": "Send additional evidence",
+  "replySent": "Evidence sent",
+  "replyInvalid": "A reply is required.",
   "replyHint": "Enter up to 1,000 characters. Leave out passwords and verification codes.",
   "reviewRequester": "Requester · Account UUID",
   "reviewChecks": "Record checks",
