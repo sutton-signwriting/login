@@ -5,7 +5,7 @@
   <script defer src="/assets/orbit/password.js"></script>
 {% endblock %}
 {% block card %}
-  <main>
+  <main class="email-change">
     <h1>{{ title }}</h1>
     {% if problem or error %}<p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>{% endif %}
     {% if notice %}<p role="status" tabindex="-1" autofocus>{{ notice }}</p>{% endif %}
@@ -15,7 +15,7 @@
         <p>{{ messages.pendingEmail }} <bdi dir="ltr">{{ addresses.pending }}</bdi></p>
         <form method="post" action="{{ base }}/change-email">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button name="cancel" value="{{ addresses.cancellation }}">{{ messages.cancelEmailChange }}</button>
+          <button type="submit" name="cancel" value="{{ addresses.cancellation }}">{{ messages.cancelEmailChange }}</button>
         </form>
       {% endif %}
       <form method="post" action="{{ base }}/change-email">

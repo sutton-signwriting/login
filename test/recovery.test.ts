@@ -116,7 +116,12 @@ test("changing Verified Email requires reauthentication and mailbox proof, and p
   const requestChange = (password: string, cookie = session) => f.post("change-email",
     { email: " Replacement@Example.Test ", password }, undefined, cookie);
   assert.equal((await requestChange(original, "")).headers.get("location"), "/en/login?task=change-email");
-  assert.equal((await requestChange("wrong password")).status, 401);
+  const denied = await requestChange("wrong password");
+  assert.equal(denied.status, 401);
+  const feedback = await denied.text();
+  assert.match(feedback, /Check your current password\./);
+  assert.match(feedback, /value="replacement@example\.test"/);
+  assert.doesNotMatch(feedback, /wrong password/);
   assert.equal(f.mailbox.length, 1);
   await f.post("forgot-password", { email: owner });
   const oldReset = lastProof(f);
@@ -565,6 +570,9 @@ test("Security shows the active and pending Verified Email until the proof expir
   const cookie = await f.register(owner, original);
   const read = async () => (await fetch(f.origin + "/en/change-email", { headers: { cookie } })).text();
   assert.match(await read(), /owner@example\.test/);
+  const unsupported = await fetch(f.origin + "/en/change-email", { method: "PUT", headers: { cookie } });
+  assert.equal(unsupported.status, 404);
+  assert.doesNotMatch(await unsupported.text(), /owner@example\.test/);
   await f.post("change-email", { email: " New@Example.Test ", password: original }, undefined, cookie);
   assert.match(await read(), /Pending email[^@]*new@example\.test/);
   f.advance(20 * 60_000);
@@ -639,6 +647,7 @@ test("Portuguese email changes keep linked names and Site Grants with or without
     return page;
   }
   const page = await openSecurity(owner, false);
+  assert.ok(await page.locator("main").evaluate(card => card.clientWidth > 440));
   const submit = async () => {
     await page.getByLabel("Novo e-mail").fill(email);
     await page.getByLabel("Senha atual").fill(original);
@@ -674,4 +683,47 @@ test("an email request waiting for the account lock cannot outlive its session",
   assert.equal(response.status, 403);
   assert.equal(f.mailbox.length, 1);
   assert.equal((await login(f, owner)).status, 303);
+});
+
+test("only the displayed link can switch sign-in when multiple pre-upgrade proofs exist", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await f.register(owner, original);
+  const email = "latest@example.test";
+  await f.post("change-email", { email, password: original }, undefined, cookie);
+  const latest = lastProof(f);
+  const earlier = "c".repeat(64);
+  await f.pool.query(`
+    INSERT INTO account_recovery_tokens (token_hash, account_id, credential_version, purpose, recipient, expires_at)
+    SELECT $1, account_id, credential_version, purpose, 'earlier@example.test', expires_at - interval '1 minute'
+    FROM account_recovery_tokens WHERE purpose = 'verify-email-change'
+  `, [createHash("sha256").update(earlier).digest()]);
+  const page = await fetch(f.origin + "/en/change-email", { headers: { cookie } });
+  assert.match(await page.text(), /latest@example\.test/);
+  await f.post("verify-email-change", { token: earlier });
+  assert.equal((await login(f, owner)).status, 303);
+  await f.post("verify-email-change", { token: latest });
+  assert.equal((await login(f, email)).status, 303);
+});
+
+test("foreign origins cannot replace or verify the pending email with a valid form token", async t => {
+  await using f = await accountFixture(t);
+  const session = await f.register(owner, original);
+  const email = "waiting@example.test";
+  await f.post("change-email", { email, password: original }, undefined, session);
+  const token = lastProof(f);
+  const form = await fetch(f.origin + "/en/change-email", { headers: { cookie: session } });
+  const csrf = (await form.text()).match(/name="csrf" value="([^"]+)"/)![1];
+  const cookie = session + "; " + form.headers.getSetCookie()[0].split(";")[0];
+  for (const path of ["change-email", "verify-email-change"]) {
+    const response = await fetch(f.origin + "/en/" + path, {
+      method: "POST", headers: { cookie, origin: "https://elsewhere.example.test" },
+      body: new URLSearchParams({ csrf, token, email: "foreign@example.test", password: original }),
+    });
+    assert.equal(response.status, 403);
+    assert.doesNotMatch(await response.text(), /@example\.test|synthetic original password/);
+  }
+  assert.equal(f.mailbox.length, 2);
+  assert.equal((await login(f, owner)).status, 303);
+  await f.post("verify-email-change", { token });
+  assert.equal((await login(f, email)).status, 303);
 });

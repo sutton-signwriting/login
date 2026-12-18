@@ -355,8 +355,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     page(request, response, { notice: messages.passwordChanged });
   });
 
-  router.post("/change-email", throttle("change-email"));
-  router.all("/change-email", async (request, response) => {
+  const changeEmail: RequestHandler = async (request, response) => {
     const session = browserToken(request, sessionCookie);
     const id = session && await accounts.session(session);
     if (!id) return response.redirect(303, signInPath(base, request.path));
@@ -387,7 +386,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
         .catch(() => console.error("Email change verification delivery failed."));
     }
     return show(200, { email: "", notice: messages.changeRequested });
-  });
+  };
+  router.get("/change-email", changeEmail);
+  router.post("/change-email", throttle("change-email"), changeEmail);
 
   router.post("/verify-recovery-mailbox", throttle("verify-recovery-mailbox"), async (request, response) => {
     const token = validToken(request.body.token);

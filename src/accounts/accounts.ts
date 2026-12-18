@@ -1,5 +1,5 @@
 import { type Database, inTransaction } from "../database.js";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   digest, newRegistrationCode, newToken, registrationLifetime, registrationCodePattern, registrationDigest, registrationPolicy,
   replacementCode, resetLifetime, verificationLifetime,
@@ -39,6 +39,11 @@ export function canonicalEmail(value: unknown) {
 export type AccountAction =
   | "signup" | "login" | "verify" | "forgot-password" | "reset-password"
   | "change-email" | "verify-email-change" | "reauthenticate" | "recovery-review" | "verify-recovery-mailbox";
+
+// A form can refer to a pending change without carrying its proof or stored digest.
+function emailChangeReference(hash: Buffer) {
+  return createHash("sha256").update(hash).digest("hex");
+}
 
 async function matchingCredential<T extends { password_hash: string }>(credential: T | undefined, password: string) {
   const matches = await verify(credential?.password_hash ?? dummyHash, password);
@@ -305,15 +310,17 @@ export class Accounts {
   }
 
   async emailStatus(accountId: string, db: Database = this.pool) {
-    const { rows: [status] } = await db.query<{ active: string; pending: string | null; cancellation: string | null }>(`
-      SELECT verified_email AS active, recipient AS pending, encode(sha256(token_hash), 'hex') AS cancellation
+    const { rows: [status] } = await db.query<{ active: string; pending: string | null; token_hash: Buffer | null }>(`
+      SELECT verified_email AS active, recipient AS pending, token_hash
       FROM global_accounts LEFT JOIN account_recovery_tokens
         ON global_accounts.account_id = account_recovery_tokens.account_id
         AND global_accounts.credential_version = account_recovery_tokens.credential_version
         AND purpose = 'verify-email-change' AND expires_at > $2
-      WHERE global_accounts.account_id = $1 ORDER BY expires_at DESC LIMIT 1
+      WHERE global_accounts.account_id = $1 ORDER BY expires_at DESC, token_hash DESC LIMIT 1
     `, [accountId, this.now()]);
-    return status;
+    if (!status) return;
+    const { active, pending, token_hash } = status;
+    return { active, pending, cancellation: token_hash && emailChangeReference(token_hash) };
   }
 
   private async clearEmailChanges(db: PoolClient, accountId: string) {
@@ -359,20 +366,19 @@ export class Accounts {
   async verifyEmailChange(token: string, subject: string, notice: string) {
     return inTransaction(this.pool, async db => {
       const hash = digest(token);
-      const { rows: [owner] } = await db.query<{ account_id: string; verified_email: string }>(`
-        SELECT account_id, verified_email FROM global_accounts
+      const { rows: [owner] } = await db.query<{ account_id: string }>(`
+        SELECT account_id FROM global_accounts
         JOIN account_recovery_tokens USING (account_id, credential_version)
         WHERE token_hash = $1 AND purpose = 'verify-email-change' FOR UPDATE OF global_accounts
       `, [hash]);
       if (!owner) return;
-      const { rows: [proof] } = await db.query<{ recipient: string }>(`
-        DELETE FROM account_recovery_tokens
-        WHERE token_hash = $1 AND purpose = 'verify-email-change' AND expires_at > $2 RETURNING recipient
-      `, [hash, this.now()]);
-      if (!proof) return;
+      // Older installations could issue several live proofs. Only the displayed one can win.
+      const status = await this.emailStatus(owner.account_id, db);
+      if (!status?.pending || status.cancellation !== emailChangeReference(hash)) return;
+      await this.clearEmailChanges(db, owner.account_id);
       await db.query("SAVEPOINT switch_address");
       try {
-        return await switchVerifiedEmail(db, owner.account_id, owner.verified_email, proof.recipient, subject, notice);
+        return await switchVerifiedEmail(db, owner.account_id, status.active, status.pending, subject, notice);
       } catch (error) {
         if (!(error instanceof Error && "constraint" in error && error.constraint === "global_accounts_verified_email_key")) throw error;
         // Keep the proof spent even if another account acquired the address first.
