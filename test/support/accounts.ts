@@ -49,7 +49,8 @@ export async function accountFixture(t: TestContext, withPlaces = false,
     assert.equal(response.status, 303);
     const registration = response.headers.getSetCookie()[0].split(";")[0];
     const code = registrationCode(mailbox.at(-1)!);
-    return { response, registration, code };
+    const submit = (fields: Record<string, string>, ip?: string) => post("verify", fields, ip, registration);
+    return { response, registration, code, submit };
   }
   async function register(email: string, password: string) {
     const { registration, code } = await startRegistration(email, password);

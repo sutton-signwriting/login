@@ -1,7 +1,8 @@
 import { inTransaction } from "../database.js";
 import { timingSafeEqual } from "node:crypto";
 import {
-  digest, newRegistrationCode, newToken, registrationLifetime, registrationCodePattern, registrationDigest, registrationPolicy, verificationLifetime,
+  digest, newRegistrationCode, newToken, registrationLifetime, registrationCodePattern, registrationDigest, registrationPolicy,
+  replacementCode, verificationLifetime,
 } from "./proofs.js";
 import { argon2id, hash, verify } from "argon2";
 import type { Pool, PoolClient } from "pg";
@@ -140,12 +141,14 @@ export class Accounts {
     return { token, code };
   }
 
-  async registrationEmail(token: string) {
-    const { rows: [pending] } = await this.pool.query<{ email: string }>(`
-      SELECT email FROM pending_registrations
+  async pendingRegistration(token: string) {
+    const now = this.now();
+    const { rows: [pending] } = await this.pool.query<{ email: string; expired: boolean }>(`
+      SELECT email, expires_at <= $3 AS expired FROM pending_registrations
       WHERE token_hash = $1 AND purpose = 'registration' AND expires_at > $2 AND code_digest IS NOT NULL
-    `, [digest(token), registrationCutoff(this.now())]);
-    return pending?.email;
+        AND failed_attempts < $4
+    `, [digest(token), registrationCutoff(now), now, registrationPolicy.attemptLimit]);
+    return pending;
   }
 
   async submitRegistration(token: string | undefined, ip: string, submission:
@@ -154,15 +157,18 @@ export class Accounts {
     const started = this.now();
     await this.clearExpired(started);
     if (!await countAttempt(this.pool, action, "ip", ip, started)) {
-      return { status: "limited", email: token && await this.registrationEmail(token) } as const;
+      return { status: "limited", email: token && (await this.pendingRegistration(token))?.email } as const;
     }
     if (!token) return { status: "missing" } as const;
     const tokenHash = digest(token);
     return inTransaction(this.pool, async db => {
       const { rows: [pending] } = await db.query<{
-        email: string; locale: string; password_hash: string; code_digest: Buffer; expires_at: Date; failed_attempts: number;
+        email: string; locale: string; password_hash: string; code_digest: Buffer;
+        code_history_email: string | null; issued_code_tags: Buffer[] | null;
+        expires_at: Date; failed_attempts: number;
       }>(`
-        SELECT email, locale, password_hash, code_digest, expires_at, failed_attempts FROM pending_registrations
+        SELECT email, locale, password_hash, code_digest, code_history_email, issued_code_tags, expires_at, failed_attempts
+        FROM pending_registrations
         WHERE token_hash = $1 AND purpose = 'registration' AND code_digest IS NOT NULL FOR UPDATE
       `, [tokenHash]);
       const now = this.now();
@@ -173,11 +179,14 @@ export class Accounts {
       if (!await countAttempt(db, action, "email", email, now)) return { status: "limited", email: pending.email } as const;
       if (pending.failed_attempts >= registrationPolicy.attemptLimit) return { status: "exhausted" } as const;
       if (submission.action !== "verify") {
-        let code = newRegistrationCode();
-        while (pending.code_digest.equals(registrationDigest(token, pending.email, code))) code = newRegistrationCode();
+        const firstEmail = pending.code_history_email ?? pending.email;
+        const { code, tags } = replacementCode(token, firstEmail, pending.issued_code_tags ?? [pending.code_digest]);
+        const expires = new Date(now.getTime() + verificationLifetime);
         await db.query(`
-          UPDATE pending_registrations SET code_digest = $2, expires_at = $3, email = $4 WHERE token_hash = $1
-        `, [tokenHash, registrationDigest(token, email, code), new Date(now.getTime() + verificationLifetime), email]);
+          UPDATE pending_registrations SET code_digest = $2, expires_at = $3, email = $4,
+            code_history_email = $5, issued_code_tags = $6
+          WHERE token_hash = $1
+        `, [tokenHash, registrationDigest(token, email, code), expires, email, firstEmail, tags]);
         return { status: "renewed", email, code, token } as const;
       }
       if (pending.expires_at <= now) return { status: "expired", email } as const;

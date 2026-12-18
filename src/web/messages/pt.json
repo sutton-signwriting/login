@@ -171,7 +171,7 @@
   "expiredCode": "Este código expirou. Solicite um novo código.",
   "incompleteCode": "Digite os seis dígitos.",
   "wrongCode": "Confira o código da mensagem mais recente ou solicite um novo código.",
-  "verifyResult": "Não foi possível validar este código. Confira o código ou reinicie o cadastro.",
+  "verifyResult": "Não foi possível validar este código. Reinicie o cadastro.",
   "signInFailed": "Não foi possível entrar com esses dados.",
   "accountUnavailable": "O serviço de contas está temporariamente indisponível. Tente novamente.",
   "accountFormTooLarge": "O envio é muito grande. Abra o formulário e tente novamente.",

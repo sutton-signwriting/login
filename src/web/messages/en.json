@@ -172,7 +172,7 @@
   "expiredCode": "This code has expired. Request a new code.",
   "incompleteCode": "Enter all six digits.",
   "wrongCode": "Check the code in the latest message or request a new code.",
-  "verifyResult": "We couldn’t verify this code. Check the code or start registration again.",
+  "verifyResult": "We couldn’t verify this code. Start registration again.",
   "signInFailed": "Unable to sign in with those details.",
   "accountUnavailable": "Account services are temporarily unavailable. Please try again.",
   "accountFormTooLarge": "The submission is too large. Open the form and try again.",

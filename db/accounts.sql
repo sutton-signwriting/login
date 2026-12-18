@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS pending_registrations (
 -- Old link-only registrations have no code and expire without granting access.
 ALTER TABLE pending_registrations
   ADD COLUMN IF NOT EXISTS code_digest bytea,
+  ADD COLUMN IF NOT EXISTS code_history_email text,
+  ADD COLUMN IF NOT EXISTS issued_code_tags bytea[],
   ADD COLUMN IF NOT EXISTS failed_attempts integer NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS registration_expiry ON pending_registrations (expires_at);
 

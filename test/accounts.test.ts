@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+import crypto, { createHash, createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { hash } from "argon2";
@@ -690,8 +691,7 @@ test("Arabic sign-in rejects cross-site submissions and ignores forged return de
 
 test("resend replaces the current code and recovers an expired registration code", async t => {
   await using f = await accountFixture(t);
-  const { registration, code } = await f.startRegistration("retry@example.test");
-  const submit = (fields: Record<string, string>) => f.post("verify", fields, undefined, registration);
+  const { submit, code } = await f.startRegistration("retry@example.test");
   const resent = await submit({ action: "resend" });
   assert.equal(resent.status, 200);
   assert.match(await resent.text(), /latest message/);
@@ -714,8 +714,7 @@ test("a corrected address needs its own proof and keeps the original credential"
   await using f = await accountFixture(t);
   const password = "correct the typo";
   const original = "typo@example.test";
-  const { registration, code } = await f.startRegistration(original, password);
-  const submit = (fields: Record<string, string>) => f.post("verify", fields, undefined, registration);
+  const { submit, code } = await f.startRegistration(original, password);
   const invalid = await submit({ action: "change", email: "typo@" });
   assert.equal(invalid.status, 422);
   assert.match(await invalid.text(), /value="typo@"/);
@@ -771,8 +770,7 @@ test("correcting to a Verified Email gives the same instructions and cannot repl
 
 test("resend and correction preserve failed guesses across destinations", async t => {
   await using f = await accountFixture(t);
-  const { registration, code } = await f.startRegistration("limit@example.test");
-  const submit = (fields: Record<string, string>) => f.post("verify", fields, undefined, registration);
+  const { submit, code, registration } = await f.startRegistration("limit@example.test");
   const incomplete = await submit({ code: "012" });
   assert.equal(incomplete.status, 422);
   assert.match(await incomplete.text(), /Enter all six digits/);
@@ -780,7 +778,11 @@ test("resend and correction preserve failed guesses across destinations", async 
   assert.equal((await submit({ action: "resend" })).status, 200);
   assert.equal((await submit({ action: "change", email: "elsewhere@example.test" })).status, 200);
   const latest = registrationCode(f.mailbox.at(-1)!);
-  assert.equal((await submit({ code: wrongCode(latest) })).status, 422);
+  const exhausted = await submit({ code: wrongCode(latest) });
+  assert.equal(exhausted.status, 422);
+  assert.match(await exhausted.text(), /Start registration again/);
+  const reopened = await fetch(f.origin + "/en/verify", { headers: { cookie: registration } });
+  assert.doesNotMatch(await reopened.text(), /Resend code|Change email/);
   f.advance(10 * 60_000);
   assert.equal((await submit({ action: "resend" })).status, 422);
   assert.equal(f.mailbox.length, 3);
@@ -815,4 +817,45 @@ test("changing destinations and resending share the signup IP limit", async t =>
   assert.match(await denied.text(), /new19@example.test/);
   assert.equal(f.mailbox.length, 20);
   assert.equal((await f.post("verify", { code: registrationCode(f.mailbox[19]) }, undefined, registration)).status, 303);
+});
+
+test("reopening verification shows expiry only while the registration is recoverable", async t => {
+  await using f = await accountFixture(t);
+  const { registration, response, submit } = await f.startRegistration("window@example.test");
+  assert.match(response.headers.getSetCookie()[0], /Max-Age=2400/);
+  const open = async () => (await fetch(f.origin + "/en/verify", { headers: { cookie: registration } })).text();
+  f.advance(20 * 60_000);
+  const expired = await open();
+  assert.match(expired, /expired/);
+  assert.match(expired, /Resend code/);
+  const renewed = await submit({ action: "resend" });
+  assert.match(renewed.headers.getSetCookie()[0], /Max-Age=2400/);
+  f.advance(40 * 60_000);
+  assert.doesNotMatch(await open(), /window@example.test|Resend code/);
+  assert.equal((await submit({ action: "resend" })).status, 422);
+  assert.equal(f.mailbox.length, 2);
+});
+
+test("a correction skips a code from before the last resend even if the random draw repeats", async t => {
+  await using f = await accountFixture(t);
+  const { submit, code } = await f.startRegistration("first@example.test");
+  await submit({ action: "resend" });
+  const second = registrationCode(f.mailbox[1]);
+  const fallback = ["123456", "654321", "012345"].find(value => value !== code && value !== second)!;
+  const draws = [Number(code), Number(fallback)];
+  const random = t.mock.method(crypto, "randomInt", () => {
+    const next = draws.shift();
+    assert.notEqual(next, undefined);
+    return next;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await submit({ action: "change", email: "final@example.test" })).status, 200);
+  } finally {
+    random.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(registrationCode(f.mailbox[2]), fallback);
+  assert.equal((await submit({ code })).status, 422);
+  assert.equal((await submit({ code: fallback })).status, 303);
 });

@@ -185,8 +185,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
   });
   router.get("/verify", async (request, response) => {
     const token = browserToken(request, registrationCookie);
-    const email = token && await accounts.registrationEmail(token);
-    page(request, response, { email, error: email ? undefined : messages.verifyResult });
+    const pending = token ? await accounts.pendingRegistration(token) : undefined;
+    const error = !pending ? messages.verifyResult : pending.expired ? messages.expiredCode : undefined;
+    page(request, response, { email: pending?.email, error });
   });
 
   function setSession(response: Response, token: string) {
