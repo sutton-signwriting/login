@@ -11,7 +11,7 @@ import { Router, type Request, type RequestHandler, type Response, type ErrorReq
 import { Accounts, canonicalEmail, hasPassword, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
 import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
-import { parseProfileForm, profileError, profileInput } from "./profile-form.js";
+import { parseProfileForm, profileError, profileInput, signLanguageCodes } from "./profile-form.js";
 import { partnerInteraction } from "./partner-interaction.js";
 import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
@@ -475,10 +475,14 @@ export function accountPages(locale: string, messages: typeof english, render: R
   }
   function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
     options: ProfilePlaces, { error, preview }: { error?: string; preview?: boolean } = {}) {
+    const languageRows = fields.preferred_sign_languages.filter(code => signLanguageCodes.includes(code));
+    if (!languageRows.length || (request.body?.action === "addSign" && languageRows.length < signLanguageCodes.length)) {
+      languageRows.push("");
+    }
     const shared = preview ? sharedProfile(fields) : undefined;
     page(request, response, {
       shared, location: shared && locationName(shared, options),
-      ...options, fields, onboarding, error, resume: resumeInteraction(request),
+      ...options, languageRows, signLanguageCodes, fields, onboarding, error, resume: resumeInteraction(request),
       locationProblem: options ? undefined : messages.locationUnavailable,
       region: options?.selection.valid ? options.selection.region : undefined,
     });
@@ -518,7 +522,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
 
     const fields = profileInput(request.body);
-    if (!fields || (action !== "save" && action !== "country" && action !== "preview" && action !== "language")) {
+    if (!fields || (action !== "save" && action !== "country" && action !== "preview" && action !== "language" && action !== "addSign")) {
       return page(request, response.status(422), { problem: messages.invalidRequest });
     }
     const locationSubmitted = Object.hasOwn(request.body, "country") || Object.hasOwn(request.body, "region");
@@ -535,7 +539,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
 
     const placeError = selection && placeSelectionError(selection, messages);
-    if (action === "country" || action === "language") {
+    if (action === "country" || action === "language" || action === "addSign") {
       const invalidCountry = selection?.valid === false && selection.field === "country";
       return editProfile(request, response.status(invalidCountry ? 422 : 200), fields, onboarding, options,
         { error: invalidCountry ? placeError : undefined });

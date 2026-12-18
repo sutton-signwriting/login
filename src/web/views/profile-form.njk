@@ -13,11 +13,24 @@
   <p><label>{{ messages.preferredLocale }}
     <select name="preferred_locale">
       {% for option in locales %}
-        <option value="{{ option.bcp47 }}" lang="{{ option.bcp47 }}"{% if option.bcp47 == fields.preferred_locale %} selected{% endif %}>{{ option.native }}</option>
+        <option value="{{ option.bcp47 }}"{% if option.bcp47 == fields.preferred_locale %} selected{% endif %}>{{ messages["language_" + option.bcp47] }}</option>
       {% endfor %}
     </select></label></p>
-  <p><label>{{ messages.preferredSignLanguages }} <input name="preferred_sign_languages" value="{{ fields.preferred_sign_languages | join(', ') }}" dir="auto" maxlength="240" aria-describedby="sign-languages-hint"></label>
-    <small id="sign-languages-hint">{{ messages.signLanguagesHint }}</small></p>
+  <fieldset id="sign-languages" data-empty="{{ messages.noPreference }}" data-remove="{{ messages.removeLanguage }}">
+    <legend>{{ messages.preferredSignLanguages }}</legend>
+    {% for selected in languageRows %}
+      <label>{{ messages.signLanguage }} <span>{{ loop.index }}</span>
+        <select name="preferred_sign_languages">
+          <option value="">{{ messages.noPreference if languageRows.length == 1 else messages.removeLanguage }}</option>
+          {% for code in signLanguageCodes %}
+            <option value="{{ code }}"{% if code == selected %} selected{% endif %}>{{ messages["language_" + code] }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    {% endfor %}
+    <button name="action" value="addSign"{% if languageRows.length >= signLanguageCodes.length %} hidden{% endif %}>{{ messages.addSign }}</button>
+    <script type="module" src="/assets/orbit/languages.js"></script>
+  </fieldset>
   <fieldset>
     <legend>{{ messages.location }}</legend>
     {% if locationProblem %}

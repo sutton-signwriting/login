@@ -1,10 +1,11 @@
+{% from "language-names.njk" import languageNames %}
 <details{% if pagePath == "/profile" %} open{% endif %}>
   <summary>{{ messages.sharingPreview }}</summary>
   <section aria-label="{{ messages.sharingPreview }}">
     {% if shared.displayName or shared.signLanguages.length or location %}
       <dl>
         {% if shared.displayName %}<dt>{{ messages.displayName }}</dt><dd><bdi>{{ shared.displayName }}</bdi></dd>{% endif %}
-        {% if shared.signLanguages.length %}<dt>{{ messages.preferredSignLanguages }}</dt><dd><bdi>{{ shared.signLanguages | join(", ") }}</bdi></dd>{% endif %}
+        {% if shared.signLanguages.length %}<dt>{{ messages.preferredSignLanguages }}</dt><dd><bdi>{{ languageNames(shared.signLanguages, messages) }}</bdi></dd>{% endif %}
         {% if location %}<dt>{{ messages.profileLocation }}</dt><dd>{{ location }}</dd>{% endif %}
       </dl>
     {% else %}

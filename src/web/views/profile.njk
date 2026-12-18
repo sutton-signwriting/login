@@ -1,3 +1,4 @@
+{% from "language-names.njk" import languageNames %}
 {% extends "orbit.njk" %}
 {% if resume %}{% set localeQuery = "?resume=" + resume %}
 {% elif not summary %}{% set localeQuery = "?edit=1" %}{% endif %}
@@ -19,8 +20,8 @@
       <dt>{{ messages.signName }}</dt>
       <dd>{% if signs.length %}{% include "sign-name.njk" %}{% else %}{{ messages.noSelection }}{% endif %}</dd>
       <dt>{{ messages.preferredLocale }}</dt>
-      <dd>{% for option in locales %}{% if option.bcp47 == fields.preferred_locale %}<bdi>{{ option.native }}</bdi>{% endif %}{% endfor %}</dd>
-      <dt>{{ messages.preferredSignLanguages }}</dt><dd><bdi>{{ fields.preferred_sign_languages | join(", ") or messages.noSelection }}</bdi></dd>
+      <dd><bdi>{{ messages["language_" + fields.preferred_locale] }}</bdi></dd>
+      <dt>{{ messages.preferredSignLanguages }}</dt><dd><bdi>{{ languageNames(fields.preferred_sign_languages, messages) or messages.noSelection }}</bdi></dd>
       <dt>{{ messages.profileLocation }}</dt><dd>{{ savedLocation or messages.noSelection }}</dd>
     </dl>
     {% include "profile-summary.njk" %}

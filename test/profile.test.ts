@@ -126,3 +126,72 @@ test("only complete SignWriting Names save and repeated names render for each ho
     }
   }
 });
+
+test("profile rejects unsupported sign languages and preserves safe edits", async t => {
+  await using f = await accountFixture(t, true);
+  const session = await f.register("languages@example.test", "synthetic profile password");
+  const submit = (language: string, name: string) => f.post("profile", {
+    action: "save", display_name: name, preferred_locale: "ar", preferred_sign_languages: language,
+  }, undefined, session);
+  assert.equal((await submit("ase", "Saved")).status, 303);
+  const rejected = await submit("forged", "Draft");
+  assert.equal(rejected.status, 422);
+  assert.match(await rejected.text(), /value="Draft"/);
+  const saved = await fetch(f.origin + "/en/profile", { headers: { cookie: session } });
+  assert.match(await saved.text(), /Saved[\s\S]*American Sign Language/);
+});
+
+for (const javaScript of [false, true]) {
+  test(`translated language choices with JavaScript ${javaScript ? "on" : "off"}`, async t => {
+    await using f = await accountFixture(t, true);
+    const session = await f.register("choices@example.test", "synthetic profile password");
+    await f.post("profile", { action: "skip" }, undefined, session);
+    const page = await profileBrowser(t, f.origin, session, javaScript);
+    page.setDefaultTimeout(4000);
+    await page.goto(f.origin + "/pt-BR/profile?edit=1");
+    const spoken = page.getByLabel("Idioma de interface preferido");
+    assert.equal(await spoken.locator('option[value="ar"]').innerText(), "Árabe");
+    await spoken.selectOption({ label: "Árabe" });
+    const signs = page.locator('select[name="preferred_sign_languages"]');
+    const add = page.getByRole("button", { name: "Adicionar língua de sinais" });
+    await signs.first().selectOption({ label: "Língua de sinais americana" });
+    await add.click();
+    if (javaScript) {
+      assert.ok(await signs.nth(1).evaluate(select => select === document.activeElement));
+      assert.ok(await signs.nth(1).locator('option[value="ase"]').isDisabled());
+    }
+    await signs.nth(1).selectOption({ label: "Língua brasileira de sinais" });
+    await add.click();
+    await signs.nth(2).selectOption({ label: "Língua de sinais francesa" });
+    await page.locator('[name="share_sign_languages"]').check();
+    await page.getByRole("button", { name: "Prévia do compartilhamento" }).click();
+    assert.match(await page.getByRole("region").innerText(),
+      /Língua de sinais americana, Língua brasileira de sinais, Língua de sinais francesa/);
+    const save = page.getByRole("button", { name: "Salvar", exact: true });
+    await save.click();
+    await page.getByRole("link", { name: "Editar perfil" }).click();
+    assert.equal(await signs.nth(1).inputValue(), "bzs");
+    if (!javaScript) {
+      await add.click();
+      await signs.nth(3).selectOption("ase");
+      await save.click();
+      await page.getByRole("link", { name: "Editar perfil" }).click();
+      assert.equal(await signs.count(), 3);
+    }
+    await signs.nth(1).selectOption("");
+    await save.click();
+    await page.goto(f.origin + "/ar/profile");
+    assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
+    assert.match(await page.locator("main > dl").innerText(), /العربية[\s\S]*لغة الإشارة الأمريكية, لغة الإشارة الفرنسية/);
+    assert.doesNotMatch(await page.locator("main").innerText(), /البرازيلية/);
+    assert.match(await page.getByRole("region").innerText(), /لغة الإشارة الأمريكية, لغة الإشارة الفرنسية/);
+    await page.goto(f.origin + "/pt-BR/profile?edit=1");
+    await signs.nth(1).selectOption("");
+    await signs.first().selectOption("");
+    await save.click();
+    await page.getByRole("link", { name: "Editar perfil" }).click();
+    assert.equal(await signs.count(), 1);
+    assert.equal(await signs.first().inputValue(), "");
+    assert.equal(await spoken.inputValue(), "ar");
+  });
+}

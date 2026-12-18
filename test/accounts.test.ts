@@ -498,7 +498,9 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await first.getByLabel("Display name", { exact: true }).fill("Same Name");
     await first.getByLabel("SignWriting Name", { exact: true }).fill(fswName);
     await first.getByLabel("Preferred UI language").selectOption("pt-BR");
-    await first.getByLabel("Preferred sign languages", { exact: true }).fill("ASL, Libras");
+    await first.getByLabel("Sign language 1").selectOption("ase");
+    await first.getByRole("button", { name: "Add sign language" }).click();
+    await first.getByLabel("Sign language 2").selectOption("bzs");
     await first.getByLabel("Country", { exact: true }).selectOption("BR");
     await first.getByRole("button", { name: "Update subdivisions" }).click();
     assert.equal(await first.getByLabel("Display name", { exact: true }).inputValue(), "Same Name");
@@ -553,7 +555,8 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     assert.equal(await winner.getByLabel("Community Handle").inputValue(), "writer_1");
     assert.equal(await first.getByLabel("Preferred UI language").inputValue(), "pt-BR");
     assert.equal(await first.getByLabel("SignWriting Name", { exact: true }).inputValue(), fswName);
-    assert.equal(await first.getByLabel("Preferred sign languages", { exact: true }).inputValue(), "ASL, Libras");
+    assert.equal(await first.getByLabel("Sign language 1").inputValue(), "ase");
+    assert.equal(await first.getByLabel("Sign language 2").inputValue(), "bzs");
     assert.equal(await first.getByLabel("Subdivision", { exact: true }).inputValue(), "US-CA");
 
     await first.getByLabel("Share display name").check();
@@ -561,7 +564,7 @@ test("verified contributors can save, skip, and edit multilingual profiles witho
     await first.getByLabel("Share location").check();
     await save.click();
     const sharing = first.getByRole("region", { name: "Sharing preview" });
-    assert.match(await sharing.innerText(), /Same Name[\s\S]*ASL, Libras[\s\S]*United States.*California/);
+    assert.match(await sharing.innerText(), /Same Name[\s\S]*American Sign Language, Brazilian Sign Language[\s\S]*United States.*California/);
     assert.doesNotMatch(await sharing.innerText(), /@example\.test|pt-BR/);
     await first.getByRole("link", { name: "Edit profile" }).click();
     await first.getByLabel("Share location").uncheck();

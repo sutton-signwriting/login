@@ -4,7 +4,9 @@
 
 **Blocked by:** [11: Review, edit and preview a personal profile](11-edit-personal-profile.md)
 
-**Status:** ready-for-agent
+**Status:** done
+
+**Model used:** `gpt-6.3-astra` (medium reasoning effort, as reported in the Codex session log).
 
 **User stories:** [Spec stories 14](../spec.md#user-stories)
 
@@ -14,9 +16,9 @@
 
 ## Acceptance criteria
 
-- [ ] Use a dropdown for the preferred spoken UI locale and repeatable dropdowns for sign languages. Allow no sign-language preference and adding or removing one language at a time.
-- [ ] Persist valid, distinct codes. Reject unsupported choices without losing safe edits. Translate names in dropdowns, the saved profile and sharing preview through the message catalogs.
-- [ ] Keep optional sign-language sharing independent from the preferred locale supplied to OIDC clients.
+- [x] Use a dropdown for the preferred spoken UI locale and repeatable dropdowns for sign languages. Allow no sign-language preference and adding or removing one language at a time.
+- [x] Persist valid, distinct codes. Reject unsupported choices without losing safe edits. Translate names in dropdowns, the saved profile and sharing preview through the message catalogs.
+- [x] Keep optional sign-language sharing independent from the preferred locale supplied to OIDC clients.
 
 ## Test requirements
 

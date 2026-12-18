@@ -1,0 +1,5 @@
+{% macro languageNames(codes, messages) -%}
+  {%- for code in codes -%}
+    {{ messages["language_" + code] or code }}{% if not loop.last %}, {% endif %}
+  {%- endfor -%}
+{%- endmacro %}

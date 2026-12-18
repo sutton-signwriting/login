@@ -230,7 +230,9 @@ test("a verified Global Account signs into a partner and UserInfo survives resta
   await page.getByRole("link", { name: "Edit profile" }).click();
   await page.getByLabel("Display name", { exact: true }).fill("Shared name");
   await page.getByLabel("Share display name").check();
-  await page.getByLabel("Preferred UI language").selectOption("pt-BR");
+  await page.getByLabel("Preferred UI language").selectOption({ label: "Portuguese (Brazil)" });
+  await page.getByLabel("Sign language 1").selectOption({ label: "British Sign Language" });
+  await page.getByLabel("Share preferred sign languages").check();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.goto(partner.origin + "/account");
   assert.deepEqual(JSON.parse(await page.locator("body").innerText()), {
