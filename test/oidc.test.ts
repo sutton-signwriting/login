@@ -3066,14 +3066,14 @@ test("SignPuddle Entry redirect cancels before sign-in without sending credentia
   assert.deepEqual(await partner.storedSessions(), []);
 });
 
-const readingPlace = "/reader/42?lang=pt-BR&search=water&filter=ASL&layout=compact&position=7#example-7";
+const readingPlace = "/reader/42?lang=pt-BR&search=%C3%A1gua+%26+rio&filter=ASL&filter=BR&layout=compact&position=7#example-7";
 
 async function checkReader(page: Page, entry: string) {
   assert.equal(page.url(), entry);
   const main = await page.locator("main").innerText();
   assert.match(main, /Entry 42/);
   assert.match(main, /Local bookmarks: 42/);
-  assert.match(main, /Search: water · Filter: ASL · Layout: compact/);
+  assert.match(main, /Search: água & rio · Filters: ASL, BR · Layout: compact/);
   assert.equal(await page.getByText("Example 7", { exact: true }).evaluate(el => Math.abs(el.getBoundingClientRect().top) < 1), true);
 }
 

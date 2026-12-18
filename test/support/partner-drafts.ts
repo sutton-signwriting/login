@@ -1,9 +1,7 @@
-import express, { type Express, type Request } from "express";
-import type { Pool } from "pg";
-import type { PartnerSessions } from "../../src/partner/sessions.js";
+import express from "express";
+import type { PartnerContext } from "./oidc-partner.js";
 
-export async function partnerDrafts(app: Express, pool: Pool, sessions: PartnerSessions,
-  origin: string, sessionId: (req: Request) => string) {
+export async function partnerDrafts({ app, pool, sessions, origin, sessionId }: PartnerContext) {
   await pool.query(`
     CREATE TABLE draft_collections (
       id text PRIMARY KEY,

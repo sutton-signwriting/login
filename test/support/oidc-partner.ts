@@ -18,6 +18,14 @@ import { httpsOrigin } from "./oidc-https.js";
 import { partnerDrafts } from "./partner-drafts.js";
 import { partnerReader, type EntryRequest } from "./partner-reader.js";
 
+export interface PartnerContext {
+  app: express.Express;
+  pool: Pool;
+  sessions: PartnerSessions;
+  origin: string;
+  sessionId: (req: Request) => string;
+}
+
 type ContinuedAuthorization = EntryRequest | { sessionId: string; purpose: "step-up" | "silent" | "renew-access" };
 
 function sessionId(req: Request) {
@@ -89,7 +97,8 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   loopback.use(partnerFailure);
   const key = randomBytes(32).toString("base64url");
   const sessions = new PartnerSessions(pool, issuer => configs.get(issuer)!, key);
-  await partnerDrafts(app, pool, sessions, origin, sessionId);
+  const context = { app, pool, sessions, origin, sessionId };
+  await partnerDrafts(context);
   const accounts = new Map<string, string>();
   const cookie = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
 
@@ -110,12 +119,12 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
     };
     const url = continuation?.purpose === "save"
       ? await oidc.buildAuthorizationUrlWithPAR(config, {
-        ...parameters, signpuddle: "save:" + continuation.id, scope: "openid profile offline_access remember_session", prompt: "consent",
+        ...parameters, signpuddle: "save:" + continuation.action.id, scope: "openid profile offline_access remember_session", prompt: "consent",
       }) : oidc.buildAuthorizationUrl(config, parameters);
     pending.set(transaction, { config, verifier, state, nonce, continuation });
     res.cookie("__Host-transaction", transaction, cookie).redirect(303, url.href);
   }
-  const returnToEntry = await partnerReader(app, pool, sessions, origin, sessionId, readerNow,
+  const returnToEntry = await partnerReader(context, readerNow,
     (req, res, entry) => authorize(req, res, issuers.get("login")!, entry));
   app.get("/start/:issuer", (req, res) => authorize(req, res, issuers.get(req.params.issuer)!));
 
@@ -157,10 +166,11 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       const reference = JSON.stringify([iss, sub]);
       const account = accounts.get(reference) ?? randomUUID();
       accounts.set(reference, account);
-      const session = await sessions.open({ ...timing, ...access, ...authorization, account }, tokens.refresh_token);
+      const sessionState = { ...timing, ...access, ...authorization, account, readerAction: entry?.action };
+      const session = await sessions.open(sessionState, tokens.refresh_token);
       const persistence = remembered ? { maxAge: (signedInAt + rememberedLimits.absolute - now) * 1000 } : {};
       res.cookie("__Host-partner", session, { ...cookie, ...persistence });
-      if (entry) return await returnToEntry(res, entry, session);
+      if (entry) return returnToEntry(res, entry);
       res.redirect(303, "/account");
     } catch (error) {
       if (entry && error instanceof oidc.AuthorizationResponseError && error.error === "access_denied") {
