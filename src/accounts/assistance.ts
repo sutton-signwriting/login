@@ -30,7 +30,7 @@ function field(value: unknown, limit: number) {
   return normalized.length <= limit ? normalized : "";
 }
 
-export function updateAssistance(draft: AssistanceDraft, form: Form): "selectionError" | "evidenceError" | "invalidRequest" | "assistanceUnavailable" | undefined {
+export function updateAssistance(draft: AssistanceDraft, form: Form) {
   const { action } = form;
   const { entries } = draft;
   if (draft.step === "choose" && action === "select") {

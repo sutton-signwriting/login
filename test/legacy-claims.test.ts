@@ -1417,7 +1417,7 @@ test("manual assistance preserves a long list for correction and accepts full mu
   assert.ok((await review.text()).includes("First\n" + "a".repeat(994)));
 });
 
-test("manual assistance leaves owned and already pending names out before asking for evidence", async t => {
+test("manual assistance keeps typed names indistinguishable until submission and excludes existing owners", async t => {
   await using f = await accountFixture(t);
   const holder = await registerHolder(f, "holder@example.test");
   const other = await registerHolder(f, "owner@example.test");
@@ -1426,31 +1426,64 @@ test("manual assistance leaves owned and already pending names out before asking
   await submitAssistance(f, holder, await assistance(f, holder, "River", riverEvidence));
   const selected = await f.post("assist-signpuddle", { action: "select", names: "Lake\nRiver\nHill\nUnknown" }, undefined, holder);
   const html = await selected.text();
-  assert.equal(html.match(/<fieldset>/g)?.length, 1);
-  assert.match(html, /<legend><bdi>Lake/);
+  assert.equal(html.match(/<fieldset>/g)?.length, 4);
   assert.doesNotMatch(html, /owner@example|shared@example|Atlas/);
+  const fields: Record<string, string> = {};
+  for (let i = 0; i < 4; i++) {
+    fields["source" + i] = "Index";
+    fields["detail" + i] = "My entry in the synthetic index.";
+  }
   const review = await f.post("assist-signpuddle", {
-    action: "review", draft: matchField(html, "draft"), source0: "Atlas", detail0: "I created Lake in the Atlas.",
+    action: "review", draft: matchField(html, "draft"), ...fields,
   }, undefined, holder);
-  assert.match(await review.text(), /Left out[\s\S]*River[\s\S]*Hill[\s\S]*Unknown/);
+  const receipt = await submitAssistance(f, holder, review);
+  assert.match(await receipt.text(), /Submitted \(1\)[\s\S]*Lake[\s\S]*Left out \(3\)[\s\S]*River[\s\S]*Hill[\s\S]*Unknown/);
+  assert.deepEqual((await f.pool.query("SELECT legacy_username FROM legacy_claim_requests ORDER BY legacy_username")).rows,
+    [{ legacy_username: "Lake" }, { legacy_username: "River" }]);
+  assert.match(await identities(f, other), /Hill/);
 });
 
-test("manual assistance throttles lookups and submissions independently without opening a case", async t => {
+test("manual assistance throttles submissions without opening a case", async t => {
   await using f = await accountFixture(t);
   const holder = await registerHolder(f, "holder@example.test");
   await seed(f, "River", "old");
-  const post = (fields: Record<string, string>) => f.post("assist-signpuddle", fields, undefined, holder);
-  for (let i = 0; i < 5; i++) {
-    const unavailable = await post({ action: "select", names: "Missing" + i });
-    assert.equal(unavailable.status, 422);
-    assert.ok((await unavailable.text()).includes("available for a new request"));
-  }
-  assert.equal((await post({ action: "select", names: "River" })).status, 429);
-  f.advance(10 * 60_000);
+  const post = (draft: string) => f.post("assist-signpuddle", { action: "submit", draft }, undefined, holder);
   const review = await assistance(f, holder, "River", riverEvidence);
   const draft = matchField(await review.text(), "draft");
-  for (let i = 0; i < 5; i++) assert.equal((await post({ action: "submit", draft: "0".repeat(64) })).status, 409);
-  assert.equal((await post({ action: "submit", draft })).status, 429);
+  for (let i = 0; i < 5; i++) assert.equal((await post("0".repeat(64))).status, 409);
+  assert.equal((await post(draft)).status, 429);
   assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
   assert.doesNotMatch(await identities(f, holder), /Pending review/);
+});
+
+test("Arabic manual assistance reviews long usernames and cancels at phone, tablet and desktop widths", async t => {
+  await using f = await accountFixture(t);
+  const email = "arabic@example.test";
+  await registerHolder(f, email);
+  const name = "River" + "ط".repeat(125);
+  await f.pool.query("INSERT INTO legacy_claim_accounts (source,legacy_username) VALUES ('sp20',$1)", [name]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+    const page = await browser.newPage({ viewport: { width, height }, javaScriptEnabled: width !== 768 });
+    page.setDefaultTimeout(4000);
+    await page.goto(f.origin + "/ar/assist-signpuddle");
+    await page.locator("#email").fill(email);
+    await page.locator("#password").fill("synthetic global password");
+    await page.locator("#password").press("Enter");
+    await page.locator("[name=names]").fill(name);
+    await page.click("[value=select]");
+    await page.fill("[name=source0]", "أطلس");
+    await page.fill("[name=detail0]", "كتبت هذه المساهمة في الأطلس التجريبي.");
+    await page.click("[value=review]");
+    assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    assert.equal(await page.locator("legend").innerText(), name);
+    await page.click("[value=edit]");
+    assert.equal(await page.locator("[name=source0]").inputValue(), "أطلس");
+    await page.click("[value=cancel]");
+    await page.waitForURL("**/ar/connect-signpuddle");
+    await page.close();
+  }
+  assert.equal((await f.pool.query("SELECT FROM legacy_claim_requests")).rowCount, 0);
 });

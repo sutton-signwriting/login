@@ -77,7 +77,7 @@ export async function switchVerifiedEmail(client: PoolClient, accountId: string,
   return result.rows[0].notice_id;
 }
 
-type LegacyAction = "legacy-password" | "legacy-recovery" | "legacy-redeem" | "reviewMatches" | "confirmMatches" | "assistance" | "assistance-selection";
+type LegacyAction = "legacy-password" | "legacy-recovery" | "legacy-redeem" | "reviewMatches" | "confirmMatches" | "assistance";
 
 export async function countAttempt(db: Pick<Pool, "query">, action: AccountAction | LegacyAction,
   dimension: "ip" | "email" | "claimant" | "legacy-username" | "recipient", key: string, now: Date) {
