@@ -58,30 +58,44 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
   assert.match(await connected.text(), /Synthetic One[\s\S]*Synthetic Two/);
 });
 
+// The schema upgrade and new claims must agree on syntax and site reservations.
+const eligible = [
+  { legacy_username: "River", protected_handle: "river" },
+  { legacy_username: "North-2", protected_handle: "north-2" },
+  { legacy_username: "3_a", protected_handle: "3_a" },
+  { legacy_username: "X".repeat(32), protected_handle: "x".repeat(32) },
+];
+const ineligible = [
+  "Admin", "login", "logout", "api", "oauth", "oidc", "account", "directory", "map", "support", "healthz",
+  "ab", "X".repeat(33), "Kelvin", " Old ", "@writer", "-name",
+];
+const historicalNames = [...eligible.map(row => row.legacy_username), ...ineligible];
+
+async function checkProtections(f: Fixture) {
+  const { rows } = await f.pool.query(`SELECT legacy_username, protected_handle FROM legacy_identities
+    WHERE legacy_username = ANY($1::text[]) ORDER BY array_position($1::text[], legacy_username)`, [historicalNames]);
+  assert.deepEqual(rows, [...eligible, ...ineligible.map(legacy_username => ({ legacy_username, protected_handle: null }))]);
+}
+
 test("one holder protects several eligible handles without changing the active handle or historical spellings", async t => {
   await using f = await accountFixture(t, false, prepareLegacyWebRole);
   const session = await registerHolder(f, "holder@example.test");
   await f.pool.query("UPDATE global_accounts SET username = 'current'");
-  const names = ["River", "North-2", "Admin", "Kelvin", " Old "];
-  for (const legacyUsername of names) {
+  for (const [index, legacyUsername] of historicalNames.entries()) {
+    if (index && index % 5 === 0) f.advance(10 * 60_000);
     await seed(f, legacyUsername, "synthetic password");
     assert.equal((await f.post(route, { legacyUsername, password: "synthetic password" }, undefined, session)).status, 303);
   }
-  assert.deepEqual((await f.pool.query(`SELECT legacy_username, username, protected_handle FROM legacy_identities
-    JOIN global_accounts USING (account_id) ORDER BY legacy_username`)).rows, [
-    { legacy_username: " Old ", username: "current", protected_handle: null },
-    { legacy_username: "Admin", username: "current", protected_handle: null },
-    { legacy_username: "North-2", username: "current", protected_handle: "north-2" },
-    { legacy_username: "River", username: "current", protected_handle: "river" },
-    { legacy_username: "Kelvin", username: "current", protected_handle: null },
-  ]);
+  await checkProtections(f);
+  assert.deepEqual((await f.pool.query("SELECT username FROM global_accounts")).rows, [{ username: "current" }]);
 });
 
 test("upgrading protects earlier owners and leaves competing historical owners for reconciliation", async t => {
   await using f = await accountFixture(t);
   const earlier = await registerHolder(f, "earlier@example.test");
   const later = await registerHolder(f, "later@example.test");
-  for (const name of ["River", "RIVER", "Bird", "BIRD", "bird", "Admin", "Kelvin"]) {
+  const names = [...historicalNames, "RIVER", "Bird", "BIRD", "bird"];
+  for (const name of names) {
     await seed(f, name, "synthetic password");
   }
   await f.pool.query(`
@@ -92,21 +106,24 @@ test("upgrading protects earlier owners and leaves competing historical owners f
         ON verified_email = CASE WHEN legacy_username = 'BIRD' THEN 'later@example.test' ELSE 'earlier@example.test' END
       WHERE legacy_username NOT IN ('RIVER', 'bird');
     UPDATE legacy_claim_accounts SET password_md5 = NULL WHERE legacy_username NOT IN ('RIVER', 'bird');
-    SELECT reconcile_handles(ARRAY['River', 'RIVER', 'Bird', 'BIRD', 'bird', 'Admin', 'Kelvin']);
   `);
+  await f.pool.query("SELECT reconcile_handles($1)", [names]);
   const schema = await readFile("db/accounts.sql", "utf8");
   await f.pool.query(schema);
   for (const legacyUsername of ["RIVER", "bird"]) {
     assert.equal((await f.post(route, { legacyUsername, password: "synthetic password" }, undefined, later)).status, 303);
   }
   await f.pool.query(schema);
-  assert.deepEqual((await f.pool.query(`SELECT legacy_username, verified_email, protected_handle
-    FROM legacy_identities JOIN global_accounts USING (account_id) WHERE protected_handle IS NOT NULL`)).rows,
-    [{ legacy_username: "River", verified_email: "earlier@example.test", protected_handle: "river" }]);
-  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, 7);
+  await checkProtections(f);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities")).rowCount, names.length);
   const save = (username: string) => f.post("profile", { action: "save", preferred_locale: "en", username }, undefined, earlier);
   assert.equal((await save("River")).status, 303);
   assert.equal((await save("Bird")).status, 422);
+  assert.deepEqual((await f.pool.query(`SELECT verified_email, username FROM global_accounts ORDER BY verified_email`)).rows, [
+    { verified_email: "earlier@example.test", username: "river" },
+    { verified_email: "later@example.test", username: null },
+  ]);
+  assert.equal((await f.pool.query("SELECT FROM legacy_identities WHERE protected_handle = 'bird'")).rowCount, 0);
 });
 
 async function withBarrier(f: Fixture, lock: string, run: (barrier: PoolClient) => Promise<void>) {
