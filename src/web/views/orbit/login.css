@@ -90,7 +90,7 @@ main.identities { width: min(100%, 600px); text-align: start }
   cursor: pointer;
 }
 .matches input { width: 18px; height: 18px; margin: 0; padding: 0; accent-color: var(--accent) }
-.matches input:focus-visible { outline: 3px solid var(--accent) }
+.reviews input:focus-visible, .matches input:focus-visible { outline: 3px solid var(--accent) }
 .matches label:has(:checked) { color: var(--accent) }
 .matches [role=status] { margin: 0; font-size: 14px; color: var(--muted) }
 .assistance label.writing { display: grid; gap: 6px; margin-block: 8px; padding: 0 }
@@ -116,10 +116,10 @@ main.reviews { width: min(100%, 960px); text-align: start; overflow-wrap: anywhe
   padding-top: 22px;
 }
 .reviews h2 { font-size: 21px; margin: 0 0 10px }
-.reviews h3, .reviews label { display: block; position: static; margin: 16px 0 4px; font-size: 14px; color: var(--muted) }
+.identities label[for^=reply-], .reviews h3, .reviews label { display: block; position: static; margin: 16px 0 4px; font-size: 14px; color: var(--muted) }
 .reviews section:last-child { background: #f8f8fd; padding: 18px; border-radius: 16px }
 .reviews label { margin-top: 0 }
-.reviews textarea { width: 100%; padding: 10px; border: 1px solid #d6d5e4; border-radius: 10px; font: inherit; resize: vertical }
+.identities textarea, .reviews input[name=question], .reviews textarea { width: 100%; padding: 10px; border: 1px solid #d6d5e4; border-radius: 10px; font: inherit; resize: vertical }
 .reviews textarea + p { font-size: 13px; color: var(--muted) }
 .reviews [dir=auto], .reviews bdi { white-space: break-spaces }
 .reviews :where(button) { width: 100%; min-height: 44px; font-weight: 700; color: var(--accent) }

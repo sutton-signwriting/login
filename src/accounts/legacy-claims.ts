@@ -66,7 +66,8 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
 // A reviewer must reassess the case if a claimant supplies different evidence.
 const mergeReviewEvidence = `ON CONFLICT (source, legacy_username, account_id) DO UPDATE
       SET evidence = EXCLUDED.evidence, revision = gen_random_uuid()
-      WHERE NOT legacy_claim_requests.manual_assistance AND EXCLUDED.evidence <> '' AND legacy_claim_requests.evidence <> EXCLUDED.evidence`;
+      WHERE NOT legacy_claim_requests.manual_assistance AND legacy_claim_requests.question IS NULL
+        AND EXCLUDED.evidence <> '' AND legacy_claim_requests.evidence <> EXCLUDED.evidence`;
 
 async function queueRequest(db: PoolClient, username: string, claimant: string, evidence = "") {
   await db.query(`INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence)
@@ -173,7 +174,7 @@ export class LegacyClaims {
             ) ON CONFLICT (source, legacy_username, account_id) DO UPDATE
               SET manual_assistance = true, revision = gen_random_uuid(),
                 evidence = concat_ws(chr(10), nullif(legacy_claim_requests.evidence, ''), EXCLUDED.evidence)
-              WHERE NOT legacy_claim_requests.manual_assistance`,
+              WHERE NOT legacy_claim_requests.manual_assistance AND legacy_claim_requests.question IS NULL`,
           [username, holder.id, source + "\n" + detail]);
           if (result.rowCount) {
             submitted.push(username);
@@ -186,16 +187,37 @@ export class LegacyClaims {
     });
   }
 
+  replyToQuestion(holder: AccountSession, caseId: string, revision: string, reply: string) {
+    return inTransaction(this.pool, async db => {
+      const key = [holder.id, caseId, revision];
+      const { rows: [item] } = await db.query(`SELECT r.legacy_username ${unclaimedRequests}
+        AND r.account_id = $1 AND r.case_id = $2 AND r.revision = $3 AND r.question IS NOT NULL`, key);
+      if (!item || !await lockClaim(db, item.legacy_username, holder.id)
+        || !await lockLiveSession(db, holder.token, holder.id, this.now)) return false;
+      const updated = await db.query(`UPDATE legacy_claim_requests r SET
+          replies = replies || jsonb_build_object('question', question, 'reply', $4::text),
+          revision = gen_random_uuid(), question = NULL
+        WHERE r.account_id = $1 AND r.case_id = $2 AND r.revision = $3 AND r.question IS NOT NULL
+          AND r.legacy_username = $5 AND NOT EXISTS (
+            SELECT FROM legacy_identities i WHERE i.source = r.source AND i.legacy_username = r.legacy_username
+          )`, [...key, reply, item.legacy_username]);
+      return updated.rowCount === 1;
+    });
+  }
+
   async assistanceStatus(accountId: string) {
     const status = { pending: [] as string[], unavailable: [] as string[], denied: [] as string[], approved: [] as string[] };
-    const { rows } = await this.pool.query<{ legacy_username: string; state: keyof typeof status }>(`
-      SELECT r.legacy_username, CASE WHEN i.account_id IS NULL THEN 'pending' ELSE 'unavailable' END AS state
+    type Waiting = { state: "waiting"; legacy_username: string; case_id: string; revision: string; question: string };
+    const waiting: Waiting[] = [];
+    const { rows } = await this.pool.query<Waiting | { legacy_username: string; state: keyof typeof status }>(`
+      SELECT r.legacy_username, CASE WHEN i.account_id IS NOT NULL THEN 'unavailable'
+        WHEN r.question IS NOT NULL THEN 'waiting' ELSE 'pending' END AS state, r.case_id, r.revision, r.question
       FROM legacy_claim_requests r LEFT JOIN legacy_identities i USING (source, legacy_username)
       WHERE r.source = 'sp20' AND r.account_id = $1 AND (r.manual_assistance OR EXISTS (
-        SELECT FROM legacy_review_audit a WHERE a.case_id = r.case_id AND a.outcome = 'unresolved'
+        SELECT FROM legacy_review_audit a WHERE a.case_id = r.case_id AND a.outcome IN ('unresolved', 'waiting')
       ))
       UNION
-      SELECT a.legacy_username, a.outcome FROM legacy_review_audit a
+      SELECT a.legacy_username, a.outcome, NULL, NULL, NULL FROM legacy_review_audit a
       WHERE a.source = 'sp20' AND a.claimant = $1 AND a.outcome IN ('approved', 'denied')
         AND NOT EXISTS (SELECT FROM legacy_claim_requests r WHERE r.source = a.source
           AND r.legacy_username = a.legacy_username AND r.account_id = a.claimant)
@@ -203,13 +225,16 @@ export class LegacyClaims {
           AND i.legacy_username = a.legacy_username AND i.account_id = a.claimant))
       ORDER BY legacy_username
     `, [accountId]);
-    for (const row of rows) status[row.state].push(row.legacy_username);
-    return status;
+    for (const row of rows) {
+      if (row.state === "waiting") waiting.push(row);
+      else status[row.state].push(row.legacy_username);
+    }
+    return { ...status, waiting };
   }
 
   async pendingReviewsForOthers(reviewer: string) {
     const { rows: [row] } = await this.pool.query<{ pending: number }>(`
-      SELECT count(*)::int AS pending ${unclaimedRequests} AND r.account_id <> $1
+      SELECT count(*)::int AS pending ${unclaimedRequests} AND r.question IS NULL AND r.account_id <> $1
     `, [reviewer]);
     return row.pending;
   }

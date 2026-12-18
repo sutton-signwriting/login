@@ -28,15 +28,24 @@
   "reviewHistory": "Análises concluídas",
   "reviewEmpty": "Nenhuma análise concluída.",
   "reviewOutcomes": {
+    "waiting": "Solicitar mais evidências",
     "unresolved": "Manter pendente",
     "denied": "Não aprovado",
     "approved": "Aprovar e vincular"
   },
   "reviewEffects": {
+    "waiting": "Mostrar apenas a pergunta ao solicitante. A titularidade e as reservas de identificadores não mudam.",
     "unresolved": "O pedido continua aberto. A titularidade e as reservas de identificadores não mudam.",
     "denied": "Encerrar sem vincular o nome. A titularidade e as reservas de identificadores não mudam.",
     "approved": "Confirme apenas se as evidências comprovarem a titularidade. O nome será vinculado ao solicitante e o identificador correspondente será protegido se elegível. O SignPuddle poderá restaurar o acesso a trabalhos anteriores separadamente. Nenhum privilégio de site será concedido."
   },
+  "waitingEvidence": "Aguardando evidências",
+  "waitingEmpty": "Nenhum pedido aguarda evidências.",
+  "reviewQuestion": "Pergunta para o solicitante",
+  "questionInvalid": "Informe uma avaliação e uma pergunta específica com até 1.000 caracteres cada.",
+  "additionalEvidence": "Evidências adicionais",
+  "sendEvidence": "Enviar evidências adicionais",
+  "replyHint": "Escreva até 1.000 caracteres. Não inclua senhas nem códigos de verificação.",
   "reviewRequester": "Solicitante · UUID da conta",
   "reviewChecks": "Verificação dos registros",
   "reviewUnclaimed": "Nome do SignPuddle 2 sem titular",

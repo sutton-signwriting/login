@@ -28,15 +28,24 @@
   "reviewHistory": "Completed reviews",
   "reviewEmpty": "No completed reviews.",
   "reviewOutcomes": {
+    "waiting": "Request more evidence",
     "unresolved": "Leave pending",
     "denied": "Not approved",
     "approved": "Approve and link"
   },
   "reviewEffects": {
+    "waiting": "Show only the question to the requester. Ownership and handle reservations stay unchanged.",
     "unresolved": "Keep this request open. Ownership and handle reservations stay unchanged.",
     "denied": "Close this request without linking the name. Ownership and handle reservations stay unchanged.",
     "approved": "Confirm only if the evidence establishes ownership. Link this name to the requester and protect the matching Community Handle if eligible. SignPuddle may restore access to earlier work separately. No Site Grant is added."
   },
+  "waitingEvidence": "Waiting for evidence",
+  "waitingEmpty": "No requests are waiting for evidence.",
+  "reviewQuestion": "Question for the requester",
+  "questionInvalid": "Enter an assessment and a specific question, each up to 1,000 characters.",
+  "additionalEvidence": "Additional evidence",
+  "sendEvidence": "Send additional evidence",
+  "replyHint": "Enter up to 1,000 characters. Leave out passwords and verification codes.",
   "reviewRequester": "Requester · Account UUID",
   "reviewChecks": "Record checks",
   "reviewUnclaimed": "Unclaimed SignPuddle 2 username",

@@ -1969,6 +1969,120 @@ test("legacy reviews require recent authentication and current global Login auth
       { legacy_username: "DenyMe", account_id: null, cleared: false }]);
 });
 
+test("additional evidence stays with the requester and invalidates an earlier assistance decision", async t => {
+  const issuer = await issuerFixture(t, discoveryPartner, { restrictedWebRole: true });
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  const reviewer = "11111111-1111-4111-8111-111111111111";
+  const reviewerEmail = "reviewer@example.test";
+  await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [subject]);
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale, profile_completed) VALUES ($1,$2,'en',true)",
+    [reviewer, reviewerEmail]);
+  await db.query("INSERT INTO account_passwords VALUES ($1,$2)", [reviewer, await argon2.hash(password)]);
+  await db.query("INSERT INTO site_grants (account_id, scope, site, role) VALUES ($1,'global','*','admin')", [reviewer]);
+  await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username, password_md5) VALUES ('sp20','Atlas',md5('synthetic'))");
+  await db.query(`INSERT INTO legacy_claim_requests (source, legacy_username, account_id, evidence, manual_assistance)
+    VALUES ('sp20','Atlas',$1,'Workshop records',true)`, [subject]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const url = issuer.origin + "/pt-BR/admin/legacy-claims";
+  const linked = issuer.origin + "/pt-BR/connect-signpuddle";
+  async function signIn(address: string, javaScriptEnabled = false) {
+    const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled });
+    await page.goto(issuer.origin + "/en/login");
+    await enterCredentials(page, address);
+    if (address === reviewerEmail) {
+      await page.goto(issuer.origin + "/en/admin/legacy-claims");
+      await page.getByRole("link", { name: "Confirm sign-in" }).click();
+      await enterCredentials(page, address);
+      await page.goto(url);
+    }
+    return page;
+  }
+  const page = await signIn(reviewerEmail);
+  const requester = await signIn(email);
+  async function confirmation(view: Page) {
+    return { csrf: await view.locator("[name=csrf]").inputValue(), action: "confirm",
+      reference: await view.locator("[name=reference]").inputValue() };
+  }
+  const old = await signIn(reviewerEmail, true);
+  await old.getByLabel("Avaliação das evidências").fill("Earlier decision");
+  assert.equal(await old.locator("output").textContent(), "16 / 1000");
+  await old.getByRole("button", { name: "Aprovar e vincular" }).click();
+  const stale = await confirmation(old);
+  const question = "Qual foi a oficina?";
+  const assessment = "Private assessment";
+  const ask = page.getByRole("button", { name: "Solicitar mais evidências" });
+  assert.equal(await ask.count(), 1);
+  async function propose() {
+    await page.getByLabel("Avaliação das evidências").fill(assessment);
+    await page.getByLabel("Pergunta para o solicitante").fill(question);
+    await ask.click();
+    assert.ok((await page.locator("main").innerText()).includes(question));
+  }
+  await page.getByLabel("Avaliação das evidências").fill(assessment);
+  await ask.click();
+  assert.equal(await page.getByLabel("Avaliação das evidências").inputValue(), assessment);
+  assert.match(await page.getByRole("alert").innerText(), /pergunta específica/);
+  await propose();
+  await page.locator("[value=cancel]").click();
+  assert.doesNotMatch(await (await requester.request.get(linked)).text(), /Qual foi/);
+  await propose();
+  await page.locator("[value=confirm]").click();
+  assert.match(await page.locator("main").innerText(), /Aguardando evidências/);
+  await requester.goto(linked);
+  assert.match(await requester.locator("main").innerText(), /Atlas[\s\S]*Aguardando evidências[\s\S]*Qual foi a oficina/);
+  assert.doesNotMatch(await requester.content(), /Private assessment/);
+  assert.equal(await requester.getByLabel("Evidências adicionais", { exact: true }).count(), 1);
+  await page.goto(url);
+  assert.doesNotMatch(await page.content(), /Atlas/);
+  await page.getByRole("link", { name: "Aguardando evidências" }).click();
+  assert.match(await page.locator("main").innerText(), /Atlas[\s\S]*Qual foi/);
+  const otherEmail = "member@example.test";
+  const otherId = "33333333-3333-4333-8333-333333333333";
+  await db.query("INSERT INTO global_accounts (account_id, verified_email, preferred_locale, profile_completed) VALUES ($1,$2,'en',true)",
+    [otherId, otherEmail]);
+  await db.query("INSERT INTO account_passwords VALUES ($1,$2)", [otherId, await argon2.hash(password)]);
+  const other = await signIn(otherEmail);
+  await other.goto(linked);
+  assert.doesNotMatch(await other.content(), /Qual foi|Private assessment/);
+  const caseId = await requester.locator("[name=caseId]").inputValue();
+  const reply = "Oficina de Recife em 2012";
+  const form = { caseId, revision: await requester.locator("[name=revision]").inputValue(), action: "reply", reply };
+  const enhanced = await signIn(email, true);
+  await enhanced.goto(linked);
+  await enhanced.getByLabel("Evidências adicionais", { exact: true }).fill("Recife");
+  assert.equal(await enhanced.locator("output").textContent(), "6 / 1000");
+  const forged = await other.request.post(linked, { form: { ...form, csrf: await other.locator("[name=csrf]").first().inputValue() } });
+  assert.equal(forged.status(), 409);
+  assert.doesNotMatch(await forged.text(), /Qual foi|Private assessment/);
+  assert.equal((await db.query("SELECT FROM legacy_identities")).rowCount, 0);
+  const csrf = await requester.locator("[name=csrf]").first().inputValue();
+  const oversized = await requester.request.post(linked, { form: { ...form, csrf, reply: "á".repeat(1001) } });
+  assert.equal(oversized.status(), 422);
+  assert.match(await oversized.text(), /á{1001}/);
+  await requester.getByLabel("Evidências adicionais", { exact: true }).fill(reply);
+  await requester.getByRole("button", { name: "Enviar evidências adicionais" }).click();
+  assert.match(await requester.locator("main").innerText(), /Atlas[\s\S]*Aguardando análise/);
+  assert.equal((await requester.request.post(linked, { form: { ...form, csrf } })).status(), 409);
+  assert.equal((await old.request.post(url, { form: stale })).status(), 409);
+  await page.goto(url);
+  assert.match(await page.locator("main").innerText(), /Workshop records[\s\S]*Qual foi a oficina[\s\S]*Oficina de Recife[\s\S]*Private assessment/);
+  await page.getByLabel("Avaliação das evidências").fill("Independent records match");
+  await page.getByRole("button", { name: "Aprovar e vincular" }).click();
+  const fresh = await confirmation(page);
+  assert.equal((await page.request.post(url, { form: fresh })).status(), 200);
+  assert.equal((await page.request.post(url, { form: fresh })).status(), 409);
+  assert.deepEqual((await db.query("SELECT account_id, protected_handle FROM legacy_identities")).rows,
+    [{ account_id: subject, protected_handle: "atlas" }]);
+  const audit = await db.query("SELECT * FROM legacy_review_audit ORDER BY event_id");
+  assert.deepEqual(audit.rows.map(r => [r.case_id, r.reviewer, r.claimant, r.outcome, r.question, r.assessment]), [
+    [caseId, reviewer, subject, "waiting", question, assessment],
+    [caseId, reviewer, subject, "approved", null, "Independent records match"],
+  ]);
+  assert.deepEqual(audit.rows[1].replies, [{ question, reply }]);
+});
+
 test("legacy reviews stop stale confirmations after evidence, authority, authentication or ownership changes", async t => {
   const clock = Date.now();
   const issuer = await issuerFixture(t, discoveryPartner, { clock, restrictedWebRole: true });

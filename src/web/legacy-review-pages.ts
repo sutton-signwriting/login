@@ -11,14 +11,15 @@ export function legacyReviewPages(context: AdminPageContext, services: AdminServ
   const { messages } = context;
   const reviewContext = { ...context, reviewOutcomes };
   const { link, router, render, reviewQueue, path, authorize, failure } = adminPage(reviewContext, services,
-    "legacy-reviews.njk", messages.legacyReviews, reviews.authorized, urlencoded({ extended: false, limit: "12kb" }));
+    "legacy-reviews.njk", messages.legacyReviews, reviews.authorized, urlencoded({ extended: false, limit: "24kb" }));
 
   router.get(pagePath, async (request, response, next) => {
-    if (request.query.reviewed !== "1") return next();
-    const history = await reviews.reviewed(response.locals.admin.session);
+    const waiting = request.query.waiting === "1";
+    if (!waiting && request.query.reviewed !== "1") return next();
+    const history = waiting ? await reviews.waiting(response.locals.admin.session) : await reviews.reviewed(response.locals.admin.session);
     if (history === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
     if (history === "reauthenticate") return render(request, response, 200, { authorize });
-    render(request, response, 200, { history, localeQuery: "?reviewed=1" });
+    render(request, response, 200, waiting ? { waiting: history, localeQuery: "?waiting=1" } : { history, localeQuery: "?reviewed=1" });
   });
   reviewQueue("cases", session => reviews.pending(session));
   router.post(pagePath, async (request, response) => {
@@ -28,11 +29,12 @@ export function legacyReviewPages(context: AdminPageContext, services: AdminServ
     const caseId = uuid(request.body.caseId);
     const revision = uuid(request.body.revision);
     const assessment = textField(request.body.assessment)?.replaceAll("\r\n", "\n");
+    const question = outcome === "waiting" ? textField(request.body.question) : undefined;
     const result = reference && (action === "confirm" || action === "cancel")
       ? await reviews.decide(session, reference, action)
       : !action && caseId && revision && assessment && assessment.length <= 1000
-        && reviewOutcomes.includes(outcome)
-        ? await reviews.preview(session, { caseId, revision, assessment, outcome })
+        && reviewOutcomes.includes(outcome) && (outcome !== "waiting" || (question && question.length <= 1000))
+        ? await reviews.preview(session, { caseId, revision, assessment, outcome, question })
         : await reviews.pending(session);
     if (result === "reauthenticate") return render(request, response, 403, { authorize });
     if (result === "forbidden") return render(request, response, 403, { problem: messages.grantForbidden });
@@ -41,7 +43,8 @@ export function legacyReviewPages(context: AdminPageContext, services: AdminServ
     const [first] = result;
     if (first && "preview" in first) return render(request, response, 200, { cases: [first.item], preview: first.preview });
     if (first && "outcome" in first) return render(request, response, 200, { receipt: first });
-    render(request, response, 422, { cases: result, invalid: { caseId, assessment, outcome }, problem: messages.legacyDecisionInvalid });
+    render(request, response, 422, { cases: result, invalid: { caseId, assessment, outcome, question: textField(request.body.question) },
+      problem: outcome === "waiting" ? messages.questionInvalid : messages.legacyDecisionInvalid });
   });
 
   router.use(failure);

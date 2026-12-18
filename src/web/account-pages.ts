@@ -1,3 +1,4 @@
+import { textField } from "../form-text.js";
 import { updateAssistance } from "../accounts/assistance.js";
 import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, resetLifetime, verificationLifetime } from "../accounts/proofs.js";
 import { loginTask, signInPath } from "./login-task.js";
@@ -334,6 +335,21 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!current) return;
     const { legacyUsername, password, proof, action } = request.body;
     const signup = current.signup === "link";
+    if (!current.signup && action === "reply") {
+      const caseId = uuid(request.body.caseId);
+      const revision = uuid(request.body.revision);
+      const reply = textField(request.body.reply)?.replaceAll("\r\n", "\n");
+      if (!reply || reply.length > 1000) {
+        return page(request, response.status(422), {
+          ...await linkedIdentities(current.id), ...await legacyClaims.emailMatches(current),
+          invalidReply: { caseId, revision, reply },
+        });
+      }
+      if (!caseId || !revision || !await legacyClaims.replyToQuestion(current, caseId, revision, reply)) {
+        return page(request, response.status(409), { problem: messages.legacyProofStale });
+      }
+      return response.redirect(303, base + "/connect-signpuddle");
+    }
     if (signup && action === "language") {
       const reference = validToken(request.body.reference);
       const view = reference && await legacyClaims.signupChoices(current, reference);

@@ -6,21 +6,25 @@ import { linkLegacyIdentity, lockClaim, unclaimedRequests } from "./legacy-claim
 import { lockLiveSession } from "./accounts.js";
 import { digest } from "./proofs.js";
 
-export const reviewOutcomes = ["unresolved", "denied", "approved"] as const;
-type Decision = { caseId: string; revision: string; assessment: string; outcome: typeof reviewOutcomes[number] };
+export const reviewOutcomes = ["waiting", "unresolved", "denied", "approved"] as const;
+type Decision = { caseId: string; revision: string; assessment: string; question?: string; outcome: typeof reviewOutcomes[number] };
 type Preview = Decision & {
   reference: string; uid: string; authTime?: number; username: string; claimant: string; evidenceHash: string; mailboxMatch: boolean;
 };
 type Receipt = Pick<Preview, "username" | "claimant" | "outcome">;
 type ReviewFailure = "changed" | "forbidden" | "reauthenticate";
-type Case = { case_id: string; revision: string; legacy_username: string; account_id: string; evidence: string; mailbox_match: boolean };
+type Case = { case_id: string; revision: string; legacy_username: string; account_id: string; evidence: string; replies: { question: string; reply: string }[]; mailbox_match: boolean };
+
+function evidenceHash(item: Case) {
+  return digest(JSON.stringify([item.evidence, item.replies])).toString("hex");
+}
 
 async function cases(db: PoolClient, reviewer: string, decision?: Decision, lock = false) {
   const { rows } = await db.query<Case>(`SELECT r.*,
     (SELECT assessment FROM legacy_review_audit a WHERE a.case_id = r.case_id ORDER BY event_id DESC LIMIT 1) AS last_assessment,
     (SELECT coalesce(c.recovery_mailbox = a.verified_email, false) FROM legacy_claim_accounts c, global_accounts a
       WHERE c.source = r.source AND c.legacy_username = r.legacy_username AND a.account_id = r.account_id) AS mailbox_match
-    ${unclaimedRequests} AND ${decision ? "r.case_id = $1 AND r.revision = $2" : "r.account_id <> $1"}
+    ${unclaimedRequests} AND r.question IS NULL AND ${decision ? "r.case_id = $1 AND r.revision = $2" : "r.account_id <> $1"}
     ORDER BY r.requested_at, r.case_id ${lock ? "FOR UPDATE OF r" : ""}`, decision ? [decision.caseId, decision.revision] : [reviewer]);
   return rows;
 }
@@ -35,6 +39,14 @@ export class LegacyReviews {
 
   pending(session: ActingSession) {
     return this.grants.review(session, this.authorized, db => cases(db, session.accountId));
+  }
+
+  waiting(session: ActingSession) {
+    return this.grants.review(session, this.authorized, async db => {
+      const { rows } = await db.query(`SELECT r.legacy_username, r.account_id, r.question
+        ${unclaimedRequests} AND r.question IS NOT NULL AND r.account_id <> $1 ORDER BY r.requested_at`, [session.accountId]);
+      return rows;
+    });
   }
 
   reviewed(session: ActingSession) {
@@ -54,7 +66,7 @@ export class LegacyReviews {
       if (!await lockLiveSession(db, session.token, session.accountId, this.now)) return "reauthenticate";
       const preview: Preview = { ...decision, reference: randomUUID(), uid: session.uid, authTime: session.authTime,
         username: item.legacy_username, claimant: item.account_id, mailboxMatch: item.mailbox_match,
-        evidenceHash: digest(item.evidence).toString("hex") };
+        evidenceHash: evidenceHash(item) };
       return { writeAfterAuthentication: async () => {
         await db.query("UPDATE account_sessions SET assistance_review = $2 WHERE token_hash = $1", [digest(session.token), preview]);
         return [{ item, preview }];
@@ -82,22 +94,22 @@ export class LegacyReviews {
         if (action === "cancel") return "canceled";
         // A rejected preview stays spent even if the record check later changes back.
         if (!pending || pending.account_id !== draft.claimant || pending.legacy_username !== draft.username
-          || pending.mailbox_match !== draft.mailboxMatch || digest(pending.evidence).toString("hex") !== draft.evidenceHash) {
+          || pending.mailbox_match !== draft.mailboxMatch || evidenceHash(pending) !== draft.evidenceHash) {
           return "changed";
         }
-        const { caseId, username, claimant, assessment, outcome } = draft;
+        const { caseId, username, claimant, assessment, outcome, question } = draft;
         const now = this.now();
         if (outcome === "approved" && !await linkLegacyIdentity(db, claim, now)) return "changed";
         await db.query(`INSERT INTO legacy_review_audit
-          (case_id, source, legacy_username, claimant, reviewer, evidence, assessment, outcome, recorded_at)
-          VALUES ($1, 'sp20', $2, $3, $4, $5, $6, $7, $8)`,
-        [caseId, username, claimant, session.accountId, pending.evidence, assessment, outcome, now]);
+          (case_id, source, legacy_username, claimant, reviewer, evidence, assessment, outcome, recorded_at, question, replies)
+          VALUES ($1, 'sp20', $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [caseId, username, claimant, session.accountId, pending.evidence, assessment, outcome, now, question, JSON.stringify(pending.replies)]);
         if (outcome === "denied") {
           await db.query("DELETE FROM legacy_claim_requests WHERE case_id = $1", [caseId]);
           await db.query(`DELETE FROM legacy_recovery_tokens WHERE source = 'sp20'
             AND legacy_username = $1 AND account_id = $2`, [username, claimant]);
-        } else if (outcome === "unresolved") {
-          await db.query("UPDATE legacy_claim_requests SET revision = gen_random_uuid() WHERE case_id = $1", [caseId]);
+        } else if (outcome === "unresolved" || outcome === "waiting") {
+          await db.query("UPDATE legacy_claim_requests SET revision = gen_random_uuid(), question = $2 WHERE case_id = $1", [caseId, question]);
         }
         return [{ username, claimant, outcome }];
       };
