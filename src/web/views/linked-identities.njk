@@ -1,0 +1,39 @@
+{% extends "orbit.njk" %}
+{% from "password-field.njk" import passwordField %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+  <script defer src="/assets/orbit/password.js"></script>
+{% endblock %}
+{% block card %}
+  <main class="identities">
+    <h1>{{ title }}</h1>
+    {% if problem %}
+      <p role="alert" tabindex="-1" autofocus>{{ problem }}</p>
+      <nav><a href="{{ base }}{{ pagePath }}">{{ title }}</a></nav>
+    {% else %}
+      {% if submitted %}<p role="status" tabindex="-1" autofocus>{{ messages.legacyClaimResult }}</p>{% endif %}
+      <h2>{{ messages.signPuddleAccounts }} ({{ identities.length }})</h2>
+      {% if identities.length %}
+        <ul>{% for username in identities %}<li><bdi>{{ username }}</bdi></li>{% endfor %}</ul>
+      {% else %}
+        <p>{{ messages.noLinkedAccounts }}</p>
+      {% endif %}
+      <h2>{{ messages.useLegacyPassword }}</h2>
+      <form method="post" action="{{ base }}{{ pagePath }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if error %}<p role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+        <div class="field">
+          <label for="legacyUsername">{{ messages.legacyUsername }}</label>
+          <input id="legacyUsername" name="legacyUsername" value="{{ legacyUsername }}" dir="auto" autocomplete="off" required>
+        </div>
+        {{ passwordField("password", messages.legacyPassword, messages.showPassword, messages.hidePassword, autocomplete="off") }}
+        <button type="submit">{{ messages.connectSignPuddle }}</button>
+      </form>
+      <nav>
+        <a href="{{ base }}/recover-signpuddle#mailbox">{{ messages.useLegacyMailbox }}</a>
+        <a href="{{ base }}/recover-signpuddle#assistance">{{ messages.requestAssistance }}</a>
+      </nav>
+    {% endif %}
+    <nav><a href="{{ base }}/account">{{ messages.account }}</a></nav>
+  </main>
+{% endblock %}

@@ -66,7 +66,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     "/change-password": messages.changePassword, "/sessions": messages.sessions,
     "/forgot-password": messages.forgotPassword, "/reset-password": messages.resetPassword,
     "/signup": messages.signup, "/login": messages.login, "/verify": messages.verify,
-    "/connect-signpuddle": messages.connectSignPuddle, "/recover-signpuddle": messages.recoverSignPuddle,
+    "/connect-signpuddle": messages.linkedIdentities, "/recover-signpuddle": messages.recoverSignPuddle,
     "/verify-signpuddle": messages.verifySignPuddle,
     "/account": messages.account, "/logout": messages.logout, "/profile": messages.profile,
   };
@@ -289,10 +289,13 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, username)) {
       return page(request, response.status(429), { problem: messages.tooManyAttempts });
     }
+    const validUsername = username && !username.includes("\0");
     let error;
-    if (!username || username.includes("\0")) error = messages.legacyUsernameRequired;
+    if (!validUsername) error = messages.legacyUsernameRequired;
     else if (typeof password !== "string" || !password) error = messages.passwordRequired;
-    if (error) return page(request, response.status(422), { error, identities: await legacyClaims.usernames(current.id) });
+    if (error) return page(request, response.status(422), {
+      error, legacyUsername: validUsername ? username : "", identities: await legacyClaims.usernames(current.id),
+    });
     await legacyClaims.prove(current, username, password);
     response.redirect(303, base + "/connect-signpuddle?submitted=1");
   });
@@ -450,7 +453,6 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.get("/account", async (request, response) => {
     const current = await currentProfile(request, response);
     if (!current) return;
-    if (!current.profile.profile_completed) return response.redirect(303, base + "/profile");
 
     const shared = sharedProfile(current.profile);
     const { username, display_name, verified_email } = current.profile;

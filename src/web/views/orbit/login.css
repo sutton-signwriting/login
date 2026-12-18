@@ -61,3 +61,8 @@ main.sessions { width: min(100%, 680px); text-align: start }
 .sessions section { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 4px 16px; padding: 12px 16px; margin-block: 8px; background: #f8f8fd; border-radius: 14px }
 .sessions section a { padding-block: 10px; font-weight: 700; color: var(--accent) }
+main.identities { width: min(100%, 600px); text-align: start }
+.identities h2 { font-size: 18px; margin: 24px 0 8px }
+.identities ul { padding-inline-start: 22px }
+.identities bdi { white-space: break-spaces }
+.identities form { margin-top: 12px }

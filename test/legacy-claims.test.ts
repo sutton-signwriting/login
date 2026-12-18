@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import type { PoolClient } from "pg";
+import { chromium } from "playwright";
 import { accountFixture, prepareLegacyWebRole, verificationLink } from "./support/accounts.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
@@ -43,7 +44,10 @@ test("a signed-in holder can independently prove two SignPuddle usernames sharin
   for (const [field, error] of [["legacyUsername", "Enter your SignPuddle 2.0 username."], ["password", "Enter your password."]]) {
     const invalid = await f.post(route, { ...fields, [field]: "" }, undefined, session);
     assert.equal(invalid.status, 422);
-    assert.ok((await invalid.text()).includes(error));
+    const invalidPage = await invalid.text();
+    assert.ok(invalidPage.includes(error));
+    assert.ok(!invalidPage.includes(fields.password));
+    if (field === "password") assert.match(invalidPage, /value="Synthetic One"/);
   }
   for (const name of ["Synthetic One", "Synthetic Two"]) {
     const result = await f.post(route, { legacyUsername: name, password: name + " password" }, undefined, session);
@@ -572,5 +576,85 @@ test("mailbox redemption during an import waits for the shared address to become
   } finally {
     await importer.query("ROLLBACK");
     importer.release();
+  }
+});
+
+test("Linked identities starts empty even before completing a profile", async t => {
+  await using f = await accountFixture(t);
+  const cookie = await registerHolder(f, "new@example.test");
+  const page = await fetch(f.origin + "/en/" + route, { headers: { cookie } });
+  assert.match(await page.text(), /No SignPuddle 2 accounts linked yet/);
+});
+
+test("Linked identities counts only the holder's exact names and keeps claim details private", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const first = await registerHolder(f, "first@example.test");
+  const second = await registerHolder(f, "second@example.test");
+  for (const [session, legacyUsername] of [[first, "River"], [first, "river"], [second, "Lake & Sea"]]) {
+    await seed(f, legacyUsername, "old secret");
+    await f.post(route, { legacyUsername, password: "old secret" }, undefined, session);
+  }
+  await seed(f, "Unclaimed", "unrelated secret");
+  await f.post("recover-signpuddle", {
+    legacyUsername: "Unclaimed", action: "review", evidence: "Private proof for reviewer",
+  }, undefined, second);
+
+  async function read(cookie: string) {
+    const response = await fetch(f.origin + "/en/" + route + "?account_id=other", { headers: { cookie } });
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    const html = await response.text();
+    assert.doesNotMatch(html, /@example\.test|Unclaimed|Private proof|password_md5/);
+    assert.ok(!html.includes(syntheticHash("unrelated secret")));
+    return html;
+  }
+  const mine = await read(first);
+  assert.match(mine, /SignPuddle 2 accounts \(2\)/);
+  assert.match(mine, /River/);
+  assert.match(mine, /river/);
+  assert.doesNotMatch(mine, /Lake|No SignPuddle 2 accounts/);
+  const theirs = await read(second);
+  assert.match(theirs, /SignPuddle 2 accounts \(1\)/);
+  assert.match(theirs, /Lake &amp; Sea/);
+  assert.doesNotMatch(theirs, /River|river/);
+});
+
+test("Linked identities resumes safely in Portuguese and offers each proof before profile setup", async t => {
+  await using f = await accountFixture(t);
+  const email = "link@example.test";
+  await registerHolder(f, email);
+  await seed(f, "Rio  Azul", "senha antiga");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const url = f.origin + "/pt-BR/" + route;
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled });
+    page.setDefaultTimeout(5000);
+    await page.goto(url + "?submitted=1&next=https://example.test");
+    assert.equal(page.url(), f.origin + "/pt-BR/login?task=" + route);
+    await page.locator("#email").fill(email);
+    await page.locator("#password").fill("synthetic global password");
+    await page.getByRole("button", { name: "Entrar" }).click();
+    assert.equal(page.url(), url);
+    assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Identidades vinculadas");
+    await page.getByRole("link", { name: "Sua conta" }).click();
+    await page.getByRole("link", { name: "Contas do SignPuddle 2" }).click();
+    for (const [link, button] of [["Usar o e-mail antigo", "Enviar link de recuperação"],
+      ["Solicitar assistência manual", "Solicitar análise manual"]]) {
+      await page.getByRole("link", { name: link }).click();
+      assert.ok(await page.getByRole("button", { name: button }).isVisible());
+      await page.goBack();
+    }
+    const password = page.getByLabel("Senha do SignPuddle 2.0");
+    if (!javaScriptEnabled) {
+      await page.getByLabel("Nome de usuário do SignPuddle 2.0").fill("Rio  Azul");
+      await password.fill("senha antiga");
+      await page.getByRole("button", { name: "Conectar sua conta existente do SignPuddle" }).click();
+    } else {
+      await page.getByRole("button", { name: "Mostrar senha" }).click();
+      assert.equal(await password.getAttribute("type"), "text");
+      await page.getByRole("button", { name: "Ocultar senha" }).click();
+      assert.equal(await password.getAttribute("type"), "password");
+    }
+    assert.equal(await page.getByRole("listitem").innerText(), "Rio  Azul");
   }
 });
