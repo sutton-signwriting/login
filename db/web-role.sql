@@ -26,6 +26,7 @@ REVOKE EXECUTE ON FUNCTION reconcile_handles(text[]) FROM :"web_role";
 GRANT SELECT ON handle_reconciliation, historical_handle_names, historical_handle_collisions TO :"web_role";
 GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)
   ON legacy_claim_accounts TO :"web_role";
+GRANT SELECT, INSERT, DELETE ON legacy_password_proofs TO :"web_role";
 GRANT SELECT, INSERT ON legacy_identities TO :"web_role";
 GRANT SELECT, INSERT, DELETE, UPDATE (revision, evidence) ON legacy_claim_requests TO :"web_role";
 GRANT SELECT, INSERT, DELETE, UPDATE (token_hash, recipient, evidence, expires_at)

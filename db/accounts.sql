@@ -259,6 +259,17 @@ CREATE TABLE IF NOT EXISTS legacy_review_audit (
 );
 CREATE INDEX IF NOT EXISTS legacy_review_history ON legacy_review_audit (case_id, event_id DESC);
 
+CREATE TABLE IF NOT EXISTS legacy_password_proofs (
+  token_hash bytea PRIMARY KEY,
+  source text NOT NULL,
+  legacy_username text COLLATE "C" NOT NULL,
+  account_id uuid NOT NULL REFERENCES global_accounts,
+  expires_at timestamptz NOT NULL,
+  FOREIGN KEY (source, legacy_username) REFERENCES legacy_claim_accounts
+);
+CREATE INDEX IF NOT EXISTS legacy_password_name ON legacy_password_proofs (source, legacy_username);
+CREATE INDEX IF NOT EXISTS legacy_password_expiry ON legacy_password_proofs (expires_at);
+
 -- This table is used exclusively for legacy mailbox proof.
 CREATE TABLE IF NOT EXISTS legacy_recovery_tokens (
   token_hash bytea PRIMARY KEY,

@@ -40,6 +40,7 @@ export async function linkLegacyIdentity(db: PoolClient, claim: LockedClaim, now
   if (!linked.rowCount) return false;
   await db.query(`UPDATE legacy_claim_accounts SET password_md5 = NULL
     WHERE source = 'sp20' AND legacy_username = $1`, [username]);
+  await db.query("DELETE FROM legacy_password_proofs WHERE source = 'sp20' AND legacy_username = $1", [username]);
   await db.query(`DELETE FROM legacy_claim_requests
     WHERE source = 'sp20' AND legacy_username = $1 AND account_id = $2`, key);
   await queueMailboxClaimants(db, username, now);
@@ -111,13 +112,33 @@ export class LegacyClaims {
 
   async prove({ id: accountId, token }: AccountSession, username: string, password: string) {
     const hash = createHash("md5").update(password).digest("hex");
-    await inTransaction(this.pool, async db => {
+    return inTransaction(this.pool, async db => {
       const candidate = await lockClaim(db, username, accountId, hash);
-      if (!candidate || !await lockLiveSession(db, token, accountId, this.now)) return;
+      if (!candidate?.matches || !await lockLiveSession(db, token, accountId, this.now)) return;
+      const owner = await db.query("SELECT FROM legacy_identities WHERE source = 'sp20' AND legacy_username = $1", [username]);
+      if (owner.rowCount) return;
+      const proof = newToken();
+      await db.query(`INSERT INTO legacy_password_proofs (token_hash, source, legacy_username, account_id, expires_at)
+        VALUES ($1, 'sp20', $2, $3, $4)`, [digest(proof), username, accountId, new Date(this.now().getTime() + 5 * 60_000)]);
+      return proof;
+    });
+  }
+
+  async decidePasswordClaim({ id, token }: AccountSession, proof: string, action: "confirm" | "cancel") {
+    const key = [digest(proof), id];
+    return inTransaction(this.pool, async db => {
+      const { rows: [pending] } = await db.query<{ legacy_username: string }>(`SELECT legacy_username FROM legacy_password_proofs
+        WHERE token_hash = $1 AND account_id = $2 AND source = 'sp20'`, key);
+      if (!pending) return;
+      const claim = await lockClaim(db, pending.legacy_username, id);
+      if (!claim) return;
+      const { rows: [consumed] } = await db.query<{ expires_at: Date }>(`DELETE FROM legacy_password_proofs
+        WHERE token_hash = $1 AND account_id = $2 AND source = 'sp20' AND legacy_username = $3
+        RETURNING expires_at`, [...key, claim.username]);
+      if (!consumed || !await lockLiveSession(db, token, id, this.now)) return;
       const now = this.now();
-      if (candidate.matches && await linkLegacyIdentity(db, candidate, now)) return;
-      if (await competingClaims(db, username, accountId, now)) await queueMailboxClaimants(db, username, now);
-      await queueRequest(db, username, accountId);
+      if (consumed.expires_at <= now) return;
+      if (action === "cancel" || await linkLegacyIdentity(db, claim, now)) return claim.username;
     });
   }
 

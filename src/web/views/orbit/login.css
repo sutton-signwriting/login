@@ -54,7 +54,7 @@ main details[open] summary::after { transform: rotate(180deg) }
 main [role=status], main > [role=alert] { margin-top: 12px }
 main.email-change { width: min(100%, 600px) }
 .email-change p + p { margin-top: 8px }
-.email-change button[name=cancel] { background: none; color: var(--accent); box-shadow: none; margin: 0; min-height: 44px }
+.identities button[value=cancel], .email-change button[name=cancel] { background: none; color: var(--accent); box-shadow: none; margin: 0; min-height: 44px }
 main.sessions { width: min(100%, 680px); text-align: start }
 .sessions h2 { font-size: 18px; margin: 24px 0 8px }
 .sessions p { color: var(--muted) }

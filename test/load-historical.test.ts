@@ -134,7 +134,8 @@ test("reruns after a claim preserve its owner and cleared proof, rejecting confl
   const profile = await fetch(f.origin + "/en/profile", { headers: { cookie: session } });
   assert.match(await profile.text(), /administrator/);
   const claim = await f.post("connect-signpuddle", { legacyUsername: "River", password }, undefined, session);
-  assert.equal(claim.status, 303);
+  const proof = (await claim.text()).match(/name="proof" value="([^"]+)"/)![1];
+  assert.equal((await f.post("connect-signpuddle", { proof, action: "confirm" }, undefined, session)).status, 200);
   const repeat = JSON.parse(f.load().stdout);
   assert.equal(repeat.claimed, 1);
   assert.equal(repeat.inserted, 0);

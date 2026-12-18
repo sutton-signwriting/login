@@ -80,7 +80,7 @@ export async function switchVerifiedEmail(client: PoolClient, accountId: string,
 type LegacyAction = "legacy-password" | "legacy-recovery" | "legacy-redeem";
 
 export async function countAttempt(db: Pick<Pool, "query">, action: AccountAction | LegacyAction,
-  dimension: "ip" | "email" | "legacy-username" | "recipient", key: string, now: Date) {
+  dimension: "ip" | "email" | "claimant" | "legacy-username" | "recipient", key: string, now: Date) {
   const limit = dimension === "ip" ? 20 : 5;
   const windowEnd = new Date(now.getTime() + 10 * 60_000);
   const counted = await db.query(`
@@ -111,7 +111,7 @@ export class Accounts {
     if (now.getTime() < this.nextCleanup) return;
     this.nextCleanup = now.getTime() + 60_000;
     await this.pool.query("DELETE FROM pending_registrations WHERE expires_at <= $1", [registrationCutoff(now)]);
-    for (const table of ["account_attempts", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens"]) {
+    for (const table of ["account_attempts", "account_recovery_tokens", "account_sessions", "legacy_recovery_tokens", "legacy_password_proofs"]) {
       await this.pool.query(`DELETE FROM ${table} WHERE expires_at <= $1`, [now]);
     }
   }
@@ -120,9 +120,13 @@ export class Accounts {
     const now = this.now();
     await this.clearExpired(now);
     if (!await countAttempt(this.pool, action, "ip", ip, now)) return false;
-    const { rows: [holder] } = await this.pool.query<{ verified_email: string }>(
-      "SELECT verified_email FROM global_accounts WHERE account_id = $1", [accountId]);
-    if (!holder || !await countAttempt(this.pool, action, "email", holder.verified_email, now)) return false;
+    if (action === "legacy-password") {
+      if (!await countAttempt(this.pool, action, "claimant", accountId, now)) return false;
+    } else {
+      const { rows: [holder] } = await this.pool.query<{ verified_email: string }>(
+        "SELECT verified_email FROM global_accounts WHERE account_id = $1", [accountId]);
+      if (!holder || !await countAttempt(this.pool, action, "email", holder.verified_email, now)) return false;
+    }
     return !username || countAttempt(this.pool, action, "legacy-username", username, now);
   }
 

@@ -287,7 +287,15 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.post("/connect-signpuddle", async (request, response) => {
     const current = await currentProfile(request, response);
     if (!current) return;
-    const { legacyUsername, password } = request.body;
+    const { legacyUsername, password, proof, action } = request.body;
+    if (action !== undefined || proof !== undefined) {
+      const decidedUsername = (action === "confirm" || action === "cancel") && typeof proof === "string"
+        && await legacyClaims.decidePasswordClaim(current, proof, action);
+      if (!decidedUsername) return page(request, response.status(409), { problem: messages.legacyProofStale });
+      return page(request, response, {
+        decidedUsername, canceled: action === "cancel", identities: await legacyClaims.usernames(current.id),
+      });
+    }
     const username = typeof legacyUsername === "string" ? legacyUsername : "";
     if (!await accounts.allowLegacyAttempt(request.ip ?? "", current.id, username)) {
       return page(request, response.status(429), { problem: messages.tooManyAttempts });
@@ -296,11 +304,12 @@ export function accountPages(locale: string, messages: typeof english, render: R
     let error;
     if (!validUsername) error = messages.legacyUsernameRequired;
     else if (typeof password !== "string" || !password) error = messages.passwordRequired;
-    if (error) return page(request, response.status(422), {
-      error, legacyUsername: validUsername ? username : "", identities: await legacyClaims.usernames(current.id),
+    const pending = !error && await legacyClaims.prove(current, username, password);
+    if (!pending) return page(request, response.status(422), {
+      error: error || messages.legacyProofFailed, legacyUsername: validUsername ? username : "",
+      identities: await legacyClaims.usernames(current.id),
     });
-    await legacyClaims.prove(current, username, password);
-    response.redirect(303, base + "/connect-signpuddle?submitted=1");
+    page(request, response, { proof: pending, legacyUsername: username, destination: current.profile.verified_email });
   });
 
   const recoveryPaths = ["/recover-signpuddle", "/assist-signpuddle"];

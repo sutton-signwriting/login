@@ -10,7 +10,20 @@
     {% if problem %}
       <p role="alert" tabindex="-1" autofocus>{{ problem }}</p>
       <nav><a href="{{ base }}{{ pagePath }}">{{ title }}</a></nav>
+    {% elif proof %}
+      <h2>{{ messages.confirmLegacy }}</h2>
+      <p>{{ messages.legacyUsername }} <bdi>{{ legacyUsername }}</bdi></p>
+      <p>{{ messages.legacyDestination }} <bdi>{{ destination }}</bdi></p>
+      <form method="post" action="{{ base }}{{ pagePath }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="proof" value="{{ proof }}">
+        <button type="submit" name="action" value="confirm">{{ messages.confirmLegacy }}</button>
+        <button type="submit" name="action" value="cancel">{{ messages.cancelLegacy }}</button>
+      </form>
     {% else %}
+      {% if decidedUsername %}
+        <p role="status" tabindex="-1" autofocus>{{ messages.legacyCanceled if canceled else messages.legacyLinked }} <bdi>{{ decidedUsername }}</bdi></p>
+      {% endif %}
       {% if submitted %}<p role="status" tabindex="-1" autofocus>{{ messages.legacyClaimResult }}</p>{% endif %}
       <h2>{{ messages.signPuddleAccounts }} ({{ identities.length }})</h2>
       {% if identities.length %}
