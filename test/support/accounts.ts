@@ -100,7 +100,7 @@ export async function prepareLegacyWebRole(pool: Pool) {
 // Exercise the column-level privileges documented for a non-owner runtime role.
 export async function grantLegacyPermissions(owner: Pool) {
   await owner.query(`
-    GRANT SELECT ON handle_reconciliation, historical_handle_names TO login_web;
+    GRANT SELECT ON handle_reconciliation, historical_handle_names, historical_handle_collisions TO login_web;
     REVOKE ALL ON legacy_claim_accounts, legacy_recovery_tokens, legacy_identities,
       legacy_claim_requests, legacy_review_audit FROM login_web;
     GRANT SELECT (source, legacy_username, password_md5, recovery_mailbox), UPDATE (password_md5)

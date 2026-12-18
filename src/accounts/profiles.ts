@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { lockLiveSession, type AccountSession } from "./accounts.js";
-import { lockHandle } from "./handles.js";
+import { handleError, lockHandle } from "./handles.js";
 import { lockLegacyMembership } from "./legacy-claims.js";
 import { inTransaction, type Database } from "../database.js";
 
@@ -49,6 +49,28 @@ export class Profiles {
     return profile;
   }
 
+  async handleChoices(accountId: string) {
+    const { rows } = await this.pool.query<{
+      legacy_username: string; protected_handle: string | null; owner: string | null; collision: boolean;
+    }>(`
+      SELECT i.legacy_username, i.protected_handle, winner.account_id AS owner,
+        EXISTS (SELECT FROM historical_handle_collisions WHERE username = i.protected_handle) AS collision
+      FROM legacy_identities i LEFT JOIN legacy_identities winner ON winner.protected_handle = lower(i.legacy_username)
+      WHERE i.source = 'sp20' AND i.account_id = $1 ORDER BY i.legacy_username
+    `, [accountId]);
+    const handleChoices = rows.map(({ legacy_username, protected_handle, owner, collision }) => {
+      const error = handleError(legacy_username);
+      let reason;
+      if (error === "invalidHandle") reason = "incompatibleName";
+      else if (error) reason = error;
+      else if (collision || !owner) reason = "handleCollision";
+      else if (!protected_handle) reason = owner === accountId ? "sameHandle" : "caseConflict";
+      return { spelling: legacy_username, handle: protected_handle, reason };
+    });
+    const active = await this.pool.query("SELECT FROM historical_handle_collisions WHERE account_id = $1 LIMIT 1", [accountId]);
+    return { handleChoices, activeCollision: !!active.rowCount };
+  }
+
   async skip(accountId: string) {
     await this.pool.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [accountId]);
   }
@@ -70,9 +92,13 @@ export class Profiles {
           const { rows: [selection] } = await db.query(`
             SELECT EXISTS (SELECT FROM handle_reconciliation) AS ready,
               EXISTS (SELECT FROM historical_handle_names WHERE folded = $1) AS reserved,
+              EXISTS (SELECT FROM historical_handle_collisions WHERE username = $1) AS collision,
+              EXISTS (SELECT FROM historical_handle_names JOIN legacy_identities USING (legacy_username)
+                WHERE source = 'sp20' AND folded = $1) AS linked,
               (SELECT account_id FROM legacy_identities WHERE protected_handle = $1) AS owner
           `, [fields.username]);
           if (!selection.ready) return "handlesClosed";
+          if (selection.collision || (selection.linked && !selection.owner)) return "handleCollision";
           if (selection.owner && selection.owner !== accountId) return "handleInUse";
           if (selection.reserved && !selection.owner) return "historicalHandle";
         }

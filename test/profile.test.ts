@@ -273,7 +273,9 @@ test("historical reservations block forged handle selection while registration a
     assert.ok((await read()).includes("@" + name.toLowerCase()));
   }
   for (const name of ["ADMIN", "@valid", "ab", "x".repeat(33)]) {
-    assert.equal((await save(name, "Rejected")).status, 422);
+    const invalid = await save(name, "Rejected");
+    assert.equal(invalid.status, 422);
+    assert.match(await invalid.text(), name === "ADMIN" ? /reserved by this site/ : /follows the format/);
     assert.doesNotMatch(await read(), /Rejected/);
   }
 });
@@ -292,6 +294,8 @@ test("historical reservations flag exact collisions for administrators without r
   `);
   const collisions = await f.pool.query("SELECT account_id, legacy_username FROM historical_handle_collisions ORDER BY legacy_username");
   assert.deepEqual(collisions.rows, [{ ...holder, legacy_username: "RIVER" }, { ...holder, legacy_username: "River" }]);
+  const form = await fetch(f.origin + "/en/profile?edit=1", { headers: { cookie } });
+  assert.match(await form.text(), /administrator/);
   assert.equal((await save("river")).status, 303);
   const summary = await fetch(f.origin + "/en/profile", { headers: { cookie } });
   assert.match(await summary.text(), /Existing writer[\s\S]*@river/);
@@ -333,3 +337,94 @@ for (const lock of ["account", "import"]) {
     }
   });
 }
+
+for (const javaScript of [false, true]) {
+  test(`protected choices with JavaScript ${javaScript ? "on" : "off"}`, async t => {
+    await using f = await accountFixture(t, true);
+    const holder = await f.register("holder@example.test", "synthetic profile password");
+    const other = await f.register("other@example.test", "synthetic profile password");
+    await f.pool.query(`
+      INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'River'), ('sp20', 'North-2');
+      INSERT INTO legacy_identities (source, legacy_username, account_id, protected_handle)
+        SELECT source, legacy_username, account_id, lower(legacy_username)
+        FROM legacy_claim_accounts CROSS JOIN global_accounts WHERE verified_email = 'holder@example.test';
+      SELECT reconcile_handles(ARRAY['River', 'North-2']);
+    `);
+    await f.post("profile", { action: "skip" }, undefined, holder);
+    const page = await profileBrowser(t, f.origin, holder, javaScript);
+    await page.goto(f.origin + "/pt-BR/profile?edit=1");
+    const choose = (name: string) => page.getByRole("button", { name });
+    assert.ok(await choose("@river").isVisible());
+    const input = page.locator("input[name=username]");
+    await choose("@river").click();
+    assert.equal(await input.inputValue({ timeout: 1500 }), "river");
+    if (javaScript) assert.ok(await input.evaluate(field => field === document.activeElement));
+    assert.ok(await choose("Limpar nome de usuário").isVisible());
+    const save = page.getByRole("button", { name: "Salvar", exact: true });
+    const edit = page.getByRole("link", { name: "Editar perfil" });
+    async function saveAndEdit(expected: string) {
+      await save.click();
+      assert.ok(await edit.isVisible());
+      await edit.click();
+      assert.equal(await input.inputValue(), expected);
+      if (expected) assert.ok(await page.getByText("Nome de usuário ativo @" + expected).isVisible());
+    }
+    await saveAndEdit("river");
+    await choose("@north-2").click();
+    await saveAndEdit("north-2");
+    const denied = await f.post("profile", { action: "save", username: "RiVeR", preferred_locale: "en" }, undefined, other);
+    assert.equal(denied.status, 422);
+    const failure = await denied.text();
+    assert.match(failure, /This handle is already in use/);
+    assert.doesNotMatch(failure, /North-2|@river/);
+    await choose("Limpar nome de usuário").click();
+    await saveAndEdit("");
+    await input.fill("Outra");
+    await saveAndEdit("outra");
+    await choose("@north-2").click();
+    await choose("Cancelar").click();
+    await page.getByRole("link", { name: "Descartar alterações" }).click();
+    await edit.click();
+    assert.equal(await input.inputValue(), "outra");
+    await choose("@river").click();
+    const display = page.getByLabel("Nome de exibição", { exact: true });
+    await display.fill("x".repeat(81));
+    await save.click();
+    assert.ok(await page.getByRole("alert").isVisible());
+    assert.equal(await input.inputValue(), "river");
+    assert.ok(await page.getByText("Nome de usuário ativo @outra").isVisible());
+    await display.fill("Sol");
+    await saveAndEdit("river");
+    assert.ok(await choose("@north-2").isVisible());
+  });
+}
+
+test("handle explanations preserve exact linked spellings and keep other identities private", async t => {
+  await using f = await accountFixture(t, false, prepareLegacyWebRole);
+  const holder = await f.register("holder@example.test", "synthetic profile password");
+  await f.register("other@example.test", "synthetic profile password");
+  await f.pool.query(`
+    INSERT INTO legacy_claim_accounts (source, legacy_username)
+      VALUES ('sp20', 'River'), ('sp20', 'RIVER'), ('sp20', ' Old & New '), ('sp20', 'Admin'), ('sp20', 'Lake');
+    INSERT INTO legacy_identities (source, legacy_username, account_id, protected_handle)
+      SELECT source, legacy_username, account_id, CASE WHEN legacy_username = 'River' THEN 'river'
+        WHEN legacy_username = 'Lake' THEN 'lake' END
+      FROM legacy_claim_accounts JOIN global_accounts
+        ON verified_email = CASE WHEN legacy_username = 'River' THEN 'other@example.test' ELSE 'holder@example.test' END;
+    UPDATE global_accounts SET username = 'lake' WHERE verified_email = 'other@example.test';
+    SELECT reconcile_handles(ARRAY['River', 'RIVER', ' Old & New ', 'Admin', 'Lake']);
+  `);
+  const read = async () => (await fetch(f.origin + "/en/profile?edit=1", { headers: { cookie: holder } })).text();
+  const html = await read();
+  assert.match(html, /RIVER<.*capitalization/);
+  assert.doesNotMatch(html, /River|other@example/);
+  assert.match(html, / Old &amp; New <.*format/);
+  assert.match(html, /Admin<.*reserved/);
+  assert.match(html, /Lake<.*administrator/);
+  const denied = await f.post("profile", { action: "save", preferred_locale: "en", username: "LAKE" }, undefined, holder);
+  assert.equal(denied.status, 422);
+  assert.match(await denied.text(), /role="alert".*administrator/);
+  assert.deepEqual((await f.pool.query("SELECT verified_email FROM global_accounts WHERE username = 'lake'")).rows,
+    [{ verified_email: "other@example.test" }]);
+  assert.match(await read(), /Lake<.*administrator/);
+});

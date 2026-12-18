@@ -473,7 +473,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const uid = resumeInteraction(request);
     return uid && issuer ? issuer.pathFor("resume", { uid }) : base + "/account";
   }
-  function editProfile(request: Request, response: Response, fields: ProfileFields, onboarding: boolean,
+  async function editProfile(request: Request, response: Response, fields: ProfileFields,
+    current: NonNullable<Awaited<ReturnType<typeof currentProfile>>>,
     options: ProfilePlaces, { error, preview, linkLegacy }: { error?: string; preview?: boolean; linkLegacy?: boolean } = {}) {
     const languageRows = [...fields.preferred_sign_languages];
     if (!languageRows.length || (request.body?.action === "addSign" && languageRows.length < signLanguageCodes.length)) {
@@ -482,7 +483,8 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const shared = preview ? sharedProfile(fields) : undefined;
     page(request, response, {
       shared, location: shared && locationName(shared, options),
-      ...options, languageRows, signLanguageCodes, fields, onboarding, error, linkLegacy, resume: resumeInteraction(request),
+      ...await profiles.handleChoices(current.id), activeHandle: current.profile.username,
+      ...options, languageRows, signLanguageCodes, fields, onboarding: !current.profile.profile_completed, error, linkLegacy, resume: resumeInteraction(request),
       locationProblem: options ? undefined : messages.locationUnavailable,
       region: options?.selection.valid ? options.selection.region : undefined,
     });
@@ -509,7 +511,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
         signs: profile.signwriting_name && signWritingName(profile.signwriting_name),
       });
     }
-    editProfile(request, response, profile, !profile.profile_completed, options?.selection.valid ? options : undefined);
+    return editProfile(request, response, profile, current, options?.selection.valid ? options : undefined);
   });
   router.post("/profile", async (request, response) => {
     const current = await currentProfile(request, response);
@@ -522,7 +524,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
 
     const fields = profileInput(request.body);
-    const redisplay = action === "country" || action === "language" || action === "addSign" || action === "cancelSign";
+    const choosingHandle = typeof action === "string" && action.startsWith("handle:");
+    if (fields && choosingHandle) fields.username = action.slice("handle:".length);
+    const redisplay = choosingHandle || action === "country" || action === "language" || action === "addSign" || action === "cancelSign";
     if (!fields || (action !== "save" && action !== "preview" && !redisplay)) {
       return page(request, response.status(422), { problem: messages.invalidRequest });
     }
@@ -539,16 +543,16 @@ export function accountPages(locale: string, messages: typeof english, render: R
     fields.preferred_sign_languages = submitted.filter(code =>
       signLanguageCodes.includes(code) || profile.preferred_sign_languages.includes(code));
     if (fields.preferred_sign_languages.length !== submitted.length) {
-      return editProfile(request, response.status(422), fields, onboarding, options, { error: messages.invalidSignLanguages });
+      return editProfile(request, response.status(422), fields, current, options, { error: messages.invalidSignLanguages });
     }
     if (!options && (action === "country" || (!unchanged && (country || region)))) {
-      return editProfile(request, response.status(503), fields, onboarding, options);
+      return editProfile(request, response.status(503), fields, current, options);
     }
 
     const placeError = selection && placeSelectionError(selection, messages);
     if (redisplay) {
       const invalidCountry = selection?.valid === false && selection.field === "country";
-      return editProfile(request, response.status(invalidCountry ? 422 : 200), fields, onboarding, options,
+      return editProfile(request, response.status(invalidCountry ? 422 : 200), fields, current, options,
         { error: invalidCountry ? placeError : undefined });
     }
 
@@ -559,7 +563,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
         error = messages[invalid];
       } else if (action === "preview") {
         const place = options ? { country, region } : { country: profile.country, region: profile.region };
-        return editProfile(request, response, { ...fields, ...place }, onboarding, options, { preview: true });
+        return editProfile(request, response, { ...fields, ...place }, current, options, { preview: true });
       } else {
         const failure = await profiles.save(current, {
           ...fields,
@@ -570,7 +574,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
           region: region || null,
         }, locationSubmitted && !!options);
         if (failure === "stale") return response.redirect(303, signInPath(base, request.path));
-        if (failure) return editProfile(request, response.status(422), fields, onboarding, options, {
+        if (failure) return editProfile(request, response.status(422), fields, current, options, {
           error: messages[failure], linkLegacy: failure === "historicalHandle",
         });
         if (onboarding || resumeInteraction(request)) return response.redirect(303, afterProfile(request));
@@ -580,7 +584,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
         return response.redirect(303, base + "/profile");
       }
     }
-    editProfile(request, response.status(422), fields, onboarding, options, { error });
+    return editProfile(request, response.status(422), fields, current, options, { error });
   });
   const activity = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "long", timeZone: "UTC" });
   const sessionsPage: RequestHandler = async (request, response) => {

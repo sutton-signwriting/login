@@ -58,3 +58,8 @@ h2 { margin: 0 0 18px; font-size: 21px }
 }
 li button { width: 100%; padding: 10px 12px; border-radius: 8px; text-align: start }
 li button:hover { background: #f0effc }
+#handle-hint, #handle-hint ~ small { display: block }
+#handles { grid-column: 1 / -1 }
+#handles p + p { margin-top: 8px }
+#handles p > bdi { white-space: pre-wrap; font-weight: 700 }
+#handles button { max-width: 100%; margin-inline-start: 4px; padding-inline: 10px; border-radius: 12px; background: #f3f1ff }

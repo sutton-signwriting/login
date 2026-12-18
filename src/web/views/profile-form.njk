@@ -5,8 +5,27 @@
   {# Make Save the default when a text field is submitted with Enter. #}
   <button type="submit" name="action" value="save" hidden></button>
   <p><label>{{ messages.communityHandle }} <input name="username" value="{{ fields.username }}" dir="ltr" maxlength="32" autocapitalize="none" spellcheck="false" aria-describedby="handle-hint"></label>
-    <small id="handle-hint">{{ messages.handleHint }}</small></p>
+    <small id="handle-hint">{{ messages.handleHint }}</small>
+    <button name="action" value="handle:">{{ messages.clearHandle }}</button>
+    <script type="module" src="/assets/orbit/handles.js"></script>
+    <small>{{ messages.activeHandle }} {% if activeHandle %}<bdi dir="ltr">@{{ activeHandle }}</bdi>{% else %}{{ messages.noSelection }}{% endif %}</small>
+    {% if activeCollision %}<small>{{ messages.handleCollision }}</small>{% endif %}
+  </p>
   <p><label>{{ messages.displayName }} <input name="display_name" value="{{ fields.display_name }}" dir="auto"></label></p>
+  {% if handleChoices.length %}
+    <fieldset id="handles">
+      <legend>{{ messages.protectedHandles }}</legend>
+      <p>{{ messages.handleProtection }}</p>
+      {% for choice in handleChoices %}
+        <p><bdi>{{ choice.spelling }}</bdi> {{ messages[choice.reason] if choice.reason }}
+          {% if choice.handle and choice.reason %}<bdi dir="ltr">@{{ choice.handle }}</bdi>
+          {% elif choice.handle %}
+            <button name="action" value="handle:{{ choice.handle }}"><bdi dir="ltr">@{{ choice.handle }}</bdi></button>
+          {% endif %}
+        </p>
+      {% endfor %}
+    </fieldset>
+  {% endif %}
   <p><label for="signwriting-name">{{ messages.signName }}</label>
     <textarea id="signwriting-name" name="signwriting_name" dir="ltr" maxlength="512" aria-describedby="sign-name-hint">{{ fields.signwriting_name }}</textarea>
     <small id="sign-name-hint">{{ messages.signNameHint }}</small></p>
