@@ -25,13 +25,16 @@ export function isSiteGrant(value: unknown): value is SiteGrant {
 }
 
 export function covers(grant: SiteGrant, role: SiteRole, resource: Geography) {
-  if (grant.role !== role) return false;
+  return grant.role === role && coversGeography(grant, resource);
+}
+
+export function coversGeography(grant: Geography, resource: Geography) {
   if (grant.scope === "global") return true;
   if (resource.scope === "global" || grant.country !== resource.country) return false;
   return grant.scope === "country" || (resource.scope === "region" && grant.region === resource.region);
 }
 
-export async function grantsForSite(db: Database, account: string, site: string) {
+export async function grantsForSite(db: Database, account: string, site: string): Promise<SiteGrant[]> {
   const { rows } = await db.query(`SELECT scope, site, role, country, region FROM site_grants
     WHERE account_id = $1 AND site IN ('*', $2)`, [account, site]);
   return rows.map(({ scope, site, role, country, region }) => ({

@@ -21,6 +21,25 @@ CREATE TABLE IF NOT EXISTS partner_lookup_limits (
 );
 CREATE INDEX IF NOT EXISTS partner_lookup_expiry ON partner_lookup_limits (expires_at);
 
+CREATE TABLE IF NOT EXISTS partner_inspection_audit (
+  client_id text NOT NULL,
+  actor uuid NOT NULL,
+  target uuid NOT NULL,
+  country text NOT NULL,
+  region text,
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  outcome text NOT NULL CHECK (outcome = 'success')
+);
+
+CREATE INDEX IF NOT EXISTS partner_inspection_expiry ON partner_inspection_audit (recorded_at);
+
+-- The web role can expire old records without reading or deleting newer disclosures.
+CREATE OR REPLACE FUNCTION expire_partner_inspections() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  DELETE FROM public.partner_inspection_audit WHERE recorded_at <= statement_timestamp() - interval '2160 hours';
+$$;
+REVOKE EXECUTE ON FUNCTION expire_partner_inspections() FROM PUBLIC;
+
 CREATE TABLE IF NOT EXISTS oidc_objects (
   model text NOT NULL,
   id text NOT NULL,

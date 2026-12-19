@@ -4,7 +4,10 @@ import { digest } from "../accounts/proofs.js";
 import { handleError } from "../accounts/handles.js";
 import { validDisplayName } from "../accounts/profiles.js";
 import type Provider from "oidc-provider";
-import type { Pool } from "pg";
+import { uuid } from "../web/form-protection.js";
+import { Places } from "../places/reference.js";
+import { coversGeography, grantsForSite, type Geography } from "../site-grants.js";
+import type { Pool, PoolClient } from "pg";
 
 const matchLimit = 10;
 
@@ -49,6 +52,8 @@ function eligibleDisplayName(name: string | null) {
   return name && address.test(name) ? null : name;
 }
 
+class LostAuthorization extends Error {}
+
 function unauthorized(response: Response) {
   response.set("WWW-Authenticate", "Basic").status(401).json({ error: "invalid_credentials" });
 }
@@ -84,78 +89,123 @@ function lookupQuota(pool: Pool) {
   };
 }
 
+async function searchAccounts(db: PoolClient, issuer: string, body: Record<string, unknown>) {
+  const query = typeof body.query === "string" ? body.query.trim() : "";
+  const explicit = query.startsWith("@");
+  const handle = explicit ? query.slice(1) : query;
+  if (Object.keys(body).length !== 2 ||
+      !validDisplayName(query) || !eligibleDisplayName(query) || (explicit && handleError(handle))) {
+    return 422;
+  }
+  // One row per account even when both names match. Use ICU independently
+  // of the database locale. Uppercasing after lowercasing unifies σ and ς.
+  const { rows } = await db.query<{ sub: string; username: string | null; display_name: string | null }>(`
+    WITH candidates AS (
+      SELECT account_id AS sub, username, CASE WHEN share_display_name THEN display_name END AS display_name,
+             (username COLLATE "C" = $1) IS TRUE AS handle_match
+      FROM global_accounts
+      WHERE username COLLATE "C" = $1
+         OR (share_display_name AND upper(lower(display_name COLLATE "und-x-icu"))
+                                  = upper(lower($2 COLLATE "und-x-icu")))
+      ORDER BY handle_match DESC, sub
+      LIMIT $3 FOR SHARE
+    )
+    -- A handle can be cleared while FOR SHARE waits after the initial sort.
+    SELECT sub, username, display_name FROM candidates ORDER BY handle_match DESC, sub
+  `, [handle.toLowerCase(), explicit ? null : query, matchLimit + 1]);
+  const matches = rows.slice(0, matchLimit).map(row => ({
+    iss: issuer, sub: row.sub, username: row.username, display_name: eligibleDisplayName(row.display_name),
+  }));
+  return { matches, refine: rows.length > matchLimit };
+}
+
+async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
+  { issuer, clientId, site, actor }: { issuer: string; clientId: string; site: string; actor: string }) {
+  const sub = uuid(body.sub);
+  if (!sub || sub !== body.sub || typeof body.iss !== "string" || !URL.canParse(body.iss) ||
+      body.region === "" || Object.keys(body).some(key =>
+        !["actor_access_token", "iss", "sub", "country", "region"].includes(key))) return 422;
+  const place = await new Places(db).validate(body.country, body.region);
+  if (!place.valid || !place.country) return 422;
+  if (body.iss !== issuer) return 404;
+  const geography: Geography = place.region
+    ? { scope: "region", country: place.country, region: place.region }
+    : { scope: "country", country: place.country };
+  const { rows: [target] } = await db.query<{ sub: string }>(
+    "SELECT account_id AS sub FROM global_accounts WHERE account_id = $1 FOR SHARE", [sub]);
+  if (!target) return 404;
+  const audit = await db.query(`
+    INSERT INTO partner_inspection_audit (client_id, actor, target, country, region, outcome)
+    VALUES ($1, $2, $3, $4, $5, 'success')
+  `, [clientId, actor, target.sub, place.country, place.region]);
+  if (audit.rowCount !== 1) throw Error("Inspection audit unavailable");
+  // As in delegated review, the view lock also covers Operator CLI changes to the base table.
+  await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
+  const grants = await grantsForSite(db, target.sub, site);
+  return { iss: issuer, sub: target.sub, site_grants: grants.filter(grant => coversGeography(grant, geography)) };
+}
+
 export function partnerLookup(issuer: Provider, pool: Pool) {
   const router = Router();
   const retryAfter = lookupQuota(pool);
   const parse = json({ limit: "4kb" });
-  router.all("/api/v1/partner/accounts/search", (request, response, next) => {
-    response.set("Cache-Control", "no-store");
-    response.once("finish", () => {
-      void pool.query(`
-        INSERT INTO partner_search_metrics (status, requests) VALUES ($1, 1)
-        ON CONFLICT (status) DO UPDATE SET requests = partner_search_metrics.requests + 1
-      `, [response.statusCode]).catch(() => console.error("Partner search metrics unavailable."));
+  for (const operation of ["search", "site-grants"]) {
+    router.all("/api/v1/partner/accounts/" + operation, (request, response, next) => {
+      response.set("Cache-Control", "no-store");
+      if (operation === "search") response.once("finish", () => {
+        void pool.query(`
+          INSERT INTO partner_search_metrics (status, requests) VALUES ($1, 1)
+          ON CONFLICT (status) DO UPDATE SET requests = partner_search_metrics.requests + 1
+        `, [response.statusCode]).catch(() => console.error("Partner search metrics unavailable."));
+      });
+      if (request.method !== "POST" || request.is("application/json") === false) return invalidRequest(response);
+      parse(request, response, error => error ? invalidRequest(response) : next());
+    }, async (request, response) => {
+      const client = await authenticateClient(issuer, request.get("authorization"));
+      const actor = client && await liveActor(issuer, client.clientId, request.body?.actor_access_token);
+      if (!client || !actor) return unauthorized(response);
+      if (client.allowPartnerLookup !== true || !client.site) {
+        response.status(403).json({ error: "forbidden" });
+        return;
+      }
+      const retry = await retryAfter(actor.token.accountId, client.clientId);
+      if (retry) {
+        response.set("Retry-After", String(retry)).status(429).json({ error: "rate_limited" });
+        return;
+      }
+      if (request.originalUrl.includes("?")) return invalidRequest(response);
+      const result = await inProviderTransaction(pool, async db => {
+        const { token } = actor;
+        const data = operation === "search"
+          ? await searchAccounts(db, issuer.issuer, request.body)
+          : await inspectGrants(db, request.body, {
+            issuer: issuer.issuer, clientId: client.clientId, site: client.site as string, actor: token.accountId,
+          });
+        // Lock the grant before the token, as in revocation, which may leave the grant intact.
+        const locked = await db.query(`
+          SELECT model FROM oidc_objects
+          WHERE (model = 'Grant' AND id = $1) OR (model = 'AccessToken' AND id = $2)
+          ORDER BY model DESC FOR SHARE
+        `, [token.grantId, token.jti]);
+        if (locked.rowCount !== 2) throw new LostAuthorization();
+        const live = await liveActor(issuer, client.clientId, token.jti);
+        if (!live || live.token.accountId !== token.accountId || live.token.grantId !== token.grantId ||
+            live.grant.isExpired || live.token.isExpired) throw new LostAuthorization();
+        return { data, live };
+      });
+      if (result.live.token.isExpired || result.live.grant.isExpired) return unauthorized(response);
+      if (result.data === 422) return invalidRequest(response);
+      if (result.data === 404) {
+        response.status(404).json({ error: "account_not_found" });
+        return;
+      }
+      response.json(result.data);
     });
-    if (request.method !== "POST" || request.is("application/json") === false) return invalidRequest(response);
-    parse(request, response, error => error ? invalidRequest(response) : next());
-  }, async (request, response) => {
-    const client = await authenticateClient(issuer, request.get("authorization"));
-    const actor = client && await liveActor(issuer, client.clientId, request.body?.actor_access_token);
-    if (!client || !actor) return unauthorized(response);
-    if (client.allowPartnerLookup !== true || !client.site) {
-      response.status(403).json({ error: "forbidden" });
-      return;
-    }
-    const retry = await retryAfter(actor.token.accountId, client.clientId);
-    if (retry) {
-      response.set("Retry-After", String(retry)).status(429).json({ error: "rate_limited" });
-      return;
-    }
-    const query = typeof request.body.query === "string" ? request.body.query.trim() : "";
-    const explicit = query.startsWith("@");
-    const handle = explicit ? query.slice(1) : query;
-    if (request.originalUrl.includes("?") || Object.keys(request.body).length !== 2 ||
-        !validDisplayName(query) || !eligibleDisplayName(query) || (explicit && handleError(handle))) {
-      return invalidRequest(response);
-    }
-    const result = await inProviderTransaction(pool, async db => {
-      // One row per account even when both names match. Use ICU independently
-      // of the database locale. Uppercasing after lowercasing unifies σ and ς.
-      const { rows } = await db.query<{ sub: string; username: string | null; display_name: string | null }>(`
-        WITH candidates AS (
-          SELECT account_id AS sub, username, CASE WHEN share_display_name THEN display_name END AS display_name,
-                 (username COLLATE "C" = $1) IS TRUE AS handle_match
-          FROM global_accounts
-          WHERE username COLLATE "C" = $1
-             OR (share_display_name AND upper(lower(display_name COLLATE "und-x-icu"))
-                                      = upper(lower($2 COLLATE "und-x-icu")))
-          ORDER BY handle_match DESC, sub
-          LIMIT $3 FOR SHARE
-        )
-        -- A handle can be cleared while FOR SHARE waits after the initial sort.
-        SELECT sub, username, display_name FROM candidates ORDER BY handle_match DESC, sub
-      `, [handle.toLowerCase(), explicit ? null : query, matchLimit + 1]);
-      // Preserve the handle and sharing choice during validation. Lock the
-      // grant before the token, as in revocation, which may leave the grant intact.
-      const { token } = actor;
-      const locked = await db.query(`
-        SELECT model FROM oidc_objects
-        WHERE (model = 'Grant' AND id = $1) OR (model = 'AccessToken' AND id = $2)
-        ORDER BY model DESC FOR SHARE
-      `, [token.grantId, token.jti]);
-      if (locked.rowCount !== 2) return;
-      const live = await liveActor(issuer, client.clientId, token.jti);
-      if (live?.token.accountId === token.accountId && live.token.grantId === token.grantId) return { rows, live };
-    });
-    if (!result || result.live.token.isExpired || result.live.grant.isExpired) return unauthorized(response);
-    const matches = result.rows.slice(0, matchLimit).map(row => ({
-      iss: issuer.issuer, sub: row.sub, username: row.username, display_name: eligibleDisplayName(row.display_name),
-    }));
-    response.json({ matches, refine: result.rows.length > matchLimit });
-  });
-  const unavailable: ErrorRequestHandler = (_error, _request, response, _next) => {
+  }
+  const lookupFailure: ErrorRequestHandler = (error, _request, response, _next) => {
+    if (error instanceof LostAuthorization) return unauthorized(response);
     response.status(503).json({ error: "unavailable" });
   };
-  router.use(unavailable);
+  router.use(lookupFailure);
   return router;
 }

@@ -103,6 +103,11 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   if (issuer) app.use(issuer.callback());
 
   const server = app.listen(port, "127.0.0.1");
+  function expireInspections() {
+    void pool.query("SELECT expire_partner_inspections()").catch(() => console.error("Inspection cleanup unavailable."));
+  }
+  if (issuer) expireInspections();
+  const inspectionCleanup = issuer && setInterval(expireInspections, 60 * 60_000).unref();
   const retryLogout = oidc && setInterval(() => {
     void oidc.deliver().catch(() => console.error("Logout delivery storage unavailable."));
   }, 250).unref();
@@ -114,6 +119,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
     void notices.deliver();
   }, 10_000).unref();
   server.once("close", () => {
+    clearInterval(inspectionCleanup);
     clearInterval(retryClaims);
     clearInterval(retryNotices);
     clearInterval(retryLogout);

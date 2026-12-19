@@ -4070,6 +4070,7 @@ for (const order of [["Manager", "Admin"], ["Admin", "Manager"]]) {
   });
 }
 
+const inspectionPath = "/api/v1/partner/accounts/site-grants";
 const searchPath = "/api/v1/partner/accounts/search";
 const targetSubject = "302c98cb-d61f-45dd-9e8e-3b071acba39a";
 
@@ -4098,6 +4099,10 @@ async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
     return issuer.request(path, { method: "POST", body: JSON.stringify(input),
       headers: { "content-type": "application/json", ...(authorization && { authorization }) } });
   }
+  const inspection = { actor_access_token: accessToken, iss: issuer.origin, sub: targetSubject, country: "CA" };
+  function inspect(input: unknown = inspection, authorization = credentials) {
+    return search(input, authorization, inspectionPath);
+  }
   function assertPrivateLogs(...additional: string[]) {
     for (const value of [issuer.clientSecret, credentials, body.actor_access_token, "actor_access_token",
       "New_WRITER", "New Writer", "private@example.test", subject, targetSubject, ...additional]) {
@@ -4113,7 +4118,7 @@ async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
   async function setDisplayName(name: string) {
     await db.query("UPDATE global_accounts SET display_name = $2 WHERE account_id = $1", [targetSubject, name]);
   }
-  return { partner, issuer, config, db, page, browser, body, credentials, search, find, setDisplayName, assertPrivateLogs };
+  return { partner, issuer, config, db, page, browser, body, credentials, search, inspection, inspect, find, setDisplayName, assertPrivateLogs };
 }
 
 test("Partner Lookup finds a new writer by exact active Community Handle without changing UserInfo or access", async t => {
@@ -4140,20 +4145,27 @@ async function lookupError(result: Response, status: number) {
   assert.equal(result.status, status);
   assert.equal(result.headers.get("cache-control"), "no-store");
   assert.deepEqual(await result.json(), { error: {
-    401: "invalid_credentials", 403: "forbidden", 422: "invalid_request",
+    401: "invalid_credentials", 403: "forbidden", 404: "account_not_found", 422: "invalid_request",
     429: "rate_limited", 503: "unavailable",
   }[status] });
 }
 
 test("Partner Lookup authenticates both credentials from one explicitly approved registration", async t => {
   const second = await testPartner(t);
-  const { issuer, page, search, body, config } = await lookupFixture(t, { second });
+  const { issuer, page, search, body, config, inspect, inspection } = await lookupFixture(t, { second });
   await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
   await page.goto(second.origin + "/start/login");
   await page.getByRole("button", { name: "Continue to second.example.test" }).click();
   const [session] = await second.storedSessions();
   const other = { ...body, actor_access_token: session.accessToken };
   const disabled = basic("second", issuer.secondSecret);
+  const otherInspection = { ...inspection, actor_access_token: session.accessToken };
+  await lookupError(await inspect(inspection, ""), 401);
+  await lookupError(await inspect({ ...inspection, actor_access_token: undefined }), 401);
+  await lookupError(await inspect(otherInspection), 401);
+  await lookupError(await inspect(inspection, disabled), 401);
+  await lookupError(await inspect(otherInspection, disabled), 403);
+  await lookupError(await inspect({ ...otherInspection, sub: subject }, disabled), 403);
   await lookupError(await search(body, ""), 401);
   await lookupError(await search(body, basic("partner", issuer.secondSecret)), 401);
   await lookupError(await search(body, "Basic ***"), 401);
@@ -4358,8 +4370,8 @@ for (const loss of ["revocation", "expiry"]) {
   });
 }
 
-async function raceForLastLookup(search: () => Promise<Response>, seconds: string) {
-  const responses = await Promise.all([search(), search(), search(), search()]);
+async function raceForLastLookup(search: () => Promise<Response>, inspect: () => Promise<Response>, seconds: string) {
+  const responses = await Promise.all([search(), inspect(), inspect(), search()]);
   assert.deepEqual(responses.map(response => response.status).sort(), [200, 429, 429, 429]);
   for (const response of responses.filter(response => response.status === 429)) {
     assert.equal(response.headers.get("retry-after"), seconds);
@@ -4369,10 +4381,11 @@ async function raceForLastLookup(search: () => Promise<Response>, seconds: strin
 
 test("Partner Lookup shares the actor limit across workers, invalid queries, misses and token renewal", async t => {
   const clock = Date.now();
-  const { issuer, search, config, body } = await lookupFixture(t, { clock, allowRenewal: true });
+  const { issuer, search, inspect, inspection, config, body } = await lookupFixture(t, { clock, allowRenewal: true });
   await issuer.addWorker();
   await lookupError(await search({ ...body, query: "invalid@example.test" }), 422);
-  for (let i = 0; i < 28; i++) {
+  await lookupError(await inspect({ ...inspection, region: "CA-XX" }), 422);
+  for (let i = 0; i < 27; i++) {
     const miss = await search({ ...body, query: i % 2 ? "@missing" : "Missing Writer" });
     assert.equal(miss.status, 200);
     assert.deepEqual(await miss.json(), { matches: [], refine: false });
@@ -4381,7 +4394,7 @@ test("Partner Lookup shares the actor limit across workers, invalid queries, mis
   const renewed = await oidc.refreshTokenGrant(config, issuer.issued[0]);
   assert.notEqual(renewed.access_token, body.actor_access_token);
   const retry = () => search({ ...body, actor_access_token: renewed.access_token });
-  await raceForLastLookup(retry, "48");
+  await raceForLastLookup(retry, () => inspect({ ...inspection, actor_access_token: renewed.access_token }), "48");
   await issuer.setTime(clock + 59_999);
   const limited = await retry();
   await lookupError(limited, 429);
@@ -4392,7 +4405,7 @@ test("Partner Lookup shares the actor limit across workers, invalid queries, mis
 
 test("Partner Lookup shares the partner limit across actors and workers and expires unused counters", async t => {
   const clock = Date.now();
-  const { partner, issuer, db, browser, search, body } = await lookupFixture(t, { clock });
+  const { partner, issuer, db, browser, search, body, inspection, inspect } = await lookupFixture(t, { clock });
   await issuer.addWorker();
   await db.query(`WITH actors AS (
     INSERT INTO global_accounts (verified_email, preferred_locale, profile_completed)
@@ -4415,7 +4428,8 @@ test("Partner Lookup shares the partner limit across actors and workers and expi
     for (const response of responses) assert.equal(response.status, 200);
   }
   await issuer.setTime(clock + 37_000);
-  await raceForLastLookup(() => search({ ...inputs[10], query: "New Writer" }), "23");
+  await raceForLastLookup(() => search({ ...inputs[10], query: "New Writer" }),
+    () => inspect({ ...inspection, actor_access_token: inputs[10].actor_access_token }), "23");
   await issuer.setTime(clock + 60_000);
   assert.equal((await search(inputs[0])).status, 200);
   const stale = await db.query("SELECT FROM partner_lookup_limits WHERE expires_at <= $1", [new Date(clock + 60_000)]);
@@ -4423,9 +4437,10 @@ test("Partner Lookup shares the partner limit across actors and workers and expi
 });
 
 test("Partner Lookup fails closed without quota storage and records only aggregate search outcomes", async t => {
-  const { db, body, search, assertPrivateLogs } = await lookupFixture(t);
+  const { db, body, search, inspect, assertPrivateLogs } = await lookupFixture(t);
   await db.query("REVOKE INSERT ON partner_lookup_limits FROM login_web");
   await lookupError(await search(), 503);
+  await lookupError(await inspect(), 503);
   await db.query("GRANT INSERT ON partner_lookup_limits TO login_web");
   assert.equal((await search()).status, 200);
   assert.equal((await search({ ...body, query: "@missing" })).status, 200);
@@ -4445,7 +4460,7 @@ test("Partner Lookup fails closed without quota storage and records only aggrega
 });
 
 test("Partner Lookup rejects another issuer's token for the same client ID and Account UUID", async t => {
-  const { partner, page, search, issuer } = await lookupFixture(t);
+  const { partner, page, search, issuer, inspection, inspect } = await lookupFixture(t);
   const other = await issuerFixture(t, partner, { host: "127.0.0.2", allowRenewal: true });
   await partner.register("other", other);
   await page.goto(partner.origin + "/start/other?renew=yes");
@@ -4453,6 +4468,11 @@ test("Partner Lookup rejects another issuer's token for the same client ID and A
   const sessions = await partner.storedSessions();
   const foreign = sessions.find(session => session.issuer === other.origin)!;
   assert.equal(foreign.sub, subject);
+  const foreignTarget = { ...inspection, iss: other.origin, sub: foreign.sub };
+  await lookupError(await inspect({ ...foreignTarget, actor_access_token: foreign.accessToken }), 401);
+  await lookupError(await inspect(foreignTarget), 404);
+  await lookupError(await inspect({ ...inspection, sub: "11111111-1111-4111-8111-111111111111" }), 404);
+  assert.equal((await inspect({ ...inspection, sub: foreign.sub })).status, 200);
   assert.ok(other.issued.length);
   const input = { actor_access_token: foreign.accessToken, query: "@new_writer" };
   await lookupError(await search(input), 401);
@@ -4494,4 +4514,148 @@ test("Partner Lookup accepts the same form-encoded unpadded Basic credentials as
   const { access_token } = await renewed.json();
   const response = await search({ actor_access_token: access_token, query: "@new_writer" }, authorization);
   assert.equal(response.status, 200);
+});
+
+test("Partner Lookup inspects a known unshared account with no applicable Site Grants", async t => {
+  const { issuer, db, inspect } = await lookupFixture(t);
+  await db.query("UPDATE global_accounts SET username = NULL, share_display_name = false WHERE account_id = $1",
+    [targetSubject]);
+  const response = await inspect();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { iss: issuer.origin, sub: targetSubject, site_grants: [] });
+});
+
+test("Partner Lookup inspects the selected person's current Site Grants for Quebec and Canada", async t => {
+  const { issuer, db, find, inspection, inspect, config, assertPrivateLogs } = await lookupFixture(t);
+  const site = "partner.example.test";
+  await db.query("UPDATE global_accounts SET country = 'US', region = 'US-CA' WHERE account_id = $1", [targetSubject]);
+  await db.query(`INSERT INTO site_grants (account_id, site, scope, role, country, region) VALUES
+    ($1, '*', 'global', 'view', NULL, NULL),
+    ($1, $2, 'country', 'add', 'CA', NULL),
+    ($1, $2, 'region', 'edit', 'CA', 'CA-QC'),
+    ($1, '*', 'region', 'manage', 'CA', 'CA-QC'),
+    ($1, $2, 'global', 'admin', NULL, NULL),
+    ($1, $2, 'region', 'admin', 'CA', 'CA-ON'),
+    ($1, '*', 'country', 'edit', 'US', NULL),
+    ($1, 'www.partner.example.test', 'country', 'admin', 'CA', NULL),
+    ($3, $2, 'country', 'view', 'CA', NULL)`, [targetSubject, site, subject]);
+  const grants = async () => (await db.query("SELECT * FROM site_grants ORDER BY grant_id")).rows;
+  const before = await grants();
+  const { matches: [{ iss, sub }] } = await find("New Writer");
+  const canada = { ...inspection, iss, sub };
+  const quebec = { ...canada, region: "CA-QC" };
+  const national = [
+    { site: "*", scope: "global", role: "view" },
+    { site, scope: "country", role: "add", country: "CA" },
+    { site, scope: "global", role: "admin" },
+  ];
+  const provincial = [
+    { site, scope: "region", role: "edit", country: "CA", region: "CA-QC" },
+    { site: "*", scope: "region", role: "manage", country: "CA", region: "CA-QC" },
+  ];
+  async function check(input: typeof canada, expected: { role: string }[]) {
+    const result = await inspect(input);
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    const data = await result.json();
+    const byRole = (a: { role: string }, b: { role: string }) => a.role.localeCompare(b.role);
+    data.site_grants.sort(byRole);
+    assert.deepEqual(data, { iss: issuer.origin, sub: targetSubject, site_grants: [...expected].sort(byRole) });
+  }
+  await check(quebec, [...national, ...provincial]);
+  await check(canada, national);
+  const info = await issuer.request(config.serverMetadata().userinfo_endpoint!, {
+    headers: { authorization: "Bearer " + inspection.actor_access_token },
+  });
+  assert.deepEqual(await info.json(), { sub: subject, locale: "en", site_grants: [
+    { site, scope: "country", role: "view", country: "CA" },
+  ] });
+  assert.deepEqual(await grants(), before);
+  await db.query("DELETE FROM site_grants WHERE account_id = $1 AND region = 'CA-QC'", [targetSubject]);
+  await check(quebec, national);
+  assertPrivateLogs("CA-QC", "site_grants");
+});
+
+test("Partner Lookup rejects invalid inspection identity, geography and caller-supplied authority", async t => {
+  const { inspection, inspect, assertPrivateLogs } = await lookupFixture(t);
+  for (const field of [
+    { country: undefined }, { country: "" }, { country: "ZZ" }, { country: "ca" }, { country: ["CA"] },
+    { region: "US-CA" }, { region: "CA-XX" }, { region: "" }, { region: null }, { region: ["CA-QC"] },
+    { sub: "private@example.test" }, { sub: undefined }, { iss: undefined }, { iss: "" },
+    { site: "other.example.test" }, { actor: targetSubject }, { role: "admin" },
+  ]) await lookupError(await inspect({ ...inspection, ...field }), 422);
+  assertPrivateLogs("other.example.test");
+});
+
+test("Partner Lookup audits only successful inspections and withholds data when persistence fails", async t => {
+  const { db, inspect, inspection, search, assertPrivateLogs } = await lookupFixture(t);
+  const quebec = { ...inspection, region: "CA-QC" };
+  await db.query(`INSERT INTO site_grants (account_id, site, scope, role, country, region)
+    VALUES ($1, '*', 'region', 'edit', 'CA', 'CA-QC')`, [targetSubject]);
+  const start = Date.now();
+  assert.equal((await inspect()).status, 200);
+  assert.equal((await inspect(quebec)).status, 200);
+  const end = Date.now();
+  assert.equal((await search()).status, 200);
+  await lookupError(await inspect({ ...inspection, country: "ZZ" }), 422);
+  await lookupError(await inspect({ ...inspection, iss: "https://foreign.example.test" }), 404);
+  await lookupError(await inspect(inspection, ""), 401);
+  await db.query("REVOKE INSERT ON partner_inspection_audit FROM login_web");
+  await lookupError(await inspect(quebec), 503);
+  await lookupError(await inspect(), 503);
+  const { rows } = await db.query("SELECT * FROM partner_inspection_audit ORDER BY region NULLS FIRST");
+  const audit = { client_id: "partner", actor: subject, target: targetSubject, country: "CA", outcome: "success" };
+  assert.deepEqual(rows.map(({ recorded_at, ...fields }) => {
+    assert.ok(recorded_at >= start && recorded_at <= end);
+    return fields;
+  }), [{ ...audit, region: null }, { ...audit, region: "CA-QC" }]);
+  assertPrivateLogs("CA-QC", "site_grants");
+});
+
+for (const loss of ["revocation", "expiry"]) {
+  test("Partner Lookup rolls back a waiting inspection after actor token " + loss, async t => {
+    const clock = Math.floor(Date.now() / 1000) * 1000;
+    const { issuer, db, inspect, inspection, config } = await lookupFixture(t, { clock });
+    const result = await blockedRequest(db, lock => lock.query("LOCK TABLE partner_inspection_audit IN ACCESS EXCLUSIVE MODE"),
+      inspect, async () => {
+        if (loss === "revocation") await oidc.tokenRevocation(config, inspection.actor_access_token);
+        else await issuer.setTime(clock + 600_000);
+      });
+    await lookupError(result, 401);
+    assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
+  });
+}
+
+test("Partner Lookup waits for concurrent Site Grant revocation before inspection", async t => {
+  const { issuer, db, inspect } = await lookupFixture(t);
+  await db.query("INSERT INTO site_grants (account_id, site, scope, role) VALUES ($1, '*', 'global', 'view')",
+    [targetSubject]);
+  const response = await blockedRequest(db, lock => lock.query("DELETE FROM site_grants WHERE account_id = $1",
+    [targetSubject]), inspect);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { iss: issuer.origin, sub: targetSubject, site_grants: [] });
+});
+
+test("Partner Lookup removes inspections after 90 days without requiring more lookups", async t => {
+  const { db, issuer } = await lookupFixture(t);
+  await db.query(`INSERT INTO partner_inspection_audit (client_id, actor, target, country, recorded_at, outcome)
+    VALUES ('partner', $1, $2, 'US', now() - interval '2160 hours 1 minute', 'success'),
+           ('partner', $1, $2, 'CA', now() - interval '2159 hours 59 minutes', 'success')`, [subject, targetSubject]);
+  await issuer.restart();
+  await until(async () => !(await db.query("SELECT FROM partner_inspection_audit WHERE country = 'US'")).rowCount,
+    "Expired inspections were retained");
+  assert.deepEqual((await db.query("SELECT country FROM partner_inspection_audit")).rows, [{ country: "CA" }]);
+});
+
+test("Partner Lookup withholds empty results and rolls back the audit on a Site Grant read timeout", async t => {
+  const { issuer, db, inspect } = await lookupFixture(t);
+  await db.query("ALTER ROLE login_web SET lock_timeout = '500ms'");
+  await issuer.restart();
+  let pending: Promise<Response>;
+  const response = await blockedRequest(db, lock => lock.query("LOCK TABLE site_grants IN ACCESS EXCLUSIVE MODE"),
+    () => pending = inspect(), async () => { await pending; });
+  await lookupError(response, 503);
+  assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
+  assert.equal((await inspect()).status, 200);
 });
