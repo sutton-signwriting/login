@@ -4196,7 +4196,8 @@ test("Partner Lookup suppresses embedded addresses in queries and handle matches
   const { issuer, search, body, find, setDisplayName, assertPrivateLogs } = await lookupFixture(t);
   const hidden = { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: null };
   const addresses = ["Writer <private+tag@example.test>", "Writer 私@例.test", 'Writer "two words"@mail',
-    'Writer ""@example.test', "Writer 📧@example.test", "writer👍🏽@example.test", "writer€@example.test"];
+    'Writer ""@example.test', "writer👍🏽@example.test", "writer€@example.test", "writer’@example.test",
+    "writer@ⓔxample.test"];
   for (const name of addresses) {
     await setDisplayName(name);
     await lookupError(await search({ ...body, query: name }), 422);

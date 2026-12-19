@@ -42,12 +42,10 @@ async function liveActor(issuer: Provider, clientId: string, value: unknown) {
       grant.getOIDCScopeFiltered(["openid"]) && !token.isExpired) return { token, grant };
 }
 
-// Detect embedded addresses, including single-label domains, without treating
-// a standalone @handle in a shared name as an address.
+// Treat non-ASCII text on either side of @ conservatively, including symbols
+// in internationalized addresses. Allow standalone and bracketed @handles.
 function eligibleDisplayName(name: string | null) {
-  // Match the end of a quoted or unquoted local part. Unicode symbols are
-  // valid there, while whitespace and opening brackets can introduce a mention.
-  const address = /(?:[^\s\p{Ps}\p{Pe}\p{Pi}\p{Pf}<>:;@\\,"]|"[^"]*")@(?:[\p{L}\p{M}\p{N}]|\[)/u;
+  const address = /(?:[^\s()<>[\]:;@\\,"]|"[^"]*")@(?:[a-zA-Z0-9]|\[|[^\p{ASCII}\s])/u;
   return name && address.test(name) ? null : name;
 }
 
