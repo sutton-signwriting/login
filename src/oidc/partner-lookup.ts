@@ -45,7 +45,9 @@ async function liveActor(issuer: Provider, clientId: string, value: unknown) {
 // Detect embedded addresses, including single-label domains, without treating
 // a standalone @handle in a shared name as an address.
 function eligibleDisplayName(name: string | null) {
-  const address = /(?:[\p{L}\p{M}\p{N}\p{So}.!#$%&'*+/=?^_`{|}~-]|"[^"]*")@(?:[\p{L}\p{N}]|\[)/u;
+  // Match the end of a quoted or unquoted local part. Unicode symbols are
+  // valid there, while whitespace and opening brackets can introduce a mention.
+  const address = /(?:[^\s\p{Ps}\p{Pe}\p{Pi}\p{Pf}<>:;@\\,"]|"[^"]*")@(?:[\p{L}\p{M}\p{N}]|\[)/u;
   return name && address.test(name) ? null : name;
 }
 
@@ -119,15 +121,21 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
       return invalidRequest(response);
     }
     const result = await inProviderTransaction(pool, async db => {
-      // One row per account even when both names match. Use ICU for Unicode
-      // case conversion regardless of the database's default locale.
+      // One row per account even when both names match. Use ICU independently
+      // of the database locale. Uppercasing after lowercasing unifies σ and ς.
       const { rows } = await db.query<{ sub: string; username: string | null; display_name: string | null }>(`
-        SELECT account_id AS sub, username, CASE WHEN share_display_name THEN display_name END AS display_name
-        FROM global_accounts
-        WHERE username COLLATE "C" = $1
-           OR (share_display_name AND lower(display_name COLLATE "und-x-icu") = lower($2 COLLATE "und-x-icu"))
-        ORDER BY (username COLLATE "C" = $1) IS TRUE DESC, account_id
-        LIMIT $3 FOR SHARE
+        WITH candidates AS (
+          SELECT account_id AS sub, username, CASE WHEN share_display_name THEN display_name END AS display_name,
+                 (username COLLATE "C" = $1) IS TRUE AS handle_match
+          FROM global_accounts
+          WHERE username COLLATE "C" = $1
+             OR (share_display_name AND upper(lower(display_name COLLATE "und-x-icu"))
+                                      = upper(lower($2 COLLATE "und-x-icu")))
+          ORDER BY handle_match DESC, sub
+          LIMIT $3 FOR SHARE
+        )
+        -- A handle can be cleared while FOR SHARE waits after the initial sort.
+        SELECT sub, username, display_name FROM candidates ORDER BY handle_match DESC, sub
       `, [handle.toLowerCase(), explicit ? null : query, matchLimit + 1]);
       // Preserve the handle and sharing choice during validation. Lock the
       // grant before the token, as in revocation, which may leave the grant intact.
