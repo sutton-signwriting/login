@@ -2,8 +2,11 @@ import { json, Router, type ErrorRequestHandler, type Response } from "express";
 import { inProviderTransaction } from "./token-transaction.js";
 import { digest } from "../accounts/proofs.js";
 import { handleError } from "../accounts/handles.js";
+import { validDisplayName } from "../accounts/profiles.js";
 import type Provider from "oidc-provider";
 import type { Pool } from "pg";
+
+const matchLimit = 10;
 
 // client_secret_basic form-encodes the two fields separately before Base64.
 async function authenticateClient(issuer: Provider, header: string | undefined) {
@@ -42,7 +45,7 @@ async function liveActor(issuer: Provider, clientId: string, value: unknown) {
 // Detect embedded addresses, including single-label domains, without treating
 // a standalone @handle in a shared name as an address.
 function eligibleDisplayName(name: string | null) {
-  const address = /(?:[\p{L}\p{M}\p{N}.!#$%&'*+/=?^_`{|}~-]|"[^"]+")@(?:[\p{L}\p{N}]|\[)/u;
+  const address = /(?:[\p{L}\p{M}\p{N}\p{So}.!#$%&'*+/=?^_`{|}~-]|"[^"]*")@(?:[\p{L}\p{N}]|\[)/u;
   return name && address.test(name) ? null : name;
 }
 
@@ -109,14 +112,23 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
       return;
     }
     const query = typeof request.body.query === "string" ? request.body.query.trim() : "";
+    const explicit = query.startsWith("@");
+    const handle = explicit ? query.slice(1) : query;
     if (request.originalUrl.includes("?") || Object.keys(request.body).length !== 2 ||
-        !query.startsWith("@") || handleError(query.slice(1))) return invalidRequest(response);
-    const handle = query.slice(1).toLowerCase();
+        !validDisplayName(query) || !eligibleDisplayName(query) || (explicit && handleError(handle))) {
+      return invalidRequest(response);
+    }
     const result = await inProviderTransaction(pool, async db => {
-      const { rows } = await db.query<{ sub: string; username: string; display_name: string | null }>(`
+      // One row per account even when both names match. Use ICU for Unicode
+      // case conversion regardless of the database's default locale.
+      const { rows } = await db.query<{ sub: string; username: string | null; display_name: string | null }>(`
         SELECT account_id AS sub, username, CASE WHEN share_display_name THEN display_name END AS display_name
-        FROM global_accounts WHERE username COLLATE "C" = $1 FOR SHARE
-      `, [handle]);
+        FROM global_accounts
+        WHERE username COLLATE "C" = $1
+           OR (share_display_name AND lower(display_name COLLATE "und-x-icu") = lower($2 COLLATE "und-x-icu"))
+        ORDER BY (username COLLATE "C" = $1) IS TRUE DESC, account_id
+        LIMIT $3 FOR SHARE
+      `, [handle.toLowerCase(), explicit ? null : query, matchLimit + 1]);
       // Preserve the handle and sharing choice during validation. Lock the
       // grant before the token, as in revocation, which may leave the grant intact.
       const { token } = actor;
@@ -130,10 +142,10 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
       if (live?.token.accountId === token.accountId && live.token.grantId === token.grantId) return { rows, live };
     });
     if (!result || result.live.token.isExpired || result.live.grant.isExpired) return unauthorized(response);
-    const matches = result.rows.map(row => ({
+    const matches = result.rows.slice(0, matchLimit).map(row => ({
       iss: issuer.issuer, sub: row.sub, username: row.username, display_name: eligibleDisplayName(row.display_name),
     }));
-    response.json({ matches, refine: false });
+    response.json({ matches, refine: result.rows.length > matchLimit });
   });
   const unavailable: ErrorRequestHandler = (_error, _request, response, _next) => {
     response.status(503).json({ error: "unavailable" });

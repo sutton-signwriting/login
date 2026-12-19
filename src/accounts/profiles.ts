@@ -22,6 +22,10 @@ interface Profile extends ProfileFields {
   profile_completed: boolean;
 }
 
+export function validDisplayName(name: string) {
+  return name.length > 0 && !/[\0\uD800-\uDFFF]/u.test(name) && Array.from(name).length <= 80;
+}
+
 export function sharedProfile(profile: ProfileFields) {
   return {
     displayName: profile.share_display_name ? profile.display_name : null,

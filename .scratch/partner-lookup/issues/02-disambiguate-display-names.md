@@ -6,9 +6,11 @@
 
 **Status:** ready-for-agent
 
+**Model used:** `gpt-6.3-astra` (high reasoning effort, as reported in the Codex session log).
+
 **User stories:** [Spec stories 2–5, 11, 13–15, 18](../spec.md#user-stories)
 
-**Execution profile:** `-p astra` — Search eligibility and response filtering protect private account details across services.
+**Execution profile:** `-p astra` was used for search eligibility and response filtering to protect private account details across services.
 
 ## Acceptance criteria
 

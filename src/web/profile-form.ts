@@ -1,6 +1,6 @@
 import { urlencoded } from "express";
 import { handleError } from "../accounts/handles.js";
-import type { ProfileFields } from "../accounts/profiles.js";
+import { validDisplayName, type ProfileFields } from "../accounts/profiles.js";
 import metadata from "./locales.json" with { type: "json" };
 import { signWritingName } from "./signwriting-name.js";
 
@@ -37,7 +37,7 @@ export function profileError(fields: ProfileFields) {
   const { username, display_name, signwriting_name, preferred_locale, preferred_sign_languages } = fields;
   const error = username && handleError(username);
   if (error) return error;
-  if (display_name && (display_name.includes("\0") || Array.from(display_name).length > 80)) return "profileNameInvalid";
+  if (display_name && !validDisplayName(display_name)) return "profileNameInvalid";
   if (signwriting_name && (signwriting_name.length > 512 || !signWritingName(signwriting_name))) return "invalidSignName";
   if (!metadata.locales.some(({ bcp47 }) => bcp47 === preferred_locale)) return "invalidProfileLocale";
   if (preferred_sign_languages.some(code => !signLanguageCodes.includes(code))) return "invalidSignLanguages";

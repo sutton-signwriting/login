@@ -4104,7 +4104,13 @@ async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
       assert.ok(!issuer.logs().includes(value));
     }
   }
-  return { partner, issuer, config, db, page, browser, body, credentials, search, assertPrivateLogs };
+  async function find(query: string) {
+    const response = await search({ ...body, query });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    return response.json();
+  }
+  return { partner, issuer, config, db, page, browser, body, credentials, search, find, assertPrivateLogs };
 }
 
 test("Partner Lookup finds a new writer by exact active Community Handle without changing UserInfo or access", async t => {
@@ -4153,42 +4159,132 @@ test("Partner Lookup authenticates both credentials from one explicitly approved
   await lookupError(await search(other), 401);
   await lookupError(await search(body, disabled), 401);
   await lookupError(await search(other, disabled), 403);
+  await lookupError(await search({ ...other, query: "New Writer" }, disabled), 403);
   assert.equal((await search()).status, 200);
   await oidc.tokenRevocation(config, body.actor_access_token);
   await lookupError(await search(), 401);
+  await lookupError(await search({ ...body, query: "New Writer" }), 401);
 });
 
-test("Partner Lookup excludes private and email-bearing names, inactive reservations and legacy-only names", async t => {
-  const { issuer, search, db, body } = await lookupFixture(t);
-  const query = async (value: string, hit = false) => {
-    const response = await search({ ...body, query: value });
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.deepEqual(await response.json(), { matches: hit ? [
-      { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: null },
-    ] : [], refine: false });
-  };
+test("Partner Lookup excludes private and email-bearing names from both search forms", async t => {
+  const { issuer, search, db, body, find, assertPrivateLogs } = await lookupFixture(t);
+  const hidden = { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: null };
+  const miss = { matches: [], refine: false };
+  await db.query(`UPDATE global_accounts SET signwriting_name = 'M518x529S10000500x500',
+    country = 'CA', region = 'CA-QC', share_location = true, preferred_sign_languages = '{lsq}',
+    share_sign_languages = true WHERE account_id = $1`, [targetSubject]);
+  await db.query(`INSERT INTO site_grants (account_id, scope, site, role)
+    VALUES ($1, 'global', 'partner.example.test', 'manage')`, [targetSubject]);
+  assert.deepEqual(await find("New Writer"), { matches: [{ ...hidden, display_name: "New Writer" }], refine: false });
   await db.query("UPDATE global_accounts SET share_display_name = false WHERE account_id = $1", [targetSubject]);
-  await query("@new_writer", true);
-  for (const name of ["Writer <private+tag@example.test>", "Writer 私@例.test", 'Writer "two words"@mail']) {
-    await db.query("UPDATE global_accounts SET share_display_name = true, display_name = $2 WHERE account_id = $1",
-      [targetSubject, name]);
-    await query("@new_writer", true);
-  }
-  for (const name of ["New Writer (@new_writer)", "New Writer [@new_writer]"]) {
+  assert.deepEqual(await find("New Writer"), miss);
+  assert.deepEqual(await find("@new_writer"), { matches: [hidden], refine: false });
+  assert.deepEqual(await find("new_writer"), { matches: [hidden], refine: false });
+  await db.query("UPDATE global_accounts SET share_display_name = true WHERE account_id = $1", [targetSubject]);
+  assert.deepEqual(await find("New Writer"), { matches: [{ ...hidden, display_name: "New Writer" }], refine: false });
+  const addresses = ["private@example.test", "Writer <private+tag@example.test>", "Writer 私@例.test", 'Writer "two words"@mail',
+    'Writer ""@example.test', "Writer 📧@example.test"];
+  for (const name of addresses) {
     await db.query("UPDATE global_accounts SET display_name = $2 WHERE account_id = $1", [targetSubject, name]);
-    assert.deepEqual(await (await search()).json(), { matches: [
-      { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: name },
-    ], refine: false });
+    await lookupError(await search({ ...body, query: name }), 422);
+    assert.deepEqual(await find("@new_writer"), { matches: [hidden], refine: false });
+    assert.deepEqual(await find("new_writer"), { matches: [hidden], refine: false });
   }
-  await query("@new");
-  await query("@unrelated");
+  assert.deepEqual(await find("New Writer"), miss);
+  assertPrivateLogs(...addresses, "new_writer", "CA-QC", "M518x529S10000500x500", "lsq", "site_grants");
+});
+
+test("Partner Lookup keeps shared handle mentions visible and excludes inactive reservations and legacy-only names", async t => {
+  const { issuer, db, find, assertPrivateLogs } = await lookupFixture(t);
+  const miss = { matches: [], refine: false };
+  for (const name of ["New Writer (@new_writer)", "New Writer <@new_writer>", "New Writer [@new_writer]"]) {
+    await db.query("UPDATE global_accounts SET display_name = $2 WHERE account_id = $1", [targetSubject, name]);
+    const expected = { matches: [
+      { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: name },
+    ], refine: false };
+    assert.deepEqual(await find("@new_writer"), expected);
+    assert.deepEqual(await find(name), expected);
+  }
+  assert.deepEqual(await find("@new"), miss);
+  assert.deepEqual(await find("@unrelated"), miss);
   await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'New_Writer'), ('sp20', 'OldAlias')");
   await db.query(`INSERT INTO legacy_identities (account_id, source, legacy_username, protected_handle)
     VALUES ($1, 'sp20', 'New_Writer', 'new_writer'), ($1, 'sp20', 'OldAlias', null)`, [targetSubject]);
   await db.query("UPDATE global_accounts SET username = NULL WHERE account_id = $1", [targetSubject]);
-  await query("@new_writer");
-  await query("@OldAlias");
+  for (const value of ["@new_writer", "new_writer", "@OldAlias", "OldAlias"]) {
+    assert.deepEqual(await find(value), miss);
+  }
+  const name = "New Writer [@new_writer]";
+  assert.deepEqual(await find(name), {
+    matches: [{ iss: issuer.origin, sub: targetSubject, username: null, display_name: name }], refine: false,
+  });
+  await db.query("UPDATE global_accounts SET share_display_name = false WHERE account_id = $1", [targetSubject]);
+  assert.deepEqual(await find(name), miss);
+  assertPrivateLogs("new_writer", "OldAlias");
+});
+
+test("Partner Lookup includes a bare Community Handle alongside other people's shared display names", async t => {
+  const { issuer, db, find } = await lookupFixture(t);
+  const first = "00000000-0000-4000-8000-000000000001";
+  const second = "00000000-0000-4000-8000-000000000002";
+  await db.query(`INSERT INTO global_accounts
+    (account_id, verified_email, preferred_locale, username, display_name, share_display_name)
+    VALUES ($1, 'first@example.test', 'en', null, 'New_Writer', true),
+           ($2, 'second@example.test', 'en', 'other_writer', 'new_writer', true)`, [first, second]);
+  assert.deepEqual(await find("  New_WRITER  "), { matches: [
+    { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: "New Writer" },
+    { iss: issuer.origin, sub: first, username: null, display_name: "New_Writer" },
+    { iss: issuer.origin, sub: second, username: "other_writer", display_name: "new_writer" },
+  ], refine: false });
+});
+
+test("Partner Lookup matches complete shared display names across case and returns the original spelling", async t => {
+  const { issuer, db, find } = await lookupFixture(t);
+  await db.query("UPDATE global_accounts SET display_name = 'Élodie García' WHERE account_id = $1", [targetSubject]);
+  assert.deepEqual(await find("  éLODIE garCÍA  "), { matches: [
+    { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: "Élodie García" },
+  ], refine: false });
+  for (const query of ["Élodie", "García", "Elodie Garcia", "Élodie%", "_lodie García", "new_writ"]) {
+    assert.deepEqual(await find(query), { matches: [], refine: false });
+  }
+});
+
+test("Partner Lookup treats wildcards and UUIDs literally and reserves a leading @ for handles", async t => {
+  const { issuer, db, find, assertPrivateLogs } = await lookupFixture(t);
+  const writer = { iss: issuer.origin, sub: targetSubject, username: "new_writer" };
+  assert.deepEqual(await find(subject), { matches: [], refine: false });
+  for (const name of [subject, "A%_B*", "😀".repeat(80)]) {
+    await db.query("UPDATE global_accounts SET display_name = $2 WHERE account_id = $1", [targetSubject, name]);
+    assert.deepEqual(await find(name), { matches: [{ ...writer, display_name: name }], refine: false });
+  }
+  await db.query("UPDATE global_accounts SET display_name = '@other_writer' WHERE account_id = $1", [targetSubject]);
+  assert.deepEqual(await find("@other_writer"), { matches: [], refine: false });
+  assert.deepEqual(await find("other_writer"), { matches: [], refine: false });
+  assert.deepEqual(await find("new_writer"), {
+    matches: [{ ...writer, display_name: "@other_writer" }], refine: false,
+  });
+  assertPrivateLogs("A%_B*", "other_writer", "😀");
+});
+
+test("Partner Lookup puts the active handle first and counts each shared name once per Account UUID", async t => {
+  const { issuer, db, find, assertPrivateLogs } = await lookupFixture(t);
+  const writer = { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: "New_Writer" };
+  const namesake = (id: number) => ({
+    iss: issuer.origin, sub: "10000000-0000-4000-8000-00000000000" + id, username: null, display_name: "NEW_WRITER",
+  });
+  await db.query(`INSERT INTO global_accounts
+    (account_id, verified_email, preferred_locale, display_name, share_display_name)
+    SELECT ('10000000-0000-4000-8000-00000000000' || n)::uuid, 'writer' || n || '@example.test',
+      'ar', 'NEW_WRITER', n > 0 FROM generate_series(9, 0, -1) n`);
+  await db.query("UPDATE global_accounts SET display_name = 'New_Writer' WHERE account_id = $1", [targetSubject]);
+  const ten = [writer, ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(namesake)];
+  assert.deepEqual(await find("new_WRITER"), { matches: ten, refine: false });
+  await db.query("UPDATE global_accounts SET share_display_name = true WHERE account_id = $1", [namesake(0).sub]);
+  assert.deepEqual(await find("new_WRITER"), {
+    matches: [writer, ...[0, 1, 2, 3, 4, 5, 6, 7, 8].map(namesake)], refine: true,
+  });
+  assert.deepEqual(await find("@new_WRITER"), { matches: [writer], refine: false });
+  assertPrivateLogs("new_WRITER", "NEW_WRITER", "New_Writer", namesake(1).sub, "writer1@example.test");
 });
 
 test("Partner Lookup rejects invalid JSON, email queries and caller-supplied authority without echoing them", async t => {
@@ -4203,7 +4299,8 @@ test("Partner Lookup rejects invalid JSON, email queries and caller-supplied aut
   }
   delete issuer.forwarding.host;
   assert.equal((await search()).status, 200);
-  for (const query of ["new_writer", " ", "@", "@a", "@x@y.test", "private@example.test", "@".padEnd(81, "x"), null, [body.query]]) {
+  for (const query of [" ", "@", "@a", "@x@y.test", "private@example.test", "@".padEnd(81, "x"),
+    "😀".repeat(81), "New\0Writer", "New\ud800Writer", null, [body.query]]) {
     await lookupError(await search({ ...body, query }), 422);
   }
   for (const override of [{ site: "partner.example.test" }, { actor: subject }, { sub: subject }]) {
@@ -4247,7 +4344,7 @@ test("Partner Lookup shares the actor limit across workers, invalid queries, mis
   await issuer.addWorker();
   await lookupError(await search({ ...body, query: "invalid@example.test" }), 422);
   for (let i = 0; i < 28; i++) {
-    const miss = await search({ ...body, query: "@missing" });
+    const miss = await search({ ...body, query: i % 2 ? "@missing" : "Missing Writer" });
     assert.equal(miss.status, 200);
     assert.deepEqual(await miss.json(), { matches: [], refine: false });
   }
@@ -4289,7 +4386,7 @@ test("Partner Lookup shares the partner limit across actors and workers and expi
     for (const response of responses) assert.equal(response.status, 200);
   }
   await issuer.setTime(clock + 37_000);
-  await raceForLastLookup(() => search(inputs[10]), "23");
+  await raceForLastLookup(() => search({ ...inputs[10], query: "New Writer" }), "23");
   await issuer.setTime(clock + 60_000);
   assert.equal((await search(inputs[0])).status, 200);
   const stale = await db.query("SELECT FROM partner_lookup_limits WHERE expires_at <= $1", [new Date(clock + 60_000)]);
@@ -4303,13 +4400,14 @@ test("Partner Lookup fails closed without quota storage and records only aggrega
   await db.query("GRANT INSERT ON partner_lookup_limits TO login_web");
   assert.equal((await search()).status, 200);
   assert.equal((await search({ ...body, query: "@missing" })).status, 200);
+  assert.equal((await search({ ...body, query: "New Writer" })).status, 200);
   await lookupError(await search({ ...body, query: "secret@example.test" }), 422);
   await lookupError(await search(body, "Basic broken"), 401);
   await until(async () => {
     const metrics = await db.query("SELECT * FROM partner_search_metrics ORDER BY status");
     if (metrics.rows.length < 4) return false;
     assert.deepEqual(metrics.rows, [
-      { status: 200, requests: "2" }, { status: 401, requests: "1" },
+      { status: 200, requests: "3" }, { status: 401, requests: "1" },
       { status: 422, requests: "1" }, { status: 503, requests: "1" },
     ]);
     return true;
@@ -4344,12 +4442,15 @@ test("Partner Lookup waits for a pending token revocation even when its grant su
 });
 
 test("Partner Lookup honors a concurrent withdrawal of display name sharing", async t => {
-  const { db, issuer, search } = await lookupFixture(t);
-  const result = await blockedRequest(db, lock => lock.query(
-    "UPDATE global_accounts SET share_display_name = false WHERE account_id = $1", [targetSubject]), search);
-  assert.deepEqual(await result.json(), { matches: [
+  const { db, issuer, find } = await lookupFixture(t);
+  const duringWithdrawal = (query: string) => blockedRequest(db, lock => lock.query(
+    "UPDATE global_accounts SET share_display_name = false WHERE account_id = $1", [targetSubject]),
+    () => find(query));
+  assert.deepEqual(await duringWithdrawal("@new_writer"), { matches: [
     { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: null },
   ], refine: false });
+  await db.query("UPDATE global_accounts SET share_display_name = true WHERE account_id = $1", [targetSubject]);
+  assert.deepEqual(await duringWithdrawal("New Writer"), { matches: [], refine: false });
 });
 
 test("Partner Lookup accepts the same form-encoded unpadded Basic credentials as the token endpoint", async t => {
