@@ -4170,13 +4170,17 @@ test("Partner Lookup excludes private and email-bearing names, inactive reservat
   };
   await db.query("UPDATE global_accounts SET share_display_name = false WHERE account_id = $1", [targetSubject]);
   await query("@new_writer", true);
-  await db.query(`UPDATE global_accounts SET share_display_name = true,
-    display_name = 'Writer <private+tag@example.test>' WHERE account_id = $1`, [targetSubject]);
-  await query("@new_writer", true);
-  await db.query("UPDATE global_accounts SET display_name = 'New Writer (@new_writer)' WHERE account_id = $1", [targetSubject]);
-  assert.deepEqual(await (await search()).json(), { matches: [
-    { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: "New Writer (@new_writer)" },
-  ], refine: false });
+  for (const name of ["Writer <private+tag@example.test>", "Writer 私@例.test", 'Writer "two words"@mail']) {
+    await db.query("UPDATE global_accounts SET share_display_name = true, display_name = $2 WHERE account_id = $1",
+      [targetSubject, name]);
+    await query("@new_writer", true);
+  }
+  for (const name of ["New Writer (@new_writer)", "New Writer [@new_writer]"]) {
+    await db.query("UPDATE global_accounts SET display_name = $2 WHERE account_id = $1", [targetSubject, name]);
+    assert.deepEqual(await (await search()).json(), { matches: [
+      { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: name },
+    ], refine: false });
+  }
   await query("@new");
   await query("@unrelated");
   await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'New_Writer'), ('sp20', 'OldAlias')");

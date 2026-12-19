@@ -39,6 +39,13 @@ async function liveActor(issuer: Provider, clientId: string, value: unknown) {
       grant.getOIDCScopeFiltered(["openid"]) && !token.isExpired) return { token, grant };
 }
 
+// Detect embedded addresses, including single-label domains, without treating
+// a standalone @handle in a shared name as an address.
+function eligibleDisplayName(name: string | null) {
+  const address = /(?:[\p{L}\p{M}\p{N}.!#$%&'*+/=?^_`{|}~-]|"[^"]+")@(?:[\p{L}\p{N}]|\[)/u;
+  return name && address.test(name) ? null : name;
+}
+
 function unauthorized(response: Response) {
   response.set("WWW-Authenticate", "Basic").status(401).json({ error: "invalid_credentials" });
 }
@@ -106,10 +113,8 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
         !query.startsWith("@") || handleError(query.slice(1))) return invalidRequest(response);
     const handle = query.slice(1).toLowerCase();
     const result = await inProviderTransaction(pool, async db => {
-      const { rows } = await db.query(`
-        SELECT account_id AS sub, username,
-          CASE WHEN share_display_name AND display_name !~ '[^[:space:]()<>,:;]@[^[:space:]()<>,:;]'
-            THEN display_name END AS display_name
+      const { rows } = await db.query<{ sub: string; username: string; display_name: string | null }>(`
+        SELECT account_id AS sub, username, CASE WHEN share_display_name THEN display_name END AS display_name
         FROM global_accounts WHERE username COLLATE "C" = $1 FOR SHARE
       `, [handle]);
       // Preserve the handle and sharing choice during validation. Lock the
@@ -125,7 +130,10 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
       if (live?.token.accountId === token.accountId && live.token.grantId === token.grantId) return { rows, live };
     });
     if (!result || result.live.token.isExpired || result.live.grant.isExpired) return unauthorized(response);
-    response.json({ matches: result.rows.map(row => ({ iss: issuer.issuer, ...row })), refine: false });
+    const matches = result.rows.map(row => ({
+      iss: issuer.issuer, sub: row.sub, username: row.username, display_name: eligibleDisplayName(row.display_name),
+    }));
+    response.json({ matches, refine: false });
   });
   const unavailable: ErrorRequestHandler = (_error, _request, response, _next) => {
     response.status(503).json({ error: "unavailable" });
