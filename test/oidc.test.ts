@@ -1,3 +1,4 @@
+import { startLogin } from "../src/server.js";
 import { createIssuer } from "../src/oidc/provider.js";
 import { Accounts } from "../src/accounts/accounts.js";
 import { Profiles } from "../src/accounts/profiles.js";
@@ -4095,13 +4096,16 @@ async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
   const [{ accessToken }] = await partner.storedSessions();
   const credentials = basic("partner", issuer.clientSecret);
   const body = { actor_access_token: accessToken, query: "  @New_WRITER  " };
-  function search(input: unknown = body, authorization = credentials, path = searchPath) {
+  function postLookup(path: string, input: unknown, authorization: string) {
     return issuer.request(path, { method: "POST", body: JSON.stringify(input),
       headers: { "content-type": "application/json", ...(authorization && { authorization }) } });
   }
+  function search(input: unknown = body, authorization = credentials, path = searchPath) {
+    return postLookup(path, input, authorization);
+  }
   const inspection = { actor_access_token: accessToken, iss: issuer.origin, sub: targetSubject, country: "CA" };
   function inspect(input: unknown = inspection, authorization = credentials) {
-    return search(input, authorization, inspectionPath);
+    return postLookup(inspectionPath, input, authorization);
   }
   function assertPrivateLogs(...additional: string[]) {
     for (const value of [issuer.clientSecret, credentials, body.actor_access_token, "actor_access_token",
@@ -4356,17 +4360,30 @@ test("Partner Lookup rejects invalid JSON, email queries and caller-supplied aut
 });
 
 for (const loss of ["revocation", "expiry"]) {
-  test("Partner Lookup withholds results after actor token " + loss + " while waiting", async t => {
+  async function delayedLookup(t: TestContext) {
     const clock = Math.floor(Date.now() / 1000) * 1000;
-    const { issuer, search, body, config, db } = await lookupFixture(t, { clock });
+    const fixture = await lookupFixture(t, { clock });
+    const loseAccess = () => loss === "revocation"
+      ? oidc.tokenRevocation(fixture.config, fixture.body.actor_access_token)
+      : fixture.issuer.setTime(clock + 600_000);
+    return { ...fixture, loseAccess };
+  }
+
+  test("Partner Lookup withholds results after actor token " + loss + " while waiting", async t => {
+    const { search, db, loseAccess } = await delayedLookup(t);
     assert.equal((await search()).status, 200);
     const result = await blockedRequest(db, lock => lock.query("LOCK TABLE global_accounts IN ACCESS EXCLUSIVE MODE"),
-      search, async () => {
-        if (loss === "revocation") await oidc.tokenRevocation(config, body.actor_access_token);
-        else await issuer.setTime(clock + 600_000);
-      });
+      search, loseAccess);
     await lookupError(result, 401);
     await lookupError(await search(), 401);
+  });
+
+  test("Partner Lookup rolls back a waiting inspection after actor token " + loss, async t => {
+    const { inspect, db, loseAccess } = await delayedLookup(t);
+    const result = await blockedRequest(db, lock => lock.query("LOCK TABLE partner_inspection_audit IN ACCESS EXCLUSIVE MODE"),
+      inspect, loseAccess);
+    await lookupError(result, 401);
+    assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
   });
 }
 
@@ -4469,6 +4486,7 @@ test("Partner Lookup rejects another issuer's token for the same client ID and A
   const foreign = sessions.find(session => session.issuer === other.origin)!;
   assert.equal(foreign.sub, subject);
   const foreignTarget = { ...inspection, iss: other.origin, sub: foreign.sub };
+  await lookupError(await inspect({ ...inspection, actor_access_token: foreign.accessToken }), 401);
   await lookupError(await inspect({ ...foreignTarget, actor_access_token: foreign.accessToken }), 401);
   await lookupError(await inspect(foreignTarget), 404);
   await lookupError(await inspect({ ...inspection, sub: "11111111-1111-4111-8111-111111111111" }), 404);
@@ -4613,20 +4631,6 @@ test("Partner Lookup audits only successful inspections and withholds data when 
   assertPrivateLogs("CA-QC", "site_grants");
 });
 
-for (const loss of ["revocation", "expiry"]) {
-  test("Partner Lookup rolls back a waiting inspection after actor token " + loss, async t => {
-    const clock = Math.floor(Date.now() / 1000) * 1000;
-    const { issuer, db, inspect, inspection, config } = await lookupFixture(t, { clock });
-    const result = await blockedRequest(db, lock => lock.query("LOCK TABLE partner_inspection_audit IN ACCESS EXCLUSIVE MODE"),
-      inspect, async () => {
-        if (loss === "revocation") await oidc.tokenRevocation(config, inspection.actor_access_token);
-        else await issuer.setTime(clock + 600_000);
-      });
-    await lookupError(result, 401);
-    assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
-  });
-}
-
 test("Partner Lookup waits for concurrent Site Grant revocation before inspection", async t => {
   const { issuer, db, inspect } = await lookupFixture(t);
   await db.query("INSERT INTO site_grants (account_id, site, scope, role) VALUES ($1, '*', 'global', 'view')",
@@ -4642,20 +4646,54 @@ test("Partner Lookup removes inspections after 90 days without requiring more lo
   await db.query(`INSERT INTO partner_inspection_audit (client_id, actor, target, country, recorded_at, outcome)
     VALUES ('partner', $1, $2, 'US', now() - interval '2160 hours 1 minute', 'success'),
            ('partner', $1, $2, 'CA', now() - interval '2159 hours 59 minutes', 'success')`, [subject, targetSubject]);
-  await issuer.restart();
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  // Previously collected records still expire when Login runs without its OIDC configuration.
+  await using login = startLogin(0, { ...issuer.database, user: "login_web" });
+  await once(login, "listening");
   await until(async () => !(await db.query("SELECT FROM partner_inspection_audit WHERE country = 'US'")).rowCount,
-    "Expired inspections were retained");
+    "Expired inspections were retained on startup");
   assert.deepEqual((await db.query("SELECT country FROM partner_inspection_audit")).rows, [{ country: "CA" }]);
+  await db.query("UPDATE partner_inspection_audit SET recorded_at = now() - interval '90 days 1 minute'");
+  t.mock.timers.tick(60 * 60_000);
+  await until(async () => !(await db.query("SELECT FROM partner_inspection_audit")).rowCount,
+    "Expired inspections were retained by the running server");
 });
 
 test("Partner Lookup withholds empty results and rolls back the audit on a Site Grant read timeout", async t => {
-  const { issuer, db, inspect } = await lookupFixture(t);
-  await db.query("ALTER ROLE login_web SET lock_timeout = '500ms'");
-  await issuer.restart();
+  const { db, inspect } = await lookupFixture(t);
   let pending: Promise<Response>;
   const response = await blockedRequest(db, lock => lock.query("LOCK TABLE site_grants IN ACCESS EXCLUSIVE MODE"),
     () => pending = inspect(), async () => { await pending; });
   await lookupError(response, 503);
   assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
   assert.equal((await inspect()).status, 200);
+  assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 1);
+});
+
+test("Partner Lookup rejects a subdivision retired during a place import", async t => {
+  const { db, inspect, inspection } = await lookupFixture(t);
+  const result = await blockedRequest(db, async lock => {
+    await lock.query("SELECT pg_advisory_xact_lock(hashtext('login.import-places'))");
+    await lock.query("DELETE FROM place_subdivisions WHERE code = 'CA-QC'");
+  }, () => inspect({ ...inspection, region: "CA-QC" }));
+  await lookupError(result, 422);
+  assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
+});
+
+test("Partner Lookup rolls back an inspection when authorization expires during deferred audit work", async t => {
+  const clock = Math.floor(Date.now() / 1000) * 1000;
+  const { issuer, db, inspect } = await lookupFixture(t, { clock });
+  await db.query(`
+    CREATE FUNCTION defer_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      PERFORM pg_advisory_xact_lock(7321);
+      RETURN NEW;
+    END $$;
+    CREATE CONSTRAINT TRIGGER delayed_audit AFTER INSERT ON partner_inspection_audit
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION defer_audit();
+  `);
+  const result = await blockedRequest(db, lock => lock.query("SELECT pg_advisory_xact_lock(7321)"),
+    inspect, () => issuer.setTime(clock + 600_000));
+  await lookupError(result, 401);
+  assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
 });

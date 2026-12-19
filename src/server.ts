@@ -103,11 +103,21 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   if (issuer) app.use(issuer.callback());
 
   const server = app.listen(port, "127.0.0.1");
-  function expireInspections() {
-    void pool.query("SELECT expire_partner_inspections()").catch(() => console.error("Inspection cleanup unavailable."));
+  async function expireInspections() {
+    // Keep cleanup running if OIDC is later disabled. Account-only installations
+    // may never have installed the issuer schema.
+    try {
+      if (!issuer) {
+        const installed = await pool.query("SELECT WHERE to_regprocedure('expire_partner_inspections()') IS NOT NULL");
+        if (!installed.rowCount) return;
+      }
+      await pool.query("SELECT expire_partner_inspections()");
+    } catch {
+      console.error("Inspection cleanup unavailable.");
+    }
   }
-  if (issuer) expireInspections();
-  const inspectionCleanup = issuer && setInterval(expireInspections, 60 * 60_000).unref();
+  void expireInspections();
+  const inspectionCleanup = setInterval(expireInspections, 60 * 60_000).unref();
   const retryLogout = oidc && setInterval(() => {
     void oidc.deliver().catch(() => console.error("Logout delivery storage unavailable."));
   }, 250).unref();

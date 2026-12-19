@@ -125,6 +125,8 @@ async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
   if (!sub || sub !== body.sub || typeof body.iss !== "string" || !URL.canParse(body.iss) ||
       body.region === "" || Object.keys(body).some(key =>
         !["actor_access_token", "iss", "sub", "country", "region"].includes(key))) return 422;
+  // Keep the validated subdivision current through the disclosure, even during an ISO import.
+  await db.query("SELECT pg_advisory_xact_lock_shared(hashtext('login.import-places'))");
   const place = await new Places(db).validate(body.country, body.region);
   if (!place.valid || !place.country) return 422;
   if (body.iss !== issuer) return 404;
@@ -139,6 +141,8 @@ async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
     VALUES ($1, $2, $3, $4, $5, 'success')
   `, [clientId, actor, target.sub, place.country, place.region]);
   if (audit.rowCount !== 1) throw Error("Inspection audit unavailable");
+  // Finish even deferred audit checks before taking the final authorization locks.
+  await db.query("SET CONSTRAINTS ALL IMMEDIATE");
   // As in delegated review, the view lock also covers Operator CLI changes to the base table.
   await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
   const grants = await grantsForSite(db, target.sub, site);
