@@ -33,7 +33,16 @@ CREATE TABLE IF NOT EXISTS partner_inspection_audit (
 
 CREATE INDEX IF NOT EXISTS partner_inspection_expiry ON partner_inspection_audit (recorded_at);
 
--- The web role can expire old records without reading or deleting newer disclosures.
+-- An inspection can expire while PostgreSQL acknowledges COMMIT. Allow a
+-- correction only with the exact timestamp and transaction of a recent insert.
+CREATE OR REPLACE FUNCTION cancel_partner_inspection(at_time timestamptz, writer xid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  DELETE FROM public.partner_inspection_audit
+  WHERE recorded_at = at_time AND xmin = writer AND recorded_at > statement_timestamp() - interval '1 minute';
+$$;
+REVOKE EXECUTE ON FUNCTION cancel_partner_inspection(timestamptz, xid) FROM PUBLIC;
+
+-- Retention runs independently without granting the web role general read or delete access.
 CREATE OR REPLACE FUNCTION expire_partner_inspections() RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   DELETE FROM public.partner_inspection_audit WHERE recorded_at <= statement_timestamp() - interval '2160 hours';

@@ -4653,7 +4653,7 @@ test("Partner Lookup removes inspections after 90 days without requiring more lo
   await until(async () => !(await db.query("SELECT FROM partner_inspection_audit WHERE country = 'US'")).rowCount,
     "Expired inspections were retained on startup");
   assert.deepEqual((await db.query("SELECT country FROM partner_inspection_audit")).rows, [{ country: "CA" }]);
-  await db.query("UPDATE partner_inspection_audit SET recorded_at = now() - interval '90 days 1 minute'");
+  await db.query("UPDATE partner_inspection_audit SET recorded_at = now() - interval '2160 hours 1 minute'");
   t.mock.timers.tick(60 * 60_000);
   await until(async () => !(await db.query("SELECT FROM partner_inspection_audit")).rowCount,
     "Expired inspections were retained by the running server");
@@ -4696,4 +4696,34 @@ test("Partner Lookup rolls back an inspection when authorization expires during 
     inspect, () => issuer.setTime(clock + 600_000));
   await lookupError(result, 401);
   assert.equal((await db.query("SELECT FROM partner_inspection_audit")).rowCount, 0);
+});
+
+test("Partner Lookup withholds an inspection and its success audit on expiry during commit acknowledgement", async t => {
+  const clock = Math.floor(Date.now() / 1000) * 1000;
+  const { issuer, db, inspect } = await lookupFixture(t, { clock });
+  assert.equal((await inspect()).status, 200);
+  const records = async () => (await db.query("SELECT recorded_at::text FROM partner_inspection_audit")).rows;
+  const before = await records();
+  assert.equal(before.length, 1);
+  // Delay only the commit acknowledgement in this disposable cluster. The
+  // request has already paid its quota when it reaches the audit table.
+  const pending = blockedRequest(db, lock => lock.query(
+    "SET LOCAL synchronous_commit = off; LOCK TABLE partner_inspection_audit IN ACCESS EXCLUSIVE MODE"),
+    inspect, async () => {
+      await db.query("ALTER SYSTEM SET synchronous_standby_names = 'delayed'");
+      await db.query("SELECT pg_reload_conf()");
+      await until(async () => (await db.query("SHOW synchronous_standby_names")).rows[0].synchronous_standby_names === "delayed");
+    });
+  try {
+    await until(async () => !!(await db.query(`SELECT FROM pg_stat_activity
+      WHERE usename = 'login_web' AND query = 'COMMIT' AND wait_event = 'SyncRep'`)).rowCount,
+      "Inspection did not wait for commit acknowledgement");
+    await issuer.setTime(clock + 600_000);
+  } finally {
+    await db.query("ALTER SYSTEM RESET synchronous_standby_names");
+    await db.query("SELECT pg_reload_conf()");
+  }
+  await lookupError(await pending, 401);
+  await lookupError(await inspect(), 401);
+  assert.deepEqual(await records(), before);
 });

@@ -95,7 +95,7 @@ async function searchAccounts(db: PoolClient, issuer: string, body: Record<strin
   const handle = explicit ? query.slice(1) : query;
   if (Object.keys(body).length !== 2 ||
       !validDisplayName(query) || !eligibleDisplayName(query) || (explicit && handleError(handle))) {
-    return 422;
+    return 422 as const;
   }
   // One row per account even when both names match. Use ICU independently
   // of the database locale. Uppercasing after lowercasing unifies σ and ς.
@@ -116,7 +116,7 @@ async function searchAccounts(db: PoolClient, issuer: string, body: Record<strin
   const matches = rows.slice(0, matchLimit).map(row => ({
     iss: issuer, sub: row.sub, username: row.username, display_name: eligibleDisplayName(row.display_name),
   }));
-  return { matches, refine: rows.length > matchLimit };
+  return { disclosure: { matches, refine: rows.length > matchLimit } };
 }
 
 async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
@@ -124,21 +124,22 @@ async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
   const sub = uuid(body.sub);
   if (!sub || sub !== body.sub || typeof body.iss !== "string" || !URL.canParse(body.iss) ||
       body.region === "" || Object.keys(body).some(key =>
-        !["actor_access_token", "iss", "sub", "country", "region"].includes(key))) return 422;
+        !["actor_access_token", "iss", "sub", "country", "region"].includes(key))) return 422 as const;
   // Keep the validated subdivision current through the disclosure, even during an ISO import.
   await db.query("SELECT pg_advisory_xact_lock_shared(hashtext('login.import-places'))");
   const place = await new Places(db).validate(body.country, body.region);
-  if (!place.valid || !place.country) return 422;
-  if (body.iss !== issuer) return 404;
+  if (!place.valid || !place.country) return 422 as const;
+  if (body.iss !== issuer) return 404 as const;
   const geography: Geography = place.region
     ? { scope: "region", country: place.country, region: place.region }
     : { scope: "country", country: place.country };
   const { rows: [target] } = await db.query<{ sub: string }>(
     "SELECT account_id AS sub FROM global_accounts WHERE account_id = $1 FOR SHARE", [sub]);
-  if (!target) return 404;
-  const audit = await db.query(`
+  if (!target) return 404 as const;
+  const audit = await db.query<{ recorded: string; writer: string }>(`
     INSERT INTO partner_inspection_audit (client_id, actor, target, country, region, outcome)
     VALUES ($1, $2, $3, $4, $5, 'success')
+    RETURNING statement_timestamp()::text AS recorded, pg_current_xact_id()::xid AS writer
   `, [clientId, actor, target.sub, place.country, place.region]);
   if (audit.rowCount !== 1) throw Error("Inspection audit unavailable");
   // Finish even deferred audit checks before taking the final authorization locks.
@@ -146,7 +147,8 @@ async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
   // As in delegated review, the view lock also covers Operator CLI changes to the base table.
   await db.query("LOCK TABLE web_site_grants IN SHARE MODE");
   const grants = await grantsForSite(db, target.sub, site);
-  return { iss: issuer, sub: target.sub, site_grants: grants.filter(grant => coversGeography(grant, geography)) };
+  const site_grants = grants.filter(grant => coversGeography(grant, geography));
+  return { disclosure: { iss: issuer, sub: target.sub, site_grants }, receipt: audit.rows[0] };
 }
 
 export function partnerLookup(issuer: Provider, pool: Pool) {
@@ -197,13 +199,21 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
             live.grant.isExpired || live.token.isExpired) throw new LostAuthorization();
         return { data, live };
       });
-      if (result.live.token.isExpired || result.live.grant.isExpired) return unauthorized(response);
+      if (result.live.token.isExpired || result.live.grant.isExpired) {
+        // COMMIT can itself wait after our last check under lock. Withdraw
+        // just this success, even for identical simultaneous inspections.
+        if (typeof result.data === "object" && "receipt" in result.data) {
+          const { recorded, writer } = result.data.receipt;
+          await pool.query("SELECT cancel_partner_inspection($1, $2)", [recorded, writer]);
+        }
+        return unauthorized(response);
+      }
       if (result.data === 422) return invalidRequest(response);
       if (result.data === 404) {
         response.status(404).json({ error: "account_not_found" });
         return;
       }
-      response.json(result.data);
+      response.json(result.data.disclosure);
     });
   }
   const lookupFailure: ErrorRequestHandler = (error, _request, response, _next) => {

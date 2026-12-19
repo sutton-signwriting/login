@@ -18,6 +18,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON oidc_objects, oidc_session_bindings, oid
 GRANT SELECT, INSERT, UPDATE, DELETE ON partner_lookup_limits TO :"web_role";
 GRANT SELECT, INSERT, UPDATE (requests) ON partner_search_metrics TO :"web_role";
 GRANT INSERT ON partner_inspection_audit TO :"web_role";
+GRANT EXECUTE ON FUNCTION cancel_partner_inspection(timestamptz, xid) TO :"web_role";
 GRANT EXECUTE ON FUNCTION expire_partner_inspections() TO :"web_role";
 GRANT INSERT ON oidc_logout_audit TO :"web_role";
 
