@@ -7,6 +7,20 @@ CREATE TABLE IF NOT EXISTS oidc_registered_sites (
 
 ALTER TABLE oidc_registered_sites ADD COLUMN IF NOT EXISTS claim_issuer text;
 
+CREATE TABLE IF NOT EXISTS partner_search_metrics (
+  status smallint PRIMARY KEY,
+  requests bigint NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS partner_lookup_limits (
+  dimension text NOT NULL CHECK (dimension IN ('actor', 'partner')),
+  key_hash bytea NOT NULL,
+  requests integer NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (dimension, key_hash)
+);
+CREATE INDEX IF NOT EXISTS partner_lookup_expiry ON partner_lookup_limits (expires_at);
+
 CREATE TABLE IF NOT EXISTS oidc_objects (
   model text NOT NULL,
   id text NOT NULL,

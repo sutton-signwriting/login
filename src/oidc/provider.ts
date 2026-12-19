@@ -39,6 +39,7 @@ interface Registration {
   postLogoutUri: string;
   backchannelLogoutUri: string;
   allowRenewal?: boolean;
+  allowPartnerLookup?: boolean;
   receiveClaims?: boolean;
 }
 
@@ -55,16 +56,22 @@ function readIssuerFile(path: string, origin: string): IssuerFile {
   }
   if (!Array.isArray(file.cookieKeys) || !file.cookieKeys.length ||
     !file.cookieKeys.every(key => typeof key === "string" && key.length >= 32)) throw Error("Configure issuer cookie keys.");
-  const staging = new URL(origin).hostname.replace(/\.$/, "") === stagingHost;
+  const host = new URL(origin).hostname.replace(/\.$/, "");
+  const staging = host === stagingHost;
   for (const client of file.clients) {
-    if (staging && [client.redirectUri, client.postLogoutUri].some(uri =>
+    const destinations = [client.redirectUri, client.postLogoutUri];
+    if (client.allowPartnerLookup === true && host === "login.signwriting.org" &&
+        (stagingPartnerOrigin(client.site) || destinations.some(uri => new URL(uri).origin !== "https://" + client.site))) {
+      throw Error("Invalid production lookup partner.");
+    }
+    if (staging && destinations.some(uri =>
       new URL(uri).origin !== stagingPartnerOrigin(client.site))) throw Error("Invalid staging partner.");
     const logout = new URL(client.backchannelLogoutUri);
     if (logout.hostname !== "127.0.0.1" || !["http:", "https:"].includes(logout.protocol) ||
         logout.username || logout.password || logout.hash) throw Error("Invalid loopback logout URI.");
     client.backchannelLogoutUri = logout.href;
     if (!client.id || client.id === grantManagementClient || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
-      ![client.redirectUri, client.postLogoutUri].every(uri => new URL(uri).protocol === "https:")) {
+      !destinations.every(uri => new URL(uri).protocol === "https:")) {
       throw Error("Invalid OIDC partner registration.");
     }
   }
@@ -124,6 +131,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     jwks, adapter: name => postgresAdapter(pool, name),
     clients: [...clients.map(client => ({
       client_id: client.id, client_secret: client.secret, require_auth_time: true, site: client.site,
+      allowPartnerLookup: client.allowPartnerLookup === true,
       grant_types: client.allowRenewal === true ? ["authorization_code", "refresh_token"] : ["authorization_code"],
       backchannel_logout_uri: client.backchannelLogoutUri, backchannel_logout_session_required: true,
       redirect_uris: [client.redirectUri], post_logout_redirect_uris: [client.postLogoutUri],
@@ -134,7 +142,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
       scope: "openid", default_max_age: recentAuthenticationAge,
       redirect_uris: adminRedirectUris(origin),
     }],
-    extraClientMetadata: { properties: ["site"] },
+    extraClientMetadata: { properties: ["site", "allowPartnerLookup"] },
     cookies: { keys: cookieKeys, long: { secure: true, signed: true }, short: { secure: true, signed: true } },
     clientAuthMethods: ["client_secret_basic"],
     responseTypes: ["code", "none"],

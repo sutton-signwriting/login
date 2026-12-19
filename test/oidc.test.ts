@@ -44,6 +44,7 @@ interface IssuerOptions {
   host?: string;
   clock?: number;
   allowRenewal?: boolean;
+  allowPartnerLookup?: boolean;
   second?: FixturePartner;
   restrictedWebRole?: boolean;
   gated?: boolean;
@@ -51,9 +52,11 @@ interface IssuerOptions {
 }
 
 async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner,
-  { site = "partner.example.test", host = "127.0.0.1", clock, allowRenewal = false, second, restrictedWebRole = false, gated = false, claimReceiverCert }: IssuerOptions = {}) {
+  { site = "partner.example.test", host = "127.0.0.1", clock, allowRenewal = false, allowPartnerLookup, second, restrictedWebRole = false, gated = false, claimReceiverCert }: IssuerOptions = {}) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
+  let sibling: Awaited<ReturnType<typeof start>> | undefined;
+  t.after(() => sibling?.stop());
   const { config, start: startDatabase, stop: stopDatabase, psql } = await testPostgres(t);
   const pool = new Pool(config);
   await pool.query(await readFile("db/accounts.sql", "utf8"));
@@ -79,12 +82,12 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   const secondSecret = secret();
   const file = join(root, "oidc.json");
   const issuerSettings = { jwks: { keys: [jwk] }, cookieKeys: [secret()],
-    clients: [{ id: "partner", allowRenewal, receiveClaims: !!claimReceiverCert, secret: clientSecret, site,
+    clients: [{ id: "partner", allowRenewal, allowPartnerLookup, receiveClaims: !!claimReceiverCert, secret: clientSecret, site,
       redirectUri: partner.origin + "/callback", backchannelLogoutUri: partner.backchannelLogoutUri, postLogoutUri: partner.origin + "/signed-out" }, ...(second ? [{ id: "second", secret: secondSecret,
       site: "second.example.test", redirectUri: second.origin + "/callback", backchannelLogoutUri: second.backchannelLogoutUri, postLogoutUri: second.origin + "/signed-out" }] : [])] };
   await writeFile(file, JSON.stringify(issuerSettings), { mode: 0o600 });
 
-  let upstream: string;
+  let requests = 0;
   const issued: string[] = [];
   const mail: { to: string; text: string }[] = [];
   let logs = "";
@@ -97,6 +100,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
       }
       res.setHeader("x-robots-tag", "noindex");
     }
+    const upstream = sibling && requests++ % 2 ? sibling.upstream : server.upstream;
     const proxy = proxyRequest(new URL(req.url!, upstream), {
       method: req.method, headers: { ...req.headers, "x-forwarded-proto": "https" },
     }, reply => {
@@ -122,9 +126,9 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
         PGHOST: config.host, PGPORT: String(config.port), PGDATABASE: config.database,
         PGUSER: restrictedWebRole ? "login_web" : config.user },
     }, chunk => { logs += chunk; });
-    upstream = "http://127.0.0.1:" + port;
     child.on("message", (message: number | typeof mail[number]) => { if (typeof message === "object") mail.push(message); });
     return {
+      upstream: "http://127.0.0.1:" + port,
       async setTime(now: number) {
         const acknowledged = once(child, "message");
         child.send(now);
@@ -145,8 +149,9 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
     await writeFile(file, JSON.stringify({ ...issuerSettings, jwks: { keys } }));
     await restart();
   }
-  return { origin, mail, jwk, clientSecret, secondSecret, request, certFile, issued, logs: () => logs, database: config,
-    startDatabase, stopDatabase, configureKeys, disableClaimReceiver, setTime: (now: number) => server.setTime(now), restart };
+  return { origin, mail, jwk, clientSecret, secondSecret, request, certFile, issued, get upstream() { return server.upstream; }, logs: () => logs, database: config,
+    startDatabase, stopDatabase, configureKeys, disableClaimReceiver, async addWorker() { sibling = await start(); },
+    async setTime(now: number) { await Promise.all([server.setTime(now), sibling?.setTime(now)]); }, restart };
 }
 
 async function enterCredentials(page: Page, address = email, passphrase = password) {
@@ -2273,18 +2278,23 @@ test("a remembered partner session accepts fresh authentication after the issuer
 
 async function readBlockedQueue(db: Pool, page: Page, url: string,
   block: (lock: PoolClient) => Promise<unknown>, whileBlocked?: () => Promise<void>, form?: Record<string, string>) {
+  return blockedRequest(db, block, () => form ? page.request.post(url, { form }) : page.request.get(url), whileBlocked);
+}
+
+async function blockedRequest<T>(db: Pool, block: (lock: PoolClient) => Promise<unknown>,
+  request: () => Promise<T>, whileBlocked?: () => Promise<void>) {
   const lock = await db.connect();
   try {
     await lock.query("BEGIN");
     await block(lock);
     const { rows: [{ pid }] } = await lock.query("SELECT pg_backend_pid() AS pid");
-    const queued = form ? page.request.post(url, { form }) : page.request.get(url);
+    const queued = request();
     await until(async () => {
       const { rows: [{ waiting }] } = await db.query(`SELECT EXISTS (
         SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
       ) AS waiting`, [pid]);
       return waiting;
-    }, "The private queue read did not wait for the concurrent transaction");
+    }, "The request did not wait for the concurrent transaction");
     await whileBlocked?.();
     await lock.query("COMMIT");
     return queued;
@@ -3007,7 +3017,7 @@ test("the staging issuer accepts only test sites with matching test destinations
     backchannelLogoutUri: "http://127.0.0.1:3002/logout" };
   const smoke = { ...client, site: "smoke.example.test", redirectUri: "https://login-test.signwriting.org/__smoke/callback",
     postLogoutUri: "https://login-test.signwriting.org/signed-out" };
-  const register = (...clients: (typeof client & { receiveClaims?: boolean })[]) =>
+  const register = (...clients: (typeof client & { receiveClaims?: boolean; allowPartnerLookup?: boolean })[]) =>
     writeFile(file, JSON.stringify({ jwks, cookieKeys: [secret()], clients }), { mode: 0o600 });
   for (const valid of [client, smoke]) {
     await register(valid);
@@ -3019,6 +3029,17 @@ test("the staging issuer accepts only test sites with matching test destinations
     assert.throws(configure, /Could not configure OIDC/);
   }
   const production = "https://login.signwriting.org";
+  const lookup = { ...client, allowPartnerLookup: true };
+  await register(lookup);
+  assert.doesNotThrow(configure);
+  assert.throws(() => configure(production), /Could not configure OIDC/);
+  const approved = { ...lookup, site: "www.signpuddle.org", redirectUri: "https://www.signpuddle.org/callback",
+    postLogoutUri: "https://www.signpuddle.org/logout" };
+  await register(approved);
+  assert.doesNotThrow(() => configure(production));
+  assert.throws(configure, /Could not configure OIDC/);
+  await register({ ...approved, site: "signpuddle.org" });
+  assert.throws(() => configure(production), /Could not configure OIDC/);
   const paired = { ...client, receiveClaims: true };
   await register(paired);
   assert.ok(configure().deliverClaim);
@@ -4044,3 +4065,254 @@ for (const order of [["Manager", "Admin"], ["Admin", "Manager"]]) {
     assert.equal((await db.query("SELECT FROM site_grants")).rowCount, 0);
   });
 }
+
+const searchPath = "/api/v1/partner/accounts/search";
+const targetSubject = "302c98cb-d61f-45dd-9e8e-3b071acba39a";
+
+function basic(client: string, credential: string) {
+  return "Basic " + Buffer.from(client + ":" + credential).toString("base64");
+}
+
+async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
+  const partner = await testPartner(t);
+  const issuer = await issuerFixture(t, partner, { allowPartnerLookup: true, restrictedWebRole: true, ...options });
+  const config = await partner.register("login", issuer);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await db.query(`INSERT INTO global_accounts
+    (account_id, verified_email, preferred_locale, username, display_name, share_display_name)
+    VALUES ($1, 'private@example.test', 'fr', 'new_writer', 'New Writer', true)`, [targetSubject]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await page.goto(partner.origin + "/start/login" + (options.allowRenewal ? "?renew=yes" : ""));
+  await signInAndConsent(page);
+  const [{ accessToken }] = await partner.storedSessions();
+  const credentials = basic("partner", issuer.clientSecret);
+  const body = { actor_access_token: accessToken, query: "  @New_WRITER  " };
+  function search(input: unknown = body, authorization = credentials, path = searchPath) {
+    return issuer.request(path, { method: "POST", body: JSON.stringify(input),
+      headers: { "content-type": "application/json", ...(authorization && { authorization }) } });
+  }
+  return { partner, issuer, config, db, page, browser, body, credentials, search };
+}
+
+test("Partner Lookup finds a new writer by exact active Community Handle without changing UserInfo or access", async t => {
+  const { issuer, config, db, body, search } = await lookupFixture(t);
+  const state = async () => ({
+    accounts: (await db.query("SELECT * FROM global_accounts ORDER BY account_id")).rows,
+    grants: (await db.query("SELECT * FROM site_grants")).rows,
+  });
+  const before = await state();
+  const result = await search();
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await result.json(), { matches: [
+    { iss: issuer.origin, sub: targetSubject, display_name: "New Writer", username: "new_writer" },
+  ], refine: false });
+  const info = await issuer.request(config.serverMetadata().userinfo_endpoint!, {
+    headers: { authorization: "Bearer " + body.actor_access_token },
+  });
+  assert.deepEqual(await info.json(), { sub: subject, locale: "en", site_grants: [] });
+  assert.deepEqual(await state(), before);
+});
+
+async function lookupError(result: Response, status: number) {
+  assert.equal(result.status, status);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await result.json(), { error: {
+    401: "invalid_credentials", 403: "forbidden", 422: "invalid_request",
+    429: "rate_limited", 503: "unavailable",
+  }[status] });
+}
+
+test("Partner Lookup authenticates both credentials from one explicitly approved registration", async t => {
+  const second = await testPartner(t);
+  const { issuer, page, search, body, config } = await lookupFixture(t, { second });
+  await second.register("login", { ...issuer, clientSecret: issuer.secondSecret }, "second", "second.example.test");
+  await page.goto(second.origin + "/start/login");
+  await page.getByRole("button", { name: "Continue to second.example.test" }).click();
+  const [session] = await second.storedSessions();
+  const other = { ...body, actor_access_token: session.accessToken };
+  const disabled = basic("second", issuer.secondSecret);
+  await lookupError(await search(body, ""), 401);
+  await lookupError(await search(body, basic("partner", issuer.secondSecret)), 401);
+  await lookupError(await search(body, "Basic ***"), 401);
+  await lookupError(await search({ query: body.query }), 401);
+  await lookupError(await search({ ...body, actor_access_token: secret() }), 401);
+  await lookupError(await search(other), 401);
+  await lookupError(await search(body, disabled), 401);
+  await lookupError(await search(other, disabled), 403);
+  assert.equal((await search()).status, 200);
+  await oidc.tokenRevocation(config, body.actor_access_token);
+  await lookupError(await search(), 401);
+});
+
+test("Partner Lookup excludes private and email-bearing names, inactive reservations and legacy-only names", async t => {
+  const { issuer, search, db, body } = await lookupFixture(t);
+  const query = async (value: string, hit = false) => {
+    const response = await search({ ...body, query: value });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { matches: hit ? [
+      { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: null },
+    ] : [], refine: false });
+  };
+  await db.query("UPDATE global_accounts SET share_display_name = false WHERE account_id = $1", [targetSubject]);
+  await query("@new_writer", true);
+  await db.query(`UPDATE global_accounts SET share_display_name = true,
+    display_name = 'Writer <private+tag@example.test>' WHERE account_id = $1`, [targetSubject]);
+  await query("@new_writer", true);
+  await query("@new");
+  await query("@unrelated");
+  await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'New_Writer'), ('sp20', 'OldAlias')");
+  await db.query(`INSERT INTO legacy_identities (account_id, source, legacy_username, protected_handle)
+    VALUES ($1, 'sp20', 'New_Writer', 'new_writer'), ($1, 'sp20', 'OldAlias', null)`, [targetSubject]);
+  await db.query("UPDATE global_accounts SET username = NULL WHERE account_id = $1", [targetSubject]);
+  await query("@new_writer");
+  await query("@OldAlias");
+});
+
+test("Partner Lookup rejects invalid JSON, email queries and caller-supplied authority without echoing them", async t => {
+  const { issuer, body, credentials, search } = await lookupFixture(t);
+  const insecure = await fetch(issuer.upstream + searchPath, { method: "POST" });
+  assert.equal(insecure.status, 400);
+  assert.equal(insecure.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await insecure.json(), { error: "invalid_request" });
+  for (const query of ["new_writer", " ", "@", "@a", "@x@y.test", "private@example.test", "@".padEnd(81, "x"), null, [body.query]]) {
+    await lookupError(await search({ ...body, query }), 422);
+  }
+  for (const override of [{ site: "partner.example.test" }, { actor: subject }, { sub: subject }]) {
+    await lookupError(await search({ ...body, ...override }), 422);
+  }
+  await lookupError(await search(body, credentials, searchPath + "?site=other.test"), 422);
+  await lookupError(await issuer.request(searchPath, { method: "POST", body: '{"broken": "private@example.test"',
+    headers: { "content-type": "application/json", authorization: credentials } }), 422);
+  await lookupError(await issuer.request(searchPath, { method: "POST", body: JSON.stringify(body),
+    headers: { authorization: credentials } }), 422);
+  for (const value of [issuer.clientSecret, credentials, body.actor_access_token, "actor_access_token", "private@example.test", "New_WRITER"]) {
+    assert.ok(!issuer.logs().includes(value));
+  }
+});
+
+for (const loss of ["revocation", "expiry"]) {
+  test("Partner Lookup withholds results after actor token " + loss + " while waiting", async t => {
+    const clock = Math.floor(Date.now() / 1000) * 1000;
+    const { issuer, search, body, config, db } = await lookupFixture(t, { clock });
+    assert.equal((await search()).status, 200);
+    const result = await blockedRequest(db, lock => lock.query("LOCK TABLE global_accounts IN ACCESS EXCLUSIVE MODE"),
+      search, async () => {
+        if (loss === "revocation") await oidc.tokenRevocation(config, body.actor_access_token);
+        else await issuer.setTime(clock + 600_000);
+      });
+    await lookupError(result, 401);
+    await lookupError(await search(), 401);
+  });
+}
+
+async function raceForLastLookup(search: () => Promise<Response>, seconds: string) {
+  const responses = await Promise.all([search(), search(), search(), search()]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [200, 429, 429, 429]);
+  for (const response of responses.filter(response => response.status === 429)) {
+    assert.equal(response.headers.get("retry-after"), seconds);
+    await lookupError(response, 429);
+  }
+}
+
+test("Partner Lookup shares the actor limit across workers, invalid queries, misses and token renewal", async t => {
+  const clock = Date.now();
+  const { issuer, search, config, body } = await lookupFixture(t, { clock, allowRenewal: true });
+  await issuer.addWorker();
+  await lookupError(await search({ ...body, query: "invalid@example.test" }), 422);
+  for (let i = 0; i < 28; i++) {
+    const miss = await search({ ...body, query: "@missing" });
+    assert.equal(miss.status, 200);
+    assert.deepEqual(await miss.json(), { matches: [], refine: false });
+  }
+  await issuer.setTime(clock + 12_500);
+  const renewed = await oidc.refreshTokenGrant(config, issuer.issued[0]);
+  assert.notEqual(renewed.access_token, body.actor_access_token);
+  const retry = () => search({ ...body, actor_access_token: renewed.access_token });
+  await raceForLastLookup(retry, "48");
+  await issuer.setTime(clock + 59_999);
+  const limited = await retry();
+  await lookupError(limited, 429);
+  assert.equal(limited.headers.get("retry-after"), "1");
+  await issuer.setTime(clock + 60_000);
+  assert.equal((await retry()).status, 200);
+});
+
+test("Partner Lookup shares the partner limit across actors and workers and expires unused counters", async t => {
+  const clock = Date.now();
+  const { partner, issuer, db, browser, search, body } = await lookupFixture(t, { clock });
+  await issuer.addWorker();
+  await db.query(`WITH actors AS (
+    INSERT INTO global_accounts (verified_email, preferred_locale, profile_completed)
+    SELECT 'actor' || n || '@example.test', 'en', true FROM generate_series(1, 10) n RETURNING account_id
+  ) INSERT INTO account_passwords SELECT actors.account_id, p.password_hash
+    FROM actors CROSS JOIN account_passwords p WHERE p.account_id = $1`, [subject]);
+  for (let n = 1; n <= 10; n++) {
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    await page.goto(partner.origin + "/start/login");
+    await enterCredentials(page, "actor" + n + "@example.test");
+    await page.getByRole("button", { name: "Continue to partner.example.test" }).click();
+    assert.equal(page.url(), partner.origin + "/account");
+    await page.close();
+  }
+  const sessions = await partner.storedSessions();
+  assert.equal(new Set(sessions.map(session => session.sub)).size, 11);
+  const inputs = sessions.map(session => ({ ...body, actor_access_token: session.accessToken }));
+  for (let count = 0; count < 299; count += 10) {
+    const responses = await Promise.all(inputs.slice(0, Math.min(10, 299 - count)).map(input => search(input)));
+    for (const response of responses) assert.equal(response.status, 200);
+  }
+  await issuer.setTime(clock + 37_000);
+  await raceForLastLookup(() => search(inputs[10]), "23");
+  await issuer.setTime(clock + 60_000);
+  assert.equal((await search(inputs[0])).status, 200);
+  const stale = await db.query("SELECT FROM partner_lookup_limits WHERE expires_at <= $1", [new Date(clock + 60_000)]);
+  assert.equal(stale.rowCount, 0);
+});
+
+test("Partner Lookup fails closed without quota storage and records only aggregate search outcomes", async t => {
+  const { db, issuer, credentials, body, search } = await lookupFixture(t);
+  await db.query("REVOKE INSERT ON partner_lookup_limits FROM login_web");
+  await lookupError(await search(), 503);
+  await db.query("GRANT INSERT ON partner_lookup_limits TO login_web");
+  assert.equal((await search()).status, 200);
+  assert.equal((await search({ ...body, query: "@missing" })).status, 200);
+  await lookupError(await search({ ...body, query: "secret@example.test" }), 422);
+  await lookupError(await search(body, "Basic broken"), 401);
+  await until(async () => {
+    const metrics = await db.query("SELECT * FROM partner_search_metrics ORDER BY status");
+    if (metrics.rows.length < 4) return false;
+    assert.deepEqual(metrics.rows, [
+      { status: 200, requests: "2" }, { status: 401, requests: "1" },
+      { status: 422, requests: "1" }, { status: 503, requests: "1" },
+    ]);
+    return true;
+  }, "Expected aggregate status counts");
+  for (const value of [body.actor_access_token, credentials, issuer.clientSecret, "actor_access_token",
+    "@missing", "New_WRITER", "New Writer", "secret@example.test", subject, targetSubject]) {
+    assert.ok(!issuer.logs().includes(value));
+  }
+});
+
+test("Partner Lookup rejects another issuer's token for the same client ID and Account UUID", async t => {
+  const { partner, page, search, issuer } = await lookupFixture(t);
+  const other = await issuerFixture(t, partner, { host: "127.0.0.2", allowRenewal: true });
+  await partner.register("other", other);
+  await page.goto(partner.origin + "/start/other?renew=yes");
+  await signInAndConsent(page);
+  const sessions = await partner.storedSessions();
+  const foreign = sessions.find(session => session.issuer === other.origin)!;
+  assert.equal(foreign.sub, subject);
+  assert.ok(other.issued.length);
+  const input = { actor_access_token: foreign.accessToken, query: "@new_writer" };
+  await lookupError(await search(input), 401);
+  await lookupError(await other.request(searchPath, {
+    method: "POST", body: JSON.stringify(input),
+    headers: { "content-type": "application/json", authorization: basic("partner", other.clientSecret) },
+  }), 403);
+  assert.notEqual(issuer.clientSecret, other.clientSecret);
+});

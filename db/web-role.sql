@@ -15,6 +15,8 @@ GRANT INSERT (account_id, claimed_email, contact_email),
 
 GRANT SELECT, INSERT, UPDATE ON oidc_registered_sites TO :"web_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON oidc_objects, oidc_session_bindings, oidc_logout_deliveries TO :"web_role";
+GRANT SELECT, INSERT, UPDATE, DELETE ON partner_lookup_limits TO :"web_role";
+GRANT SELECT, INSERT, UPDATE (requests) ON partner_search_metrics TO :"web_role";
 GRANT INSERT ON oidc_logout_audit TO :"web_role";
 
 REVOKE ALL ON site_grants, web_site_grants, site_grant_audit, operator_audit FROM :"web_role";

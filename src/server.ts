@@ -1,3 +1,4 @@
+import { partnerLookup } from "./oidc/partner-lookup.js";
 import { LegacyReviews } from "./accounts/legacy-reviews.js";
 import { EmailChangeNotices } from "./accounts/email-change-notices.js";
 import { createIssuer } from "./oidc/provider.js";
@@ -76,11 +77,17 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   if (issuer) {
     const host = new URL(issuer.issuer).host;
     app.use((request, response, next) => {
-      if (request.headers.host !== host || !request.secure) return response.sendStatus(400);
+      if (request.headers.host !== host || !request.secure) {
+        if (request.path.toLowerCase().startsWith("/api/v1/partner/")) {
+          return response.set("Cache-Control", "no-store").status(400).json({ error: "invalid_request" });
+        }
+        return response.sendStatus(400);
+      }
       // Koa builds endpoint URLs from the request, including the forwarded host.
       request.headers["x-forwarded-host"] = host;
       next();
     });
+    app.use(partnerLookup(issuer, pool));
   }
   const telemetryFile = process.env.LOGIN_TELEMETRY_FILE;
   if (telemetryFile) app.use(activityTelemetry(pool, telemetryFile));
