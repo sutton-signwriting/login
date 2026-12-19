@@ -3,7 +3,7 @@ import { inProviderTransaction } from "./token-transaction.js";
 import { digest } from "../accounts/proofs.js";
 import { handleError } from "../accounts/handles.js";
 import { validDisplayName } from "../accounts/profiles.js";
-import type Provider from "oidc-provider";
+import type { AccessToken, Provider } from "oidc-provider";
 import { uuid } from "../web/form-protection.js";
 import { Places } from "../places/reference.js";
 import { coversGeography, grantsForSite, type Geography } from "../site-grants.js";
@@ -119,8 +119,11 @@ async function searchAccounts(db: PoolClient, issuer: string, body: Record<strin
   return { disclosure: { matches, refine: rows.length > matchLimit } };
 }
 
-async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
-  { issuer, clientId, site, actor }: { issuer: string; clientId: string; site: string; actor: string }) {
+type LookupAuthorization = { clientId: string; site: string; token: AccessToken };
+type InspectionReceipt = { recorded: string; writer: string };
+
+async function inspectGrants(db: PoolClient, issuer: string, body: Record<string, unknown>,
+  { clientId, site, token }: LookupAuthorization) {
   const sub = uuid(body.sub);
   if (!sub || sub !== body.sub || typeof body.iss !== "string" || !URL.canParse(body.iss) ||
       body.region === "" || Object.keys(body).some(key =>
@@ -136,11 +139,11 @@ async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
   const { rows: [target] } = await db.query<{ sub: string }>(
     "SELECT account_id AS sub FROM global_accounts WHERE account_id = $1 FOR SHARE", [sub]);
   if (!target) return 404 as const;
-  const audit = await db.query<{ recorded: string; writer: string }>(`
+  const audit = await db.query<InspectionReceipt>(`
     INSERT INTO partner_inspection_audit (client_id, actor, target, country, region, outcome)
     VALUES ($1, $2, $3, $4, $5, 'success')
     RETURNING statement_timestamp()::text AS recorded, pg_current_xact_id()::xid AS writer
-  `, [clientId, actor, target.sub, place.country, place.region]);
+  `, [clientId, token.accountId, target.sub, place.country, place.region]);
   if (audit.rowCount !== 1) throw Error("Inspection audit unavailable");
   // Finish even deferred audit checks before taking the final authorization locks.
   await db.query("SET CONSTRAINTS ALL IMMEDIATE");
@@ -149,6 +152,39 @@ async function inspectGrants(db: PoolClient, body: Record<string, unknown>,
   const grants = await grantsForSite(db, target.sub, site);
   const site_grants = grants.filter(grant => coversGeography(grant, geography));
   return { disclosure: { iss: issuer, sub: target.sub, site_grants }, receipt: audit.rows[0] };
+}
+
+async function authorizedLookup(pool: Pool, issuer: Provider, operation: string, body: Record<string, unknown>,
+  authorization: LookupAuthorization) {
+  const { clientId, token } = authorization;
+  let receipt: InspectionReceipt | undefined;
+  try {
+    const result = await inProviderTransaction(pool, async db => {
+      const data = operation === "search"
+        ? await searchAccounts(db, issuer.issuer, body)
+        : await inspectGrants(db, issuer.issuer, body, authorization);
+      // Lock the grant before the token, as in revocation, which may leave the grant intact.
+      const locked = await db.query(`
+        SELECT model FROM oidc_objects
+        WHERE (model = 'Grant' AND id = $1) OR (model = 'AccessToken' AND id = $2)
+        ORDER BY model DESC FOR SHARE
+      `, [token.grantId, token.jti]);
+      if (locked.rowCount !== 2) throw new LostAuthorization();
+      const live = await liveActor(issuer, clientId, token.jti);
+      if (!live || live.token.accountId !== token.accountId || live.token.grantId !== token.grantId ||
+          live.grant.isExpired || live.token.isExpired) throw new LostAuthorization();
+      // Keep the receipt even if the server commits but its acknowledgement times out.
+      if (typeof data === "object" && "receipt" in data) receipt = data.receipt;
+      return { data, live };
+    });
+    if (result.live.token.isExpired || result.live.grant.isExpired) throw new LostAuthorization();
+    return result.data;
+  } catch (error) {
+    if (receipt) {
+      await pool.query("SELECT cancel_partner_inspection($1, $2)", [receipt.recorded, receipt.writer]);
+    }
+    throw error;
+  }
 }
 
 export function partnerLookup(issuer: Provider, pool: Pool) {
@@ -170,7 +206,7 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
       const client = await authenticateClient(issuer, request.get("authorization"));
       const actor = client && await liveActor(issuer, client.clientId, request.body?.actor_access_token);
       if (!client || !actor) return unauthorized(response);
-      if (client.allowPartnerLookup !== true || !client.site) {
+      if (client.allowPartnerLookup !== true || typeof client.site !== "string" || !client.site) {
         response.status(403).json({ error: "forbidden" });
         return;
       }
@@ -180,40 +216,15 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
         return;
       }
       if (request.originalUrl.includes("?")) return invalidRequest(response);
-      const result = await inProviderTransaction(pool, async db => {
-        const { token } = actor;
-        const data = operation === "search"
-          ? await searchAccounts(db, issuer.issuer, request.body)
-          : await inspectGrants(db, request.body, {
-            issuer: issuer.issuer, clientId: client.clientId, site: client.site as string, actor: token.accountId,
-          });
-        // Lock the grant before the token, as in revocation, which may leave the grant intact.
-        const locked = await db.query(`
-          SELECT model FROM oidc_objects
-          WHERE (model = 'Grant' AND id = $1) OR (model = 'AccessToken' AND id = $2)
-          ORDER BY model DESC FOR SHARE
-        `, [token.grantId, token.jti]);
-        if (locked.rowCount !== 2) throw new LostAuthorization();
-        const live = await liveActor(issuer, client.clientId, token.jti);
-        if (!live || live.token.accountId !== token.accountId || live.token.grantId !== token.grantId ||
-            live.grant.isExpired || live.token.isExpired) throw new LostAuthorization();
-        return { data, live };
+      const data = await authorizedLookup(pool, issuer, operation, request.body, {
+        clientId: client.clientId, site: client.site, token: actor.token,
       });
-      if (result.live.token.isExpired || result.live.grant.isExpired) {
-        // COMMIT can itself wait after our last check under lock. Withdraw
-        // just this success, even for identical simultaneous inspections.
-        if (typeof result.data === "object" && "receipt" in result.data) {
-          const { recorded, writer } = result.data.receipt;
-          await pool.query("SELECT cancel_partner_inspection($1, $2)", [recorded, writer]);
-        }
-        return unauthorized(response);
-      }
-      if (result.data === 422) return invalidRequest(response);
-      if (result.data === 404) {
+      if (data === 422) return invalidRequest(response);
+      if (data === 404) {
         response.status(404).json({ error: "account_not_found" });
         return;
       }
-      response.json(result.data.disclosure);
+      response.json(data.disclosure);
     });
   }
   const lookupFailure: ErrorRequestHandler = (error, _request, response, _next) => {

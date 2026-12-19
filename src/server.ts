@@ -106,11 +106,12 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   async function expireInspections() {
     // Keep cleanup running if OIDC is later disabled. Account-only installations
     // may never have installed the issuer schema.
+    if (!issuer) {
+      const installed = await pool.query("SELECT WHERE to_regprocedure('expire_partner_inspections()') IS NOT NULL")
+        .catch(() => undefined);
+      if (!installed?.rowCount) return;
+    }
     try {
-      if (!issuer) {
-        const installed = await pool.query("SELECT WHERE to_regprocedure('expire_partner_inspections()') IS NOT NULL");
-        if (!installed.rowCount) return;
-      }
       await pool.query("SELECT expire_partner_inspections()");
     } catch {
       console.error("Inspection cleanup unavailable.");
