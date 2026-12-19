@@ -57,11 +57,12 @@ function verifiedMatches(data: unknown, issuer: string, query: string) {
   }
   const handleOnly = query.startsWith("@");
   const handle = (handleOnly ? query.slice(1) : query).toLowerCase();
-  const seen = new Set<string>();
+  const subjects = new Set<string>();
+  const handles = new Set<string>();
   const matches = data.matches.map((match: unknown) => {
     if (!fieldsAre(match, ["iss", "sub", "username", "display_name"])) throw new LookupFailure(503);
     const { iss, sub, username, display_name } = match;
-    if (iss !== issuer || typeof sub !== "string" || uuid(sub) !== sub || seen.has(sub) ||
+    if (iss !== issuer || typeof sub !== "string" || uuid(sub) !== sub || subjects.has(sub) ||
         (username === null && display_name === null) ||
         (username !== null && (typeof username !== "string" || handleError(username))) ||
         (display_name !== null && (typeof display_name !== "string" || !validDisplayName(display_name) ||
@@ -69,7 +70,12 @@ function verifiedMatches(data: unknown, issuer: string, query: string) {
     if (username !== handle && (handleOnly || display_name?.toLowerCase().toUpperCase() !== handle.toUpperCase())) {
       throw new LookupFailure(503);
     }
-    seen.add(sub);
+    subjects.add(sub);
+    if (username !== null) {
+      const active = username.toLowerCase();
+      if (handles.has(active)) throw new LookupFailure(503);
+      handles.add(active);
+    }
     return { iss, sub, username, display_name };
   });
   return { matches, refine: data.refine };

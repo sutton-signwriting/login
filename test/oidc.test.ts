@@ -5013,6 +5013,8 @@ test("Partner Lookup handoff rejects malformed, foreign and substituted results 
   assert.equal((await valid.json()).matches[0].display_name, "Writer:@new_writer");
   await setDisplayName("New Writer");
   const badReply = (body: unknown) => async () => Response.json(body, { headers: { "cache-control": "no-store" } });
+  wire.receive = badReply({ matches: [match, { ...match, sub: subject }], refine: false });
+  await handoffError(await post("search", { query: "@new_writer" }), 503, "unavailable");
   for (const invalid of [{ ...match, username: "another" }, { ...match, display_name: "private@example.test" }]) {
     wire.receive = badReply({ matches: [invalid], refine: false });
     await handoffError(await post("search", { query: "@new_writer" }), 503, "unavailable");
@@ -5022,7 +5024,8 @@ test("Partner Lookup handoff rejects malformed, foreign and substituted results 
     { matches: [{ ...match, iss: foreign }], refine: false },
     { matches: [{ ...match, sub: "bad" }], refine: false },
     { matches: [{ ...match, email: "private@example.test" }], refine: false },
-    { matches: [match, match], refine: false },
+    { matches: [match, { ...match, username: null }], refine: false },
+    { matches: [match, { ...match, sub: subject, username: "New_Writer" }], refine: false },
     { matches: [match], refine: "no" },
   ]) {
     wire.receive = badReply(body);
