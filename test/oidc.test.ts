@@ -13,7 +13,7 @@ import { test, type TestContext } from "node:test";
 import { Pool, type PoolConfig, type PoolClient } from "pg";
 import { request as proxyRequest } from "node:http";
 import { httpsOrigin } from "./support/oidc-https.js";
-import { chromium, type Page } from "playwright";
+import { chromium, type APIResponse, type Page } from "playwright";
 import * as oidc from "openid-client";
 import { decodeJwt, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import argon2 from "argon2";
@@ -4729,3 +4729,284 @@ for (const loss of ["expiry", "timeout"]) {
     assert.deepEqual(await records(), before);
   });
 }
+
+async function handoffFixture(t: TestContext, options: IssuerOptions = {}) {
+  const clock = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.timers.enable({ apis: ["Date"], now: clock });
+  const fixture = await lookupFixture(t, { clock, ...options });
+  const { partner, page, db } = fixture;
+  const headers = { origin: partner.origin };
+  const post = (action: string, data: object, collection = "quebec", actor = page) =>
+    actor.request.post(partner.origin + "/collections/" + collection + "/people/" + action,
+      { headers, data, maxRedirects: 0 });
+  await db.query(`INSERT INTO global_accounts
+    (account_id, verified_email, preferred_locale, display_name, share_display_name)
+    VALUES ('11111111-1111-4111-8111-111111111111', 'double@example.test', 'en', 'New Writer', true)`);
+  const [{ account }] = await partner.storedSessions();
+  const admins = new Set([account]);
+  partner.collections.set("quebec", { admins, country: "CA", region: "CA-QC", requireSiteAdmin: false });
+  async function stepUp(actor: Page) {
+    const step = await actor.request.post(partner.origin + "/lookup/step-up", { headers, maxRedirects: 0 });
+    assert.equal(new URL(step.headers().location).searchParams.get("max_age"), "900");
+    await actor.goto(step.headers().location);
+    assert.equal(actor.url(), partner.origin + "/account");
+  }
+  async function signIn(sub: string, address: string) {
+    await db.query(`INSERT INTO account_passwords SELECT $1, password_hash FROM account_passwords
+      WHERE account_id = $2 ON CONFLICT DO NOTHING`, [sub, subject]);
+    await db.query("UPDATE global_accounts SET profile_completed = true WHERE account_id = $1", [sub]);
+    const actor = await fixture.browser.newPage({ ignoreHTTPSErrors: true });
+    await actor.goto(partner.origin + "/start/login");
+    await enterCredentials(actor, address);
+    await actor.getByRole("button", { name: "Continue to partner.example.test" }).click();
+    const { account, profile } = await (await actor.request.get(partner.origin + "/account")).json();
+    assert.equal(profile.sub, sub);
+    return { actor, account };
+  }
+  async function advance(milliseconds: number) {
+    t.mock.timers.setTime(clock + milliseconds);
+    await fixture.issuer.setTime(clock + milliseconds);
+  }
+  await stepUp(page);
+  return { ...fixture, post, signIn, stepUp, advance, admins, account };
+}
+
+test("Partner Lookup handoff compares duplicate names by UUID before selecting a new person", async t => {
+  const { post, partner, issuer, db, assertPrivateLogs, signIn } = await handoffFixture(t);
+  await db.query(`INSERT INTO site_grants (account_id, site, scope, country, region, role)
+    VALUES ($1, 'partner.example.test', 'region', 'CA', 'CA-QC', 'admin')`, [targetSubject]);
+  const response = await post("search", { query: "New Writer" });
+  assert.equal(response.status(), 200);
+  assert.equal(response.headers()["cache-control"], "no-store");
+  const result = await response.json();
+  const [first, second] = result.matches;
+  assert.match(second.choice, /^[a-f0-9-]{36}$/);
+  assert.notEqual(first.choice, second.choice);
+  assert.deepEqual(result, { matches: [
+    { choice: first.choice, sub: "11111111-1111-4111-8111-111111111111", display_name: "New Writer", username: null },
+    { choice: second.choice, sub: targetSubject, display_name: "New Writer", username: "new_writer" },
+  ], refine: false });
+  const person = { iss: issuer.origin, sub: targetSubject };
+  assert.equal((await post("inspect", person)).status(), 404);
+  assert.equal((await post("review", person)).status(), 404);
+  assert.deepEqual(await (await post("select", { ...person, choice: second.choice })).json(), { selected: targetSubject });
+  assert.deepEqual(await (await post("review", person)).json(), { review: { sub: targetSubject, proposed: "view" } });
+  assert.equal((await post("review", { ...person, sub: first.sub })).status(), 404);
+  assert.deepEqual(await (await post("inspect", person)).json(), { sub: targetSubject, site_grants: [
+    { site: "partner.example.test", scope: "region", country: "CA", region: "CA-QC", role: "admin" },
+  ] });
+  assertPrivateLogs((await partner.storedSessions())[0].accessToken, first.sub, second.choice);
+  const { actor } = await signIn(targetSubject, "private@example.test");
+  assert.equal((await actor.request.get(partner.origin + "/collections/quebec")).status(), 403);
+});
+
+test("Partner Lookup handoff inspects a known unshared person without searching", async t => {
+  const { post, db, issuer, signIn } = await handoffFixture(t);
+  await db.query("UPDATE global_accounts SET username = NULL, share_display_name = false WHERE account_id = $1", [targetSubject]);
+  await signIn(targetSubject, "private@example.test");
+  const person = { iss: issuer.origin, sub: targetSubject };
+  assert.deepEqual(await (await post("inspect", person)).json(), { sub: targetSubject, site_grants: [] });
+  assert.equal((await post("inspect", { ...person, iss: "https://foreign.example.test" })).status(), 404);
+});
+
+test("Partner Lookup handoff binds each five-minute choice to the actor session, Collection and exact identity", async t => {
+  const { partner, issuer, admins, post, signIn, stepUp, advance, account } = await handoffFixture(t);
+  const collection = partner.collections.get("quebec")!;
+  partner.collections.set("other", { ...collection });
+  const other = await signIn("11111111-1111-4111-8111-111111111111", "double@example.test");
+  admins.add(other.account);
+  const same = await signIn(subject, email);
+  assert.equal(same.account, account);
+  for (const { actor } of [same, other]) {
+    await stepUp(actor);
+    assert.equal((await post("search", { query: "@new_writer" }, "quebec", actor)).status(), 200);
+  }
+  const { matches: [first, second] } = await (await post("search", { query: "New Writer" })).json();
+  const chosen = { choice: second.choice, iss: issuer.origin, sub: targetSubject };
+  for (const { actor } of [same, other]) {
+    assert.equal((await post("select", chosen, "quebec", actor)).status(), 403);
+  }
+  assert.equal((await post("select", chosen, "other")).status(), 403);
+  assert.equal((await post("select", { ...chosen, iss: "https://foreign.example.test" })).status(), 403);
+  assert.equal((await post("select", { ...chosen, sub: first.sub })).status(), 403);
+  assert.equal((await post("select", { ...chosen, choice: first.choice })).status(), 403);
+  admins.delete(account);
+  assert.equal((await post("select", chosen)).status(), 403);
+  admins.add(account);
+  collection.requireSiteAdmin = true;
+  assert.equal((await post("select", chosen)).status(), 403);
+  collection.requireSiteAdmin = false;
+  assert.equal((await post("review", { iss: issuer.origin, sub: targetSubject })).status(), 404);
+  await advance(299_999);
+  const timely = { ...chosen, choice: first.choice, sub: first.sub };
+  assert.equal((await post("select", timely)).status(), 200);
+  assert.equal((await post("select", timely)).status(), 403);
+  await advance(300_000);
+  assert.equal((await post("select", chosen)).status(), 403);
+  assert.equal((await post("inspect", { iss: issuer.origin, sub: targetSubject })).status(), 404);
+});
+
+// Pause between the HTTPS response and the partner receiving it. Let UserInfo pass through.
+function interceptLookup(config: oidc.Configuration) {
+  const send = config[oidc.customFetch]!;
+  const wire = {
+    calls: 0,
+    receive: async (response: Response) => response,
+  };
+  config[oidc.customFetch] = async (url, init) => {
+    const response = await send(url, init);
+    if (![searchPath, inspectionPath].includes(new URL(url).pathname)) return response;
+    wire.calls++;
+    return wire.receive(response);
+  };
+  return wire;
+}
+
+test("Partner Lookup handoff discards delayed matches and grants after policy, geography, Admin or session loss", async t => {
+  const { partner, issuer, post, db, page, config, account, admins } = await handoffFixture(t);
+  const wire = interceptLookup(config);
+  const collection = partner.collections.get("quebec")!;
+  const search = () => post("search", { query: "New Writer" });
+  const inspect = () => post("inspect", { iss: issuer.origin, sub: subject });
+  async function withhold(request: typeof search, change: () => unknown, status = 403) {
+    let received = false;
+    wire.receive = async response => {
+      if (response.status === 200) {
+        await change();
+        received = true;
+      }
+      return response;
+    };
+    const result = await request();
+    assert.ok(received);
+    assert.equal(result.status(), status);
+    assert.deepEqual(await result.json(), { error: status === 401 ? "invalid_credentials" : "forbidden" });
+    wire.receive = async response => response;
+  }
+
+  admins.delete(account);
+  assert.equal((await search()).status(), 403);
+  admins.add(account);
+  collection.requireSiteAdmin = true;
+  assert.equal((await inspect()).status(), 403);
+  assert.equal(wire.calls, 0);
+  await db.query(`INSERT INTO site_grants (account_id, site, scope, role, country, region)
+    VALUES ($1, '*', 'region', 'admin', 'CA', 'CA-QC')`, [subject]);
+  assert.equal((await inspect()).status(), 200);
+  await withhold(search, () => { collection.requireSiteAdmin = false; });
+  collection.requireSiteAdmin = true;
+  await withhold(inspect, () => db.query("DELETE FROM site_grants WHERE account_id = $1", [subject]));
+  collection.requireSiteAdmin = false;
+  await withhold(search, () => admins.delete(account));
+  admins.add(account);
+  await withhold(inspect, () => { collection.region = "CA-ON"; });
+  await withhold(search, () => { collection.requireSiteAdmin = true; });
+  collection.requireSiteAdmin = false;
+  await withhold(search, async () => {
+    const response = await page.request.post(partner.origin + "/logout-local", {
+      headers: { origin: partner.origin }, maxRedirects: 0,
+    });
+    assert.equal(response.status(), 303);
+  }, 401);
+});
+
+test("Partner Lookup handoff rechecks the 900-second limit even with a renewed actor token", async t => {
+  const { advance, config, post } = await handoffFixture(t, { allowRenewal: true });
+  const wire = interceptLookup(config);
+  const search = () => post("search", { query: "@new_writer" });
+  await advance(900_000);
+  assert.equal((await search()).status(), 200);
+  wire.receive = async response => {
+    await advance(901_000);
+    return response;
+  };
+  const delayed = await search();
+  assert.equal(delayed.status(), 401);
+  assert.deepEqual(await delayed.json(), { error: "invalid_credentials" });
+  assert.equal((await search()).status(), 401);
+  assert.equal(wire.calls, 2);
+});
+
+async function handoffError(response: APIResponse, status: number, error: string) {
+  assert.equal(response.status(), status);
+  assert.equal(response.headers()["cache-control"], "no-store");
+  assert.deepEqual(await response.json(), { error });
+}
+
+test("Partner Lookup handoff keeps misses, input errors, unavailable, missing, throttled and expired distinct", async t => {
+  const { issuer, db, post, advance, partner, assertPrivateLogs } = await handoffFixture(t);
+  const person = { iss: issuer.origin, sub: targetSubject };
+  const inspect = () => post("inspect", person);
+  const miss = () => post("search", { query: "Absent Writer" });
+  assert.deepEqual(await (await miss()).json(), { matches: [], refine: false });
+  await handoffError(await post("search", { query: "private@example.test" }), 422, "invalid_request");
+  const { matches: [{ choice }] } = await (await post("search", { query: "@new_writer" })).json();
+  assert.equal((await post("select", { ...person, choice })).status(), 200);
+  await db.query("REVOKE INSERT ON partner_lookup_limits FROM login_web");
+  await handoffError(await inspect(), 503, "unavailable");
+  assert.deepEqual(await (await post("review", person)).json(), { review: { sub: targetSubject, proposed: "view" } });
+  await db.query("GRANT INSERT ON partner_lookup_limits TO login_web");
+  assert.deepEqual(await (await inspect()).json(), { sub: targetSubject, site_grants: [] });
+  await db.query("DELETE FROM global_accounts WHERE account_id = $1", [targetSubject]);
+  await handoffError(await inspect(), 404, "account_not_found");
+  for (let i = 5; i < 30; i++) assert.equal((await miss()).status(), 200);
+  const limited = await inspect();
+  await handoffError(limited, 429, "rate_limited");
+  assert.equal(limited.headers()["retry-after"], "60");
+  await advance(60_000);
+  assert.equal((await miss()).status(), 200);
+  await advance(600_000);
+  await handoffError(await miss(), 401, "invalid_credentials");
+  assertPrivateLogs("Absent Writer", "new_writer", choice, (await partner.storedSessions())[0].accessToken);
+});
+
+test("Partner Lookup handoff keeps known-account review available with lookup disabled", async t => {
+  const { post, issuer, signIn } = await handoffFixture(t, { allowPartnerLookup: false });
+  await signIn(targetSubject, "private@example.test");
+  const person = { iss: issuer.origin, sub: targetSubject };
+  await handoffError(await post("search", { query: "New Writer" }), 403, "forbidden");
+  await handoffError(await post("inspect", person), 403, "forbidden");
+  assert.deepEqual(await (await post("review", person)).json(), { review: { sub: targetSubject, proposed: "view" } });
+});
+
+test("Partner Lookup handoff rejects malformed, foreign and substituted results before disclosure", async t => {
+  const { issuer, post, config, assertPrivateLogs } = await handoffFixture(t);
+  const wire = interceptLookup(config);
+  const target = { iss: issuer.origin, sub: targetSubject };
+  const foreign = "https://wrong.example.test";
+  const match = { ...target, username: "new_writer", display_name: "New Writer" };
+  const badReply = (body: unknown) => async () => Response.json(body, { headers: { "cache-control": "no-store" } });
+  for (const body of [
+    { matches: [{ ...match, iss: foreign }], refine: false },
+    { matches: [{ ...match, sub: "bad" }], refine: false },
+    { matches: [{ ...match, email: "private@example.test" }], refine: false },
+    { matches: [{ ...match, display_name: "private@example.test" }], refine: false },
+    { matches: [match, match], refine: false },
+    { matches: [match], refine: "no" },
+  ]) {
+    wire.receive = badReply(body);
+    await handoffError(await post("search", { query: "New Writer" }), 503, "unavailable");
+  }
+  await handoffError(await post("review", target), 404, "account_not_found");
+  wire.receive = async response => response;
+  const { matches: [{ choice }] } = await (await post("search", { query: "@new_writer" })).json();
+  assert.equal((await post("select", { ...target, choice })).status(), 200);
+  const grant = { site: "*", role: "admin", scope: "region", country: "CA", region: "CA-QC" };
+  for (const body of [
+    { ...target, iss: foreign, site_grants: [] },
+    { ...target, sub: subject, site_grants: [] },
+    { ...target, site_grants: null },
+    { ...target, site_grants: [{ ...grant, role: "owner" }] },
+    { ...target, site_grants: [{ ...grant, site: "another.example.test" }] },
+    { ...target, site_grants: [{ ...grant, region: "CA-ON" }] },
+    { ...target, site_grants: [{ ...grant, email: "private@example.test" }] },
+  ]) {
+    wire.receive = badReply(body);
+    await handoffError(await post("inspect", target), 503, "unavailable");
+  }
+  wire.receive = async () => { throw new DOMException("timeout", "TimeoutError"); };
+  await handoffError(await post("inspect", target), 503, "unavailable");
+  wire.receive = async response => response;
+  assert.deepEqual(await (await post("inspect", target)).json(), { sub: targetSubject, site_grants: [] });
+  assertPrivateLogs(choice, foreign);
+});

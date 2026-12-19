@@ -292,6 +292,92 @@ Login commits notification targets in PostgreSQL with revocation and delivers to
 4. Use the exact pair `(iss, sub)` as the partner account key. `sub` is the permanent Global Account UUID. Fetch UserInfo with the server-held access token and match its subject to the validated ID token. The `profile` scope supplies the current preferred UI `locale`, defaulting to English. Store tokens on the server and give the browser an opaque partner session cookie.
 5. To sign out, end the partner's local session and use the discovered end-session endpoint with the registered post-logout URI and client identifier or ID token hint. A confidential client may revoke its access token at the discovered revocation endpoint.
 
+### Partner Lookup for SignPuddle
+
+**Live lookup stays disabled.** The synthetic partner below verifies Login's v1 contract for SignPuddle ticket 42. SignPuddle still owns its adapter, Collection permissions, confirmation flow and localized UI. Independent installations can continue with local authentication or another issuer and local administration. Preserve review of known accounts if lookup is disabled or unavailable. Defer any action whose required authority cannot be confirmed.
+
+#### Registration and authorization
+
+Partner Lookup defaults off. After separate approval for a confidential client in one environment, the opt-in field on that client in `LOGIN_OIDC_FILE` is `"allowPartnerLookup": true`. Reload by restarting Login. Renewal and Account Claim delivery have separate approvals. Use the [OIDC setup](#enable-openid-connect) above, including the geographic import and runtime grants from `db/web-role.sql`. Keep each environment's registrations, secrets, signing keys, databases and sessions separate.
+
+| Environment | Exact issuer | Registered site |
+| --- | --- | --- |
+| Staging | `https://login-test.signwriting.org` | `test.signpuddle.org` |
+| Production | `https://login.signwriting.org` | `www.signpuddle.org` |
+
+Register callback and post-logout URLs on the paired HTTPS site. The apex and `www` hostnames are distinct. Follow the [partner sign-in contract](#partner-sign-in-contract). Check the live actor session, native OIDC `max_age=900` and verified `auth_time`, and Collection Admin before calling Login. If Collection policy requires Site Admin, fetch fresh actor UserInfo and require an Admin grant covering the registered site and stored Collection geography. Repeat checks before displaying results or accepting a choice. Discard delayed data if the session, actor, authority, policy or geography changed.
+
+POST only from the partner server to the paired issuer. Send `Content-Type: application/json` and `Authorization: Basic <credentials>` using OIDC `client_secret_basic` (form-encode ID and secret separately, join with `:`, then Base64 encode). Use that client's live actor access token in the JSON body. Login derives the actor and site. Never send a Collection ID or trust browser-supplied authority. Keep credentials in private server configuration or session storage. Exclude authorization headers, tokens and provider request bodies from URLs, browser traffic, traces and logs. Reject redirects. Expect JSON and `Cache-Control: no-store` on success and failure.
+
+#### Search, select and inspect
+
+These synthetic examples use a placeholder issuer. POST to `/api/v1/partner/accounts/search` with a complete name or active Community Handle, trimmed to 1–80 characters. Matching ignores case. A leading `@` restricts the query to handles. Email searches are invalid. Only shared, non-email display names and active handles can appear.
+
+```json
+{"actor_access_token":"<server-held access token>","query":"New Writer"}
+```
+
+A successful search returns at most ten distinct matches, exact handle first and then Account UUID order. When `refine` is true, ask for a handle to narrow the result. There is no pagination.
+
+```json
+{
+  "matches": [
+    {"iss":"https://login.example.test","sub":"11111111-1111-4111-8111-111111111111","display_name":"New Writer","username":null},
+    {"iss":"https://login.example.test","sub":"302c98cb-d61f-45dd-9e8e-3b071acba39a","display_name":"New Writer","username":"new_writer"}
+  ],
+  "refine": false
+}
+```
+
+Verify the response shape, exact issuer and UUIDs before offering choices. Show the eligible names and UUIDs. Store each choice server-side for up to five minutes, bound to the acting session and Collection. Reject expired or substituted choices. Only explicit selection may create a local reference keyed by `(iss, sub)`. Keep one-person Collection Grant review and confirmation separate. Search, selection and geographic roles grant no private Collection access.
+
+For the second match, or a verified same-issuer account already known locally even without a shared name, POST to `/api/v1/partner/accounts/site-grants`. Supply the Collection's stored ISO country and optional matching subdivision. A browser-supplied UUID alone cannot establish a new target.
+
+```json
+{"actor_access_token":"<server-held access token>","iss":"https://login.example.test","sub":"302c98cb-d61f-45dd-9e8e-3b071acba39a","country":"CA","region":"CA-QC"}
+```
+
+Verify both echoed identity fields and every grant. This example uses the synthetic registered site `partner.example.test`.
+
+```json
+{
+  "iss": "https://login.example.test",
+  "sub": "302c98cb-d61f-45dd-9e8e-3b071acba39a",
+  "site_grants": [
+    {"site":"partner.example.test","scope":"region","country":"CA","region":"CA-QC","role":"admin"}
+  ]
+}
+```
+
+Accept only the registered site or `*` and the roles `view`, `add`, `edit`, `manage` or `admin`. Global grants omit geography. Country grants carry the matching country. Regional grants also require the exact subdivision and drop out for country-only Collections. Show Site Grants read-only, separately from Collection Grants. Link **Site privileges** to `/{locale}/admin/grants` on the paired issuer, for example `/pt-BR/admin/grants`. Login checks its own authority there. Global administration remains with the Operator CLI.
+
+#### Outcomes, limits and audit
+
+| HTTP result | Partner action |
+| --- | --- |
+| 200 with empty `matches` | Offer another search. |
+| 200 with empty `site_grants` | Show no applicable Site Grants for the verified person. |
+| 401 `invalid_credentials` | Reestablish valid client and actor authorization before retrying. |
+| 403 `forbidden` | Withhold results and stop. |
+| 404 `account_not_found` | Report a missing target for either an unknown UUID or foreign issuer. |
+| 422 `invalid_request` | Correct the query, identity or Collection geography. |
+| 429 `rate_limited` | Wait the number of seconds in `Retry-After`. |
+| 503 `unavailable` | Offer a later retry with fresh authority checks. |
+
+Errors contain only an error code, for example `{"error":"unavailable"}`. Treat timeouts, malformed replies and identity mismatches as unavailable. Never present a failed inspection as an empty grant set.
+
+Login shares limits across operations and workers, with 30 requests per actor and 300 per partner per minute. Authenticated misses and invalid queries count. Renewal does not reset the counters. Search metrics retain only aggregate counts. Login audits successful third-party inspections, including empty results, for 90 days with client ID, actor and target subjects, requested geography, time and outcome. Exclude names, email, search text, credentials, bodies and returned grants. Login withholds results if quota enforcement or audit recording fails.
+
+#### Repeat the synthetic contract check
+
+Use Node 22 and the [test prerequisites](#tests) including Chromium. Run from the checkout after `npm ci` with no live credentials.
+
+```sh
+npm run build && node --test --test-name-pattern='Partner Lookup handoff' dist/test/oidc.test.js
+```
+
+Each run creates fresh loopback HTTPS registrations, synthetic accounts and isolated PostgreSQL clusters. Expect eight passing handoff tests covering real OIDC sign-in, the two writers above, direct inspection, choice expiry, delayed authorization changes, errors, outages and malformed replies. Use `--test-name-pattern='Partner Lookup'` for the broader provider checks including shared quotas and audit retention. This evidence covers the provider contract only.
+
 ### Verified Account Claim delivery
 
 Apply `db/accounts.sql`, `db/oidc.sql` and `db/web-role.sql` before upgrading Login. Each successful link records a stable UUID in `legacy_claim_deliveries` in the ownership transaction. Login never sends uncommitted work. The worker only reads pending rows for its exact `LOGIN_ORIGIN`. Claims made without a configured issuer stay local.

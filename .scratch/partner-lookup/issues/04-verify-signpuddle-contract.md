@@ -6,9 +6,11 @@
 
 **Status:** ready-for-agent
 
+**Model used:** `gpt-6.3-astra` (high reasoning effort, as reported in the Codex session log).
+
 **User stories:** [Spec stories 3–12, 16–21, 24](../spec.md#user-stories)
 
-**Execution profile:** `-p astra` — Cross-service selection, session binding and authorization during delayed responses.
+**Execution profile:** `-p astra` was used for cross-service selection, session binding and authorization during delayed responses.
 
 ## Acceptance criteria
 

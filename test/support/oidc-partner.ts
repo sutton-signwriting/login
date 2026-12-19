@@ -1,3 +1,4 @@
+import { partnerLookup } from "./partner-lookup.js";
 import { partnerClaims } from "./partner-claims.js";
 // Synthetic confidential partner. Only opaque transaction and session handles reach the browser.
 import { decodeJwt } from "jose";
@@ -101,6 +102,12 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   const context = { app, pool, sessions, origin, sessionId };
   await partnerDrafts(context);
   const accounts = new Map<string, string>();
+  function resolveAccount(issuer: string, sub: string) {
+    const reference = JSON.stringify([issuer, sub]);
+    const account = accounts.get(reference) ?? randomUUID();
+    accounts.set(reference, account);
+    return account;
+  }
   const cookie = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
 
   async function authorize(req: Request, res: ExpressResponse, config: oidc.Configuration, continuation?: ContinuedAuthorization) {
@@ -164,9 +171,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
       const remembered = tokens.scope?.split(" ").includes(rememberScope) === true;
       const timing = { signedInAt, lastActivity: now, remembered };
       if (now >= sessionDeadline(timing)) return res.sendStatus(401);
-      const reference = JSON.stringify([iss, sub]);
-      const account = accounts.get(reference) ?? randomUUID();
-      accounts.set(reference, account);
+      const account = resolveAccount(iss, sub);
       const sessionState = { ...timing, ...access, ...authorization, account, readerAction: entry?.action };
       const session = await sessions.open(sessionState, tokens.refresh_token);
       const persistence = remembered ? { maxAge: (signedInAt + rememberedLimits.absolute - now) * 1000 } : {};
@@ -231,6 +236,17 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
 
   app.get("/account", partnerAccount(sessions, issuer => configs.get(issuer)!));
 
+  const collections = partnerLookup(context, () => issuers.get("login")!, {
+    resolveAccount, known: (iss, sub) => accounts.has(JSON.stringify([iss, sub])),
+  });
+  app.post("/lookup/step-up", async (req, res) => {
+    if (req.get("origin") !== origin) return res.sendStatus(403);
+    const id = sessionId(req);
+    const session = await sessions.use(id, "user");
+    if (!session) return res.sendStatus(401);
+    return authorize(req, res, configs.get(session.issuer)!, { sessionId: id, purpose: "step-up" });
+  });
+
   const pendingLogout = new Map<string, string>();
   app.get("/logout", (_req, res) => res.send('<form method="post"><button>Sign out of partner</button></form>'));
   app.post("/logout", async (req, res) => {
@@ -267,7 +283,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   app.use(handleExpiredAccess);
   app.use(partnerFailure);
 
-  return { origin, certFile, request, claims, backchannelLogoutUri, delivery, logoutRequests, database, key, pool, collectionReaders,
+  return { origin, certFile, request, claims, backchannelLogoutUri, delivery, logoutRequests, database, key, pool, collectionReaders, collections,
     async storedSessions() { return (await pool.query<{ state: PartnerSession }>("SELECT state FROM partner_sessions")).rows.map(row => row.state); },
     async register(name: string, issuer: { origin: string; clientSecret: string; request: (url: string, options?: RequestInit) => Promise<Response> }, clientId = "partner", site = "partner.example.test") {
       const config = await oidc.discovery(new URL(issuer.origin), clientId, { site, client_secret: issuer.clientSecret, [oidc.clockTolerance]: 0 },
