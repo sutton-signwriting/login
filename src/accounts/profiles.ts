@@ -26,6 +26,13 @@ export function validDisplayName(name: string) {
   return name.length > 0 && !/[\0\uD800-\uDFFF]/u.test(name) && Array.from(name).length <= 80;
 }
 
+// Treat non-ASCII text on either side of @ conservatively, including symbols
+// in internationalized addresses. Allow standalone and bracketed @handles.
+export function eligibleLookupDisplayName(name: string | null) {
+  const address = /(?:[^\s()<>[\]:;@\\,"]|"[^"]*")@(?:[a-zA-Z0-9]|\[|[^\p{ASCII}\s])/u;
+  return name && address.test(name) ? null : name;
+}
+
 export function sharedProfile(profile: ProfileFields) {
   return {
     displayName: profile.share_display_name ? profile.display_name : null,

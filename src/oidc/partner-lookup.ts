@@ -2,7 +2,7 @@ import { json, Router, type ErrorRequestHandler, type Response } from "express";
 import { inProviderTransaction } from "./token-transaction.js";
 import { digest } from "../accounts/proofs.js";
 import { handleError } from "../accounts/handles.js";
-import { validDisplayName } from "../accounts/profiles.js";
+import { eligibleLookupDisplayName, validDisplayName } from "../accounts/profiles.js";
 import type { AccessToken, Provider } from "oidc-provider";
 import { uuid } from "../web/form-protection.js";
 import { Places } from "../places/reference.js";
@@ -43,13 +43,6 @@ async function liveActor(issuer: Provider, clientId: string, value: unknown) {
   const grant = await issuer.Grant.find(token.grantId);
   if (grant?.clientId === clientId && grant.accountId === token.accountId &&
       grant.getOIDCScopeFiltered(["openid"]) && !token.isExpired) return { token, grant };
-}
-
-// Treat non-ASCII text on either side of @ conservatively, including symbols
-// in internationalized addresses. Allow standalone and bracketed @handles.
-function eligibleDisplayName(name: string | null) {
-  const address = /(?:[^\s()<>[\]:;@\\,"]|"[^"]*")@(?:[a-zA-Z0-9]|\[|[^\p{ASCII}\s])/u;
-  return name && address.test(name) ? null : name;
 }
 
 class LostAuthorization extends Error {}
@@ -94,7 +87,7 @@ async function searchAccounts(db: PoolClient, issuer: string, body: Record<strin
   const explicit = query.startsWith("@");
   const handle = explicit ? query.slice(1) : query;
   if (Object.keys(body).length !== 2 ||
-      !validDisplayName(query) || !eligibleDisplayName(query) || (explicit && handleError(handle))) {
+      !validDisplayName(query) || !eligibleLookupDisplayName(query) || (explicit && handleError(handle))) {
     return 422 as const;
   }
   // One row per account even when both names match. Use ICU independently
@@ -114,7 +107,7 @@ async function searchAccounts(db: PoolClient, issuer: string, body: Record<strin
     SELECT sub, username, display_name FROM candidates ORDER BY handle_match DESC, sub
   `, [handle.toLowerCase(), explicit ? null : query, matchLimit + 1]);
   const matches = rows.slice(0, matchLimit).map(row => ({
-    iss: issuer, sub: row.sub, username: row.username, display_name: eligibleDisplayName(row.display_name),
+    iss: issuer, sub: row.sub, username: row.username, display_name: eligibleLookupDisplayName(row.display_name),
   }));
   return { disclosure: { matches, refine: rows.length > matchLimit } };
 }

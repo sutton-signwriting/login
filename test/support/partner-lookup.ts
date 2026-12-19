@@ -5,7 +5,7 @@ import { hasRecentAuthentication } from "../../src/oidc/session-policy.js";
 import { currentSiteGrants, PartnerAuthorizationRequired, registeredSite } from "../../src/partner/grants.js";
 import type { PartnerSession } from "../../src/partner/sessions.js";
 import { handleError } from "../../src/accounts/handles.js";
-import { validDisplayName } from "../../src/accounts/profiles.js";
+import { eligibleLookupDisplayName, validDisplayName } from "../../src/accounts/profiles.js";
 import { uuid } from "../../src/web/form-protection.js";
 import { covers, coversGeography, isSiteGrant, type Geography } from "../../src/site-grants.js";
 import type { PartnerContext } from "./oidc-partner.js";
@@ -50,14 +50,13 @@ function fieldsAre(value: unknown, fields: string[]): value is Record<string, un
     fields.every(field => Object.hasOwn(value, field));
 }
 
-// A standalone or bracketed @handle is also valid in a shared name.
-const embeddedAddress = /[^\s(<\[]@[^\s>\])]/u;
-
-function verifiedMatches(data: unknown, issuer: string) {
+function verifiedMatches(data: unknown, issuer: string, query: string) {
   if (!fieldsAre(data, ["matches", "refine"]) || typeof data.refine !== "boolean" ||
       !Array.isArray(data.matches) || data.matches.length > 10 || (data.refine && data.matches.length !== 10)) {
     throw new LookupFailure(503);
   }
+  const handleOnly = query.startsWith("@");
+  const handle = (handleOnly ? query.slice(1) : query).toLowerCase();
   const seen = new Set<string>();
   const matches = data.matches.map((match: unknown) => {
     if (!fieldsAre(match, ["iss", "sub", "username", "display_name"])) throw new LookupFailure(503);
@@ -66,7 +65,10 @@ function verifiedMatches(data: unknown, issuer: string) {
         (username === null && display_name === null) ||
         (username !== null && (typeof username !== "string" || handleError(username))) ||
         (display_name !== null && (typeof display_name !== "string" || !validDisplayName(display_name) ||
-          embeddedAddress.test(display_name)))) throw new LookupFailure(503);
+          !eligibleLookupDisplayName(display_name)))) throw new LookupFailure(503);
+    if (username !== handle && (handleOnly || display_name?.toLowerCase().toUpperCase() !== handle.toUpperCase())) {
+      throw new LookupFailure(503);
+    }
     seen.add(sub);
     return { iss, sub, username, display_name };
   });
@@ -127,11 +129,18 @@ export function partnerLookup({ app, sessions, sessionId, origin }: PartnerConte
     }
 
     const session = await authorize();
+    async function request(operation: string, fields: object) {
+      try {
+        return await lookup(config, session.accessToken, operation, fields);
+      } finally {
+        // Even a missing target can disclose information after authority changes.
+        await authorize(session);
+      }
+    }
     for (const [key, entry] of choices) if (entry.expires <= Date.now()) choices.delete(key);
     if (req.params.action === "search") {
-      const data = await lookup(config, session.accessToken, "search", { query: req.body.query });
-      const { matches, refine } = verifiedMatches(data, session.issuer);
-      await authorize(session);
+      const data = await request("search", { query: req.body.query });
+      const { matches, refine } = verifiedMatches(data, session.issuer, req.body.query.trim());
       return res.json({ matches: matches.map(({ iss, sub, username, display_name }) => {
         const choice = randomUUID();
         choices.set(choice, { session: id, collection: req.params.id, iss, sub, expires: Date.now() + 300_000 });
@@ -152,9 +161,8 @@ export function partnerLookup({ app, sessions, sessionId, origin }: PartnerConte
     if (iss !== session.issuer || !accounts.known(iss, sub)) throw new LookupFailure(404);
     if (req.params.action === "review") return res.json({ review: { sub, proposed: "view" } });
     if (req.params.action === "inspect") {
-      const data = await lookup(config, session.accessToken, "site-grants", { iss, sub, country, region });
+      const data = await request("site-grants", { iss, sub, country, region });
       const site_grants = verifiedGrants(data, iss, sub, registeredSite(config), place);
-      await authorize(session);
       return res.json({ sub, site_grants });
     }
     return res.sendStatus(404);

@@ -376,7 +376,7 @@ Use Node 22 and the [test prerequisites](#tests) including Chromium. Run from th
 npm run build && node --test --test-name-pattern='Partner Lookup handoff' dist/test/oidc.test.js
 ```
 
-Each run creates fresh loopback HTTPS registrations, synthetic accounts and isolated PostgreSQL clusters. Expect eight passing handoff tests covering real OIDC sign-in, the two writers above, direct inspection, choice expiry, delayed authorization changes, errors, outages and malformed replies. Use `--test-name-pattern='Partner Lookup'` for the broader provider checks including shared quotas and audit retention. This evidence covers the provider contract only.
+Each run creates fresh loopback HTTPS registrations, synthetic accounts and isolated PostgreSQL clusters. Expect nine passing handoff tests covering real OIDC sign-in, the two writers above, direct inspection, choice expiry, delayed authorization changes, errors, outages and malformed replies. Use `--test-name-pattern='Partner Lookup'` for the broader provider checks including shared quotas and audit retention. This evidence covers the provider contract only.
 
 ### Verified Account Claim delivery
 

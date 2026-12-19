@@ -5,6 +5,7 @@ import { Profiles } from "../src/accounts/profiles.js";
 import assert from "node:assert/strict";
 import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { format } from "node:util";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -4107,10 +4108,15 @@ async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
   function inspect(input: unknown = inspection, authorization = credentials) {
     return postLookup(inspectionPath, input, authorization);
   }
+  // The issuer runs in a child process. The synthetic partner runs in this one.
+  let partnerOutput = "";
+  for (const level of ["debug", "info", "log", "warn", "error"] as const) {
+    t.mock.method(console, level, (...args: unknown[]) => { partnerOutput += format(...args); });
+  }
   function assertPrivateLogs(...additional: string[]) {
     for (const value of [issuer.clientSecret, credentials, body.actor_access_token, "actor_access_token",
       "New_WRITER", "New Writer", "private@example.test", subject, targetSubject, ...additional]) {
-      assert.ok(!issuer.logs().includes(value));
+      assert.ok(!issuer.logs().includes(value) && !partnerOutput.includes(value));
     }
   }
   async function find(query: string) {
@@ -4763,12 +4769,17 @@ async function handoffFixture(t: TestContext, options: IssuerOptions = {}) {
     assert.equal(profile.sub, sub);
     return { actor, account };
   }
-  async function advance(milliseconds: number) {
+  async function setElapsedTime(milliseconds: number) {
     t.mock.timers.setTime(clock + milliseconds);
     await fixture.issuer.setTime(clock + milliseconds);
   }
+  async function selectWriter() {
+    const { matches: [{ choice }] } = await (await post("search", { query: "@new_writer" })).json();
+    assert.equal((await post("select", { iss: fixture.issuer.origin, sub: targetSubject, choice })).status(), 200);
+    return choice;
+  }
   await stepUp(page);
-  return { ...fixture, post, signIn, stepUp, advance, admins, account };
+  return { ...fixture, post, signIn, stepUp, selectWriter, setElapsedTime, admins, account };
 }
 
 test("Partner Lookup handoff compares duplicate names by UUID before selecting a new person", async t => {
@@ -4809,8 +4820,8 @@ test("Partner Lookup handoff inspects a known unshared person without searching"
   assert.equal((await post("inspect", { ...person, iss: "https://foreign.example.test" })).status(), 404);
 });
 
-test("Partner Lookup handoff binds each five-minute choice to the actor session, Collection and exact identity", async t => {
-  const { partner, issuer, admins, post, signIn, stepUp, advance, account } = await handoffFixture(t);
+test("Partner Lookup handoff binds each choice to the actor session, Collection and exact identity", async t => {
+  const { partner, issuer, admins, post, signIn, stepUp, account } = await handoffFixture(t);
   const collection = partner.collections.get("quebec")!;
   partner.collections.set("other", { ...collection });
   const other = await signIn("11111111-1111-4111-8111-111111111111", "double@example.test");
@@ -4837,12 +4848,22 @@ test("Partner Lookup handoff binds each five-minute choice to the actor session,
   assert.equal((await post("select", chosen)).status(), 403);
   collection.requireSiteAdmin = false;
   assert.equal((await post("review", { iss: issuer.origin, sub: targetSubject })).status(), 404);
-  await advance(299_999);
-  const timely = { ...chosen, choice: first.choice, sub: first.sub };
-  assert.equal((await post("select", timely)).status(), 200);
-  assert.equal((await post("select", timely)).status(), 403);
-  await advance(300_000);
+  assert.equal((await post("select", chosen)).status(), 200);
   assert.equal((await post("select", chosen)).status(), 403);
+});
+
+test("Partner Lookup handoff expires an untouched choice exactly five minutes after search", async t => {
+  const { post, issuer, setElapsedTime } = await handoffFixture(t);
+  const search = async (query: string) => {
+    const { matches: [match] } = await (await post("search", { query })).json();
+    return { choice: match.choice, iss: issuer.origin, sub: match.sub };
+  };
+  const timely = await search("New Writer");
+  const expired = await search("@new_writer");
+  await setElapsedTime(299_999);
+  assert.equal((await post("select", timely)).status(), 200);
+  await setElapsedTime(300_000);
+  assert.equal((await post("select", expired)).status(), 403);
   assert.equal((await post("inspect", { iss: issuer.origin, sub: targetSubject })).status(), 404);
 });
 
@@ -4889,6 +4910,9 @@ test("Partner Lookup handoff discards delayed matches and grants after policy, g
   admins.add(account);
   collection.requireSiteAdmin = true;
   assert.equal((await inspect()).status(), 403);
+  await db.query(`INSERT INTO site_grants (account_id, site, scope, role, country, region) VALUES
+    ($1, '*', 'region', 'admin', 'CA', 'CA-ON'), ($1, '*', 'region', 'view', 'CA', 'CA-QC')`, [subject]);
+  assert.equal((await inspect()).status(), 403);
   assert.equal(wire.calls, 0);
   await db.query(`INSERT INTO site_grants (account_id, site, scope, role, country, region)
     VALUES ($1, '*', 'region', 'admin', 'CA', 'CA-QC')`, [subject]);
@@ -4911,13 +4935,13 @@ test("Partner Lookup handoff discards delayed matches and grants after policy, g
 });
 
 test("Partner Lookup handoff rechecks the 900-second limit even with a renewed actor token", async t => {
-  const { advance, config, post } = await handoffFixture(t, { allowRenewal: true });
+  const { setElapsedTime, config, post } = await handoffFixture(t, { allowRenewal: true });
   const wire = interceptLookup(config);
   const search = () => post("search", { query: "@new_writer" });
-  await advance(900_000);
+  await setElapsedTime(900_000);
   assert.equal((await search()).status(), 200);
   wire.receive = async response => {
-    await advance(901_000);
+    await setElapsedTime(901_000);
     return response;
   };
   const delayed = await search();
@@ -4934,14 +4958,14 @@ async function handoffError(response: APIResponse, status: number, error: string
 }
 
 test("Partner Lookup handoff keeps misses, input errors, unavailable, missing, throttled and expired distinct", async t => {
-  const { issuer, db, post, advance, partner, assertPrivateLogs } = await handoffFixture(t);
+  const { issuer, db, post, setElapsedTime, partner, assertPrivateLogs, config, admins, account, selectWriter } =
+    await handoffFixture(t);
   const person = { iss: issuer.origin, sub: targetSubject };
   const inspect = () => post("inspect", person);
   const miss = () => post("search", { query: "Absent Writer" });
   assert.deepEqual(await (await miss()).json(), { matches: [], refine: false });
   await handoffError(await post("search", { query: "private@example.test" }), 422, "invalid_request");
-  const { matches: [{ choice }] } = await (await post("search", { query: "@new_writer" })).json();
-  assert.equal((await post("select", { ...person, choice })).status(), 200);
+  const choice = await selectWriter();
   await db.query("REVOKE INSERT ON partner_lookup_limits FROM login_web");
   await handoffError(await inspect(), 503, "unavailable");
   assert.deepEqual(await (await post("review", person)).json(), { review: { sub: targetSubject, proposed: "view" } });
@@ -4949,13 +4973,21 @@ test("Partner Lookup handoff keeps misses, input errors, unavailable, missing, t
   assert.deepEqual(await (await inspect()).json(), { sub: targetSubject, site_grants: [] });
   await db.query("DELETE FROM global_accounts WHERE account_id = $1", [targetSubject]);
   await handoffError(await inspect(), 404, "account_not_found");
-  for (let i = 5; i < 30; i++) assert.equal((await miss()).status(), 200);
+  const wire = interceptLookup(config);
+  wire.receive = async response => {
+    if (response.status === 404) admins.delete(account);
+    return response;
+  };
+  await handoffError(await inspect(), 403, "forbidden");
+  assert.ok(!admins.has(account));
+  admins.add(account);
+  for (let i = 6; i < 30; i++) assert.equal((await miss()).status(), 200);
   const limited = await inspect();
   await handoffError(limited, 429, "rate_limited");
   assert.equal(limited.headers()["retry-after"], "60");
-  await advance(60_000);
+  await setElapsedTime(60_000);
   assert.equal((await miss()).status(), 200);
-  await advance(600_000);
+  await setElapsedTime(600_000);
   await handoffError(await miss(), 401, "invalid_credentials");
   assertPrivateLogs("Absent Writer", "new_writer", choice, (await partner.storedSessions())[0].accessToken);
 });
@@ -4970,17 +5002,26 @@ test("Partner Lookup handoff keeps known-account review available with lookup di
 });
 
 test("Partner Lookup handoff rejects malformed, foreign and substituted results before disclosure", async t => {
-  const { issuer, post, config, assertPrivateLogs } = await handoffFixture(t);
+  const { issuer, post, config, assertPrivateLogs, setDisplayName, selectWriter } = await handoffFixture(t);
   const wire = interceptLookup(config);
   const target = { iss: issuer.origin, sub: targetSubject };
   const foreign = "https://wrong.example.test";
   const match = { ...target, username: "new_writer", display_name: "New Writer" };
+  await setDisplayName("Writer:@new_writer");
+  const valid = await post("search", { query: "@NEW_WRITER" });
+  assert.equal(valid.status(), 200);
+  assert.equal((await valid.json()).matches[0].display_name, "Writer:@new_writer");
+  await setDisplayName("New Writer");
   const badReply = (body: unknown) => async () => Response.json(body, { headers: { "cache-control": "no-store" } });
+  for (const invalid of [{ ...match, username: "another" }, { ...match, display_name: "private@example.test" }]) {
+    wire.receive = badReply({ matches: [invalid], refine: false });
+    await handoffError(await post("search", { query: "@new_writer" }), 503, "unavailable");
+  }
   for (const body of [
+    { matches: [{ ...match, display_name: "Different Writer" }], refine: false },
     { matches: [{ ...match, iss: foreign }], refine: false },
     { matches: [{ ...match, sub: "bad" }], refine: false },
     { matches: [{ ...match, email: "private@example.test" }], refine: false },
-    { matches: [{ ...match, display_name: "private@example.test" }], refine: false },
     { matches: [match, match], refine: false },
     { matches: [match], refine: "no" },
   ]) {
@@ -4989,8 +5030,7 @@ test("Partner Lookup handoff rejects malformed, foreign and substituted results 
   }
   await handoffError(await post("review", target), 404, "account_not_found");
   wire.receive = async response => response;
-  const { matches: [{ choice }] } = await (await post("search", { query: "@new_writer" })).json();
-  assert.equal((await post("select", { ...target, choice })).status(), 200);
+  const choice = await selectWriter();
   const grant = { site: "*", role: "admin", scope: "region", country: "CA", region: "CA-QC" };
   for (const body of [
     { ...target, iss: foreign, site_grants: [] },

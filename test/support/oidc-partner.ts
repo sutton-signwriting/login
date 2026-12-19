@@ -102,8 +102,9 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   const context = { app, pool, sessions, origin, sessionId };
   await partnerDrafts(context);
   const accounts = new Map<string, string>();
+  const accountKey = (issuer: string, sub: string) => JSON.stringify([issuer, sub]);
   function resolveAccount(issuer: string, sub: string) {
-    const reference = JSON.stringify([issuer, sub]);
+    const reference = accountKey(issuer, sub);
     const account = accounts.get(reference) ?? randomUUID();
     accounts.set(reference, account);
     return account;
@@ -237,7 +238,7 @@ export async function testPartner(t: TestContext, accountWorker?: () => number |
   app.get("/account", partnerAccount(sessions, issuer => configs.get(issuer)!));
 
   const collections = partnerLookup(context, () => issuers.get("login")!, {
-    resolveAccount, known: (iss, sub) => accounts.has(JSON.stringify([iss, sub])),
+    resolveAccount, known: (iss, sub) => accounts.has(accountKey(iss, sub)),
   });
   app.post("/lookup/step-up", async (req, res) => {
     if (req.get("origin") !== origin) return res.sendStatus(403);
