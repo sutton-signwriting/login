@@ -10,6 +10,10 @@ _Avoid_: Email identity
 
 _Avoid_: Public email
 
+**Display name** — An optional text name that a Global Account holder can choose to share. Several people may use the same display name.
+
+_Avoid_: Community Handle
+
 **Community Handle** — An optional name such as `@slevinski`, unique across Global Accounts regardless of case.
 
 _Avoid_: Display name, legacy username
@@ -45,6 +49,8 @@ _Avoid_: Site-Scoped Grant
 **Collection Grant** — Permission that SignPuddle assigns and enforces for a Global Account in a particular collection.
 
 _Avoid_: Site Grant
+
+**Partner Lookup** — A service that lets Collection administrators find a Global Account through an approved partner and see which Site Grants apply to that person at the Collection's site and location.
 
 **Tiered Grant Caching** — Clients may briefly reuse Site Grants for ordinary reads. Privileged actions require fresh confirmation.
 
