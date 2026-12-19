@@ -15,28 +15,32 @@ export function currentTokenTransaction() {
   return transaction?.active() ? transaction : undefined;
 }
 
-// The provider calls its adapter independently of the Login forms. Keep both
-// sides of the browser submission on the same connection until commit.
-const interactions = new AsyncLocalStorage<PoolClient>();
+// Keep provider adapter reads and the Login work that depends on them on
+// the same connection until commit.
+const providerConnections = new AsyncLocalStorage<PoolClient>();
+
+export function inProviderTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>) {
+  return inTransaction(pool, db => providerConnections.run(db, work, db));
+}
 
 export function submitInteraction<T>(pool: Pool, uid: string, work: (db: PoolClient) => Promise<T>) {
-  return inTransaction(pool, async db => {
+  return inProviderTransaction(pool, async db => {
     const locked = await db.query(`
       SELECT 1 FROM oidc_objects WHERE model = 'Interaction' AND id = $1
         AND NOT payload ? 'result' AND expires_at > clock_timestamp() FOR UPDATE
     `, [uid]);
     if (!locked.rowCount) throw new errors.SessionNotFound("Interaction unavailable");
-    return interactions.run(db, work, db);
+    return work(db);
   });
 }
 
 export function registrationTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>) {
-  const db = interactions.getStore();
+  const db = providerConnections.getStore();
   return db ? work(db) : inTransaction(pool, work);
 }
 
 export function tokenDatabase(pool: Pool): Database {
-  return interactions.getStore() ?? currentTokenTransaction() ?? pool;
+  return providerConnections.getStore() ?? currentTokenTransaction() ?? pool;
 }
 
 export function installTokenTransactions(provider: Provider, pool: Pool) {

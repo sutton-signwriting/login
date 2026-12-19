@@ -45,6 +45,7 @@ interface IssuerOptions {
   clock?: number;
   allowRenewal?: boolean;
   allowPartnerLookup?: boolean;
+  clientSecret?: string;
   second?: FixturePartner;
   restrictedWebRole?: boolean;
   gated?: boolean;
@@ -52,7 +53,8 @@ interface IssuerOptions {
 }
 
 async function issuerFixture(t: TestContext, partner: FixturePartner = discoveryPartner,
-  { site = "partner.example.test", host = "127.0.0.1", clock, allowRenewal = false, allowPartnerLookup, second, restrictedWebRole = false, gated = false, claimReceiverCert }: IssuerOptions = {}) {
+  { site = "partner.example.test", host = "127.0.0.1", clock, allowRenewal = false, allowPartnerLookup, clientSecret = secret(),
+    second, restrictedWebRole = false, gated = false, claimReceiverCert }: IssuerOptions = {}) {
   let server: Awaited<ReturnType<typeof start>>;
   t.after(() => server?.stop());
   let sibling: Awaited<ReturnType<typeof start>> | undefined;
@@ -78,7 +80,6 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   t.after(() => rm(root, { recursive: true, force: true }));
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...privateKey.export({ format: "jwk" }), kid: secret(), alg: "RS256" };
-  const clientSecret = secret();
   const secondSecret = secret();
   const file = join(root, "oidc.json");
   const issuerSettings = { jwks: { keys: [jwk] }, cookieKeys: [secret()],
@@ -88,6 +89,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
   await writeFile(file, JSON.stringify(issuerSettings), { mode: 0o600 });
 
   let requests = 0;
+  const forwarding: { host?: string; "x-forwarded-proto": string } = { "x-forwarded-proto": "https" };
   const issued: string[] = [];
   const mail: { to: string; text: string }[] = [];
   let logs = "";
@@ -102,7 +104,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
     }
     const upstream = sibling && requests++ % 2 ? sibling.upstream : server.upstream;
     const proxy = proxyRequest(new URL(req.url!, upstream), {
-      method: req.method, headers: { ...req.headers, "x-forwarded-proto": "https" },
+      method: req.method, headers: { ...req.headers, ...forwarding },
     }, reply => {
       if (req.url === "/token" && reply.statusCode === 200) {
         const chunks: Buffer[] = [];
@@ -149,7 +151,7 @@ async function issuerFixture(t: TestContext, partner: FixturePartner = discovery
     await writeFile(file, JSON.stringify({ ...issuerSettings, jwks: { keys } }));
     await restart();
   }
-  return { origin, mail, jwk, clientSecret, secondSecret, request, certFile, issued, get upstream() { return server.upstream; }, logs: () => logs, database: config,
+  return { origin, mail, jwk, clientSecret, secondSecret, request, certFile, issued, forwarding, logs: () => logs, database: config,
     startDatabase, stopDatabase, configureKeys, disableClaimReceiver, async addWorker() { sibling = await start(); },
     async setTime(now: number) { await Promise.all([server.setTime(now), sibling?.setTime(now)]); }, restart };
 }
@@ -3033,6 +3035,8 @@ test("the staging issuer accepts only test sites with matching test destinations
   await register(lookup);
   assert.doesNotThrow(configure);
   assert.throws(() => configure(production), /Could not configure OIDC/);
+  await register({ ...smoke, allowPartnerLookup: true, site: "login-test.signwriting.org" });
+  assert.throws(() => configure(production), /Could not configure OIDC/);
   const approved = { ...lookup, site: "www.signpuddle.org", redirectUri: "https://www.signpuddle.org/callback",
     postLogoutUri: "https://www.signpuddle.org/logout" };
   await register(approved);
@@ -4070,7 +4074,7 @@ const searchPath = "/api/v1/partner/accounts/search";
 const targetSubject = "302c98cb-d61f-45dd-9e8e-3b071acba39a";
 
 function basic(client: string, credential: string) {
-  return "Basic " + Buffer.from(client + ":" + credential).toString("base64");
+  return "Basic " + Buffer.from(encodeURIComponent(client) + ":" + encodeURIComponent(credential)).toString("base64");
 }
 
 async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
@@ -4094,7 +4098,13 @@ async function lookupFixture(t: TestContext, options: IssuerOptions = {}) {
     return issuer.request(path, { method: "POST", body: JSON.stringify(input),
       headers: { "content-type": "application/json", ...(authorization && { authorization }) } });
   }
-  return { partner, issuer, config, db, page, browser, body, credentials, search };
+  function assertPrivateLogs(...additional: string[]) {
+    for (const value of [issuer.clientSecret, credentials, body.actor_access_token, "actor_access_token",
+      "New_WRITER", "New Writer", "private@example.test", subject, targetSubject, ...additional]) {
+      assert.ok(!issuer.logs().includes(value));
+    }
+  }
+  return { partner, issuer, config, db, page, browser, body, credentials, search, assertPrivateLogs };
 }
 
 test("Partner Lookup finds a new writer by exact active Community Handle without changing UserInfo or access", async t => {
@@ -4163,6 +4173,10 @@ test("Partner Lookup excludes private and email-bearing names, inactive reservat
   await db.query(`UPDATE global_accounts SET share_display_name = true,
     display_name = 'Writer <private+tag@example.test>' WHERE account_id = $1`, [targetSubject]);
   await query("@new_writer", true);
+  await db.query("UPDATE global_accounts SET display_name = 'New Writer (@new_writer)' WHERE account_id = $1", [targetSubject]);
+  assert.deepEqual(await (await search()).json(), { matches: [
+    { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: "New Writer (@new_writer)" },
+  ], refine: false });
   await query("@new");
   await query("@unrelated");
   await db.query("INSERT INTO legacy_claim_accounts (source, legacy_username) VALUES ('sp20', 'New_Writer'), ('sp20', 'OldAlias')");
@@ -4174,11 +4188,17 @@ test("Partner Lookup excludes private and email-bearing names, inactive reservat
 });
 
 test("Partner Lookup rejects invalid JSON, email queries and caller-supplied authority without echoing them", async t => {
-  const { issuer, body, credentials, search } = await lookupFixture(t);
-  const insecure = await fetch(issuer.upstream + searchPath, { method: "POST" });
-  assert.equal(insecure.status, 400);
-  assert.equal(insecure.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await insecure.json(), { error: "invalid_request" });
+  const { issuer, body, credentials, search, assertPrivateLogs } = await lookupFixture(t);
+  for (const [host, scheme] of [[new URL(issuer.origin).host, "http"], ["other.example.test", "https"]]) {
+    issuer.forwarding.host = host;
+    issuer.forwarding["x-forwarded-proto"] = scheme;
+    const rejected = await search();
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await rejected.json(), { error: "invalid_request" });
+  }
+  delete issuer.forwarding.host;
+  assert.equal((await search()).status, 200);
   for (const query of ["new_writer", " ", "@", "@a", "@x@y.test", "private@example.test", "@".padEnd(81, "x"), null, [body.query]]) {
     await lookupError(await search({ ...body, query }), 422);
   }
@@ -4190,9 +4210,7 @@ test("Partner Lookup rejects invalid JSON, email queries and caller-supplied aut
     headers: { "content-type": "application/json", authorization: credentials } }), 422);
   await lookupError(await issuer.request(searchPath, { method: "POST", body: JSON.stringify(body),
     headers: { authorization: credentials } }), 422);
-  for (const value of [issuer.clientSecret, credentials, body.actor_access_token, "actor_access_token", "private@example.test", "New_WRITER"]) {
-    assert.ok(!issuer.logs().includes(value));
-  }
+  assertPrivateLogs();
 });
 
 for (const loss of ["revocation", "expiry"]) {
@@ -4275,7 +4293,7 @@ test("Partner Lookup shares the partner limit across actors and workers and expi
 });
 
 test("Partner Lookup fails closed without quota storage and records only aggregate search outcomes", async t => {
-  const { db, issuer, credentials, body, search } = await lookupFixture(t);
+  const { db, body, search, assertPrivateLogs } = await lookupFixture(t);
   await db.query("REVOKE INSERT ON partner_lookup_limits FROM login_web");
   await lookupError(await search(), 503);
   await db.query("GRANT INSERT ON partner_lookup_limits TO login_web");
@@ -4292,10 +4310,7 @@ test("Partner Lookup fails closed without quota storage and records only aggrega
     ]);
     return true;
   }, "Expected aggregate status counts");
-  for (const value of [body.actor_access_token, credentials, issuer.clientSecret, "actor_access_token",
-    "@missing", "New_WRITER", "New Writer", "secret@example.test", subject, targetSubject]) {
-    assert.ok(!issuer.logs().includes(value));
-  }
+  assertPrivateLogs("@missing", "secret@example.test");
 });
 
 test("Partner Lookup rejects another issuer's token for the same client ID and Account UUID", async t => {
@@ -4315,4 +4330,34 @@ test("Partner Lookup rejects another issuer's token for the same client ID and A
     headers: { "content-type": "application/json", authorization: basic("partner", other.clientSecret) },
   }), 403);
   assert.notEqual(issuer.clientSecret, other.clientSecret);
+});
+
+test("Partner Lookup waits for a pending token revocation even when its grant survives", async t => {
+  const { db, body, search } = await lookupFixture(t);
+  const result = await blockedRequest(db, lock => lock.query(
+    "DELETE FROM oidc_objects WHERE model = 'AccessToken' AND id = $1", [body.actor_access_token]), search);
+  await lookupError(result, 401);
+});
+
+test("Partner Lookup honors a concurrent withdrawal of display name sharing", async t => {
+  const { db, issuer, search } = await lookupFixture(t);
+  const result = await blockedRequest(db, lock => lock.query(
+    "UPDATE global_accounts SET share_display_name = false WHERE account_id = $1", [targetSubject]), search);
+  assert.deepEqual(await result.json(), { matches: [
+    { iss: issuer.origin, sub: targetSubject, username: "new_writer", display_name: null },
+  ], refine: false });
+});
+
+test("Partner Lookup accepts the same form-encoded unpadded Basic credentials as the token endpoint", async t => {
+  const { issuer, config, search, credentials } = await lookupFixture(t, { allowRenewal: true, clientSecret: secret() + "a+" });
+  const authorization = credentials.replace(/=+$/, "");
+  assert.notEqual(authorization, credentials);
+  const renewed = await issuer.request(config.serverMetadata().token_endpoint!, {
+    method: "POST", headers: { authorization },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: issuer.issued[0] }),
+  });
+  assert.equal(renewed.status, 200);
+  const { access_token } = await renewed.json();
+  const response = await search({ actor_access_token: access_token, query: "@new_writer" }, authorization);
+  assert.equal(response.status, 200);
 });

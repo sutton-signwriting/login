@@ -59,19 +59,21 @@ function readIssuerFile(path: string, origin: string): IssuerFile {
   const host = new URL(origin).hostname.replace(/\.$/, "");
   const staging = host === stagingHost;
   for (const client of file.clients) {
-    const destinations = [client.redirectUri, client.postLogoutUri];
+    const destinations = [new URL(client.redirectUri), new URL(client.postLogoutUri)];
     if (client.allowPartnerLookup === true && host === "login.signwriting.org" &&
-        (stagingPartnerOrigin(client.site) || destinations.some(uri => new URL(uri).origin !== "https://" + client.site))) {
+        destinations.some(destination => {
+          const hostname = destination.hostname.replace(/\.$/, "");
+          return hostname === stagingHost || stagingPartnerOrigin(hostname) || destination.origin !== "https://" + client.site;
+        })) {
       throw Error("Invalid production lookup partner.");
     }
-    if (staging && destinations.some(uri =>
-      new URL(uri).origin !== stagingPartnerOrigin(client.site))) throw Error("Invalid staging partner.");
+    if (staging && destinations.some(uri => uri.origin !== stagingPartnerOrigin(client.site))) throw Error("Invalid staging partner.");
     const logout = new URL(client.backchannelLogoutUri);
     if (logout.hostname !== "127.0.0.1" || !["http:", "https:"].includes(logout.protocol) ||
         logout.username || logout.password || logout.hash) throw Error("Invalid loopback logout URI.");
     client.backchannelLogoutUri = logout.href;
     if (!client.id || client.id === grantManagementClient || !isRegisteredSite(client.site) || typeof client.secret !== "string" || client.secret.length < 32 ||
-      !destinations.every(uri => new URL(uri).protocol === "https:")) {
+      !destinations.every(uri => uri.protocol === "https:")) {
       throw Error("Invalid OIDC partner registration.");
     }
   }

@@ -1,4 +1,5 @@
 import { json, Router, type ErrorRequestHandler, type Response } from "express";
+import { inProviderTransaction } from "./token-transaction.js";
 import { digest } from "../accounts/proofs.js";
 import { handleError } from "../accounts/handles.js";
 import type Provider from "oidc-provider";
@@ -9,7 +10,8 @@ async function authenticateClient(issuer: Provider, header: string | undefined) 
   const encoded = /^Basic +([A-Za-z0-9+/]+={0,2})$/i.exec(header ?? "")?.[1];
   if (!encoded) return;
   const bytes = Buffer.from(encoded, "base64");
-  if (bytes.toString("base64") !== encoded) return;
+  const padded = bytes.toString("base64");
+  if (encoded !== padded && encoded !== padded.replace(/=+$/, "")) return;
   const credentials = bytes.toString();
   const separator = credentials.indexOf(":");
   if (separator < 1) return;
@@ -34,7 +36,7 @@ async function liveActor(issuer: Provider, clientId: string, value: unknown) {
   if (!token || token.clientId !== clientId || !token.scopes.has("openid") || token.aud !== undefined) return;
   const grant = await issuer.Grant.find(token.grantId);
   if (grant?.clientId === clientId && grant.accountId === token.accountId &&
-      grant.getOIDCScopeFiltered(["openid"]) && !token.isExpired) return token.accountId;
+      grant.getOIDCScopeFiltered(["openid"]) && !token.isExpired) return { token, grant };
 }
 
 function unauthorized(response: Response) {
@@ -94,7 +96,7 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
       response.status(403).json({ error: "forbidden" });
       return;
     }
-    const retry = await retryAfter(actor, client.clientId);
+    const retry = await retryAfter(actor.token.accountId, client.clientId);
     if (retry) {
       response.set("Retry-After", String(retry)).status(429).json({ error: "rate_limited" });
       return;
@@ -103,13 +105,27 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
     if (request.originalUrl.includes("?") || Object.keys(request.body).length !== 2 ||
         !query.startsWith("@") || handleError(query.slice(1))) return invalidRequest(response);
     const handle = query.slice(1).toLowerCase();
-    const { rows } = await pool.query(`
-      SELECT account_id AS sub, username,
-        CASE WHEN share_display_name AND display_name !~ '[^[:space:]]@[^[:space:]]' THEN display_name END AS display_name
-      FROM global_accounts WHERE username COLLATE "C" = $1
-    `, [handle]);
-    if (await liveActor(issuer, client.clientId, request.body.actor_access_token) !== actor) return unauthorized(response);
-    response.json({ matches: rows.map(row => ({ iss: issuer.issuer, ...row })), refine: false });
+    const result = await inProviderTransaction(pool, async db => {
+      const { rows } = await db.query(`
+        SELECT account_id AS sub, username,
+          CASE WHEN share_display_name AND display_name !~ '[^[:space:]()<>,:;]@[^[:space:]()<>,:;]'
+            THEN display_name END AS display_name
+        FROM global_accounts WHERE username COLLATE "C" = $1 FOR SHARE
+      `, [handle]);
+      // Preserve the handle and sharing choice during validation. Lock the
+      // grant before the token, as in revocation, which may leave the grant intact.
+      const { token } = actor;
+      const locked = await db.query(`
+        SELECT model FROM oidc_objects
+        WHERE (model = 'Grant' AND id = $1) OR (model = 'AccessToken' AND id = $2)
+        ORDER BY model DESC FOR SHARE
+      `, [token.grantId, token.jti]);
+      if (locked.rowCount !== 2) return;
+      const live = await liveActor(issuer, client.clientId, token.jti);
+      if (live?.token.accountId === token.accountId && live.token.grantId === token.grantId) return { rows, live };
+    });
+    if (!result || result.live.token.isExpired || result.live.grant.isExpired) return unauthorized(response);
+    response.json({ matches: result.rows.map(row => ({ iss: issuer.issuer, ...row })), refine: false });
   });
   const unavailable: ErrorRequestHandler = (_error, _request, response, _next) => {
     response.status(503).json({ error: "unavailable" });
