@@ -5,7 +5,7 @@
 {% block card %}
   <main>
     {% include "registration-ribbon.njk" %}
-    <h1>{{ messages.checkMailbox }}</h1>
+    <h1>{{ title if problem else messages.checkMailbox }}</h1>
     {% if email %}<p>{{ messages.email if problem else messages.codeIntro }} <strong><bdi>{{ email }}</bdi></strong></p>{% endif %}
     {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
     {% if problem or error %}

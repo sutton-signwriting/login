@@ -6,6 +6,19 @@ import { Pool } from "pg";
 import { startLogin } from "../../src/server.js";
 import { importTestPlaces, testPostgres } from "./postgres.js";
 
+export function deliveryHold() {
+  const events = new EventEmitter();
+  const started = once(events, "started", { signal: AbortSignal.timeout(5000) });
+  const released = once(events, "released", { signal: AbortSignal.timeout(10000) });
+  return {
+    started, release: () => events.emit("released"),
+    async wait() {
+      events.emit("started");
+      await released;
+    },
+  };
+}
+
 export async function accountFixture(t: TestContext, withPlaces = false,
   prepareWebRole?: (owner: Pool) => Promise<string>, database?: "login_test") {
   const { config, psql } = await testPostgres(t);
@@ -18,15 +31,18 @@ export async function accountFixture(t: TestContext, withPlaces = false,
   if (withPlaces) importTestPlaces(config);
   const mailbox: { to: string; text: string }[] = [];
   const delivery = new EventEmitter();
-  let mailAvailable = true;
+  let mailError: Error | undefined;
+  const holds: (() => Promise<void>)[] = [];
   let time = Date.parse("2026-12-12T12:00:00Z");
   const webConfig = prepareWebRole ? { ...config, user: await prepareWebRole(pool) } : config;
   const server = startLogin(0, webConfig, {
     origin: "https://login.example.test", now: () => new Date(time),
     sendMail: async (message) => {
-      if (!mailAvailable) {
+      const hold = holds.shift();
+      if (hold) await hold();
+      if (mailError) {
         delivery.emit("unavailable");
-        throw new Error("Synthetic mail outage");
+        throw mailError;
       }
       mailbox.push(message);
       delivery.emit("mail");
@@ -64,7 +80,12 @@ export async function accountFixture(t: TestContext, withPlaces = false,
   }
   return {
     config, psql, pool, mailbox, origin, post, signup, startRegistration, register, advance(ms: number) { time += ms; },
-    setMailAvailable(value: boolean) { mailAvailable = value; },
+    setMailAvailable(value: boolean, error = new Error("Synthetic mail outage")) { mailError = value ? undefined : error; },
+    holdNextDelivery() {
+      const hold = deliveryHold();
+      holds.push(hold.wait);
+      return hold;
+    },
     nextFailedDelivery() { return once(delivery, "unavailable", { signal: AbortSignal.timeout(5000) }); },
     async waitForMail(count: number) {
       const signal = AbortSignal.timeout(15_000);

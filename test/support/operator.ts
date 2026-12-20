@@ -20,10 +20,13 @@ export async function operatorFixture(t: TestContext, config: PoolConfig) {
     syncBuiltinESMExports();
     globalThis.fetch = async (url, init) => {
       if (url !== "https://api.resend.com/emails") throw Error("Unexpected mail transport");
+      if (process.env.TEST_MAIL_FAILURE) return Response.json({ name: "daily_quota_exceeded" }, { status: 429 });
       appendFileSync(process.env.TEST_MAILBOX, init.body + "\\n");
       return new Response("{}", { status: 200 });
     };`);
+  let failMail = false;
   return {
+    setMailFailure(value: boolean) { failMail = value; },
     async lastMail() {
       const lines = (await readFile(mailbox, "utf8")).trim().split("\n");
       return JSON.parse(lines.at(-1)!) as { to: string; text: string };
@@ -33,7 +36,7 @@ export async function operatorFixture(t: TestContext, config: PoolConfig) {
       return spawnSync(process.execPath, ["--import", capture, "dist/src/operator.js", ...args], { encoding: "utf8", timeout: 10000,
         env: { ...process.env, PATH: root + ":" + process.env.PATH, TEST_JOURNAL: journal,
           LOGIN_OIDC_FILE: "", LOGIN_ORIGIN: "https://login.example.test", LOGIN_MAIL_FROM: "login@example.test",
-          RESEND_API_KEY: "synthetic-mail-key", TEST_MAILBOX: mailbox, DATABASE_URL: "", PGHOST: config.host, PGUSER: config.user, PGDATABASE: config.database,
+          RESEND_API_KEY: "synthetic-mail-key", TEST_MAILBOX: mailbox, TEST_MAIL_FAILURE: failMail ? "1" : "", DATABASE_URL: "", PGHOST: config.host, PGUSER: config.user, PGDATABASE: config.database,
           PGPORT: String(config.port) } });
     },
   };

@@ -90,8 +90,12 @@ CREATE TABLE IF NOT EXISTS email_change_notices (
   recipient text NOT NULL,
   subject text NOT NULL,
   body text NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
   next_attempt timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE email_change_notices ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE email_change_notices ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS email_notice_due ON email_change_notices (next_attempt);
 
 -- For operator review only. A former address is never a sign-in or reset identifier.

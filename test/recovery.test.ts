@@ -422,8 +422,7 @@ test("an unavailable old mailbox leaves the switch committed and its notice read
   assert.equal((await login(f, email)).status, 303);
   assert.equal((await login(f, owner)).status, 401);
   f.setMailAvailable(true);
-  // Make the durable retry due now rather than waiting for the one-minute delivery lease.
-  await f.pool.query("UPDATE email_change_notices SET next_attempt = now()");
+  f.advance(60_000);
   await f.waitForMail(3);
   assert.equal(f.mailbox[2].to, owner);
   await waitUntil(async () => (await f.pool.query("SELECT 1 FROM email_change_notices")).rowCount === 0);

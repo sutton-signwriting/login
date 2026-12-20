@@ -102,7 +102,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
   const telemetryFile = process.env.LOGIN_TELEMETRY_FILE;
   if (telemetryFile) app.use(activityTelemetry(pool, telemetryFile));
   const sendMail = options.sendMail ?? sendTransactionalMail;
-  const notices = new EmailChangeNotices(pool, sendMail);
+  const notices = new EmailChangeNotices(pool, sendMail, now);
   const deliverNotice = (id?: string) => track(notices.deliver(id));
   const grants = new DelegatedGrants(pool, now);
   const directory = new Directory(pool, grants, origin ? new URL(origin).hostname : "login.signwriting.org", now);

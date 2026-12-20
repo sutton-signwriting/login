@@ -63,7 +63,7 @@ async function matchingCredential<T extends { password_hash: string }>(credentia
 
 // The caller holds the Global Account lock and commits the notice with the switch.
 export async function switchVerifiedEmail(client: PoolClient, accountId: string, oldAddress: string, recipient: string,
-  subject: string, notice: string) {
+  subject: string, notice: string, createdAt = new Date()) {
   await client.query(`
     UPDATE global_accounts SET verified_email = $2, credential_version = credential_version + 1
     WHERE account_id = $1
@@ -72,8 +72,8 @@ export async function switchVerifiedEmail(client: PoolClient, accountId: string,
     INSERT INTO former_account_emails (email_hash, account_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
   `, [digest(oldAddress), accountId]);
   const result = await client.query<{ notice_id: string }>(`
-    INSERT INTO email_change_notices (recipient, subject, body) VALUES ($1, $2, $3) RETURNING notice_id
-  `, [oldAddress, subject, notice]);
+    INSERT INTO email_change_notices (recipient, subject, body, created_at, next_attempt) VALUES ($1, $2, $3, $4, $4) RETURNING notice_id
+  `, [oldAddress, subject, notice, createdAt]);
   return result.rows[0].notice_id;
 }
 
@@ -167,6 +167,10 @@ export class Accounts {
     return { token, code };
   }
 
+  async discardRegistration(token: string) {
+    await this.pool.query("DELETE FROM pending_registrations WHERE token_hash = $1", [digest(token)]);
+  }
+
   async pendingRegistration(token: string) {
     const now = this.now();
     const { rows: [pending] } = await tokenDatabase(this.pool).query<{ email: string; expired: boolean }>(`
@@ -207,13 +211,22 @@ export class Accounts {
       if (submission.action !== "verify") {
         const firstEmail = pending.code_history_email ?? pending.email;
         const { code, tags } = replacementCode(token, firstEmail, pending.issued_code_tags ?? [pending.code_digest]);
-        const expires = new Date(now.getTime() + verificationLifetime);
+        // Reserve the draw under lock, but keep the delivered proof usable during the network call.
         await db.query(`
-          UPDATE pending_registrations SET code_digest = $2, expires_at = $3, email = $4,
-            code_history_email = $5, issued_code_tags = $6
-          WHERE token_hash = $1
-        `, [tokenHash, registrationDigest(token, email, code), expires, email, firstEmail, tags]);
-        return { status: "renewed", email, code, token } as const;
+          UPDATE pending_registrations SET code_history_email = $2, issued_code_tags = $3 WHERE token_hash = $1
+        `, [tokenHash, firstEmail, tags]);
+        const activate = async () => {
+          // Only the latest request can replace the code. Never revive a spent or exhausted registration.
+          const sentAt = this.now();
+          const updated = await this.pool.query(`
+            UPDATE pending_registrations SET email = $3, code_digest = $4, expires_at = $5
+            WHERE token_hash = $1 AND cardinality(issued_code_tags) = $2
+              AND expires_at > $6 AND failed_attempts < $7
+          `, [tokenHash, tags.length, email, registrationDigest(token, email, code),
+            new Date(sentAt.getTime() + verificationLifetime), registrationCutoff(sentAt), registrationPolicy.attemptLimit]);
+          return updated.rowCount === 1;
+        };
+        return { status: "renewed", email, code, token, activate } as const;
       }
       if (pending.expires_at <= now) return { status: "expired", email } as const;
       const { code } = submission;
@@ -238,6 +251,10 @@ export class Accounts {
       if (!session) throw Error("Could not start registration session.");
       return { status: "verified", session, id: created.account_id } as const;
     });
+  }
+
+  async discardRecoveryToken(token: string) {
+    await this.pool.query("DELETE FROM account_recovery_tokens WHERE token_hash = $1", [digest(token)]);
   }
 
   async requestPasswordReset(email: string, interactionUid?: string) {
@@ -390,7 +407,7 @@ export class Accounts {
       await this.clearEmailChanges(db, owner.account_id);
       await db.query("SAVEPOINT switch_address");
       try {
-        return await switchVerifiedEmail(db, owner.account_id, status.active, status.pending, subject, notice);
+        return await switchVerifiedEmail(db, owner.account_id, status.active, status.pending, subject, notice, this.now());
       } catch (error) {
         if (!(error instanceof Error && "constraint" in error && error.constraint === "global_accounts_verified_email_key")) throw error;
         // Keep the proof spent even if another account acquired the address first.

@@ -33,7 +33,12 @@ export async function reviewRecovery(db: PoolClient, command: RecoveryCommand) {
     await db.query(`UPDATE account_recovery_cases SET status = 'awaiting-mailbox', account_id = $2, assessed_version = $3,
       mailbox_verified = false, mailbox_proof_hash = $4, proof_expires_at = clock_timestamp() + $5 * interval '1 millisecond' WHERE case_id = $1`,
     [command.target, id, account.credential_version, digest(token), verificationLifetime]);
-    await sendTransactionalMail({ to: review.contact_email, subject: messages.verifyRecoveryMailbox, text: messages.recoveryMailboxIntro + "\n\n" + link.href });
+    try {
+      await sendTransactionalMail({ to: review.contact_email, subject: messages.verifyRecoveryMailbox, text: messages.recoveryMailboxIntro + "\n\n" + link.href });
+    } catch (error) {
+      console.error(messages.mailUnavailable);
+      throw error; // The audit operation rolls back the undelivered proof.
+    }
     return "awaiting-mailbox";
   }
   if (review.status !== "awaiting-mailbox" || !review.mailbox_verified || account.credential_version !== review.assessed_version) return "refused";

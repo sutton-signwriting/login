@@ -292,6 +292,7 @@
   "wrongCode": "Check the code in the latest message or request a new code.",
   "verifyResult": "We couldn’t verify this code. Start registration again.",
   "signInFailed": "Unable to sign in with those details.",
+  "mailUnavailable": "We couldn’t send the email right now. Please try again later.",
   "accountUnavailable": "Account services are temporarily unavailable. Please try again.",
   "accountFormTooLarge": "The submission is too large. Open the form and try again.",
   "tooManyAttempts": "Too many attempts. Try again in 10 minutes.",

@@ -31,6 +31,13 @@ test("only an operator can resolve established ownership after the replacement m
   const active = await openCase();
   run("unresolved", "defer", active, "insufficient-evidence");
   run("refused", "resolve", active);
+  cli.setMailFailure(true);
+  const failed = cli.run("establish", active, account, "corroborated-records");
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Please try again later/);
+  assert.ok(!failed.stderr.includes(replacement));
+  assert.equal((await f.pool.query("SELECT status FROM account_recovery_cases WHERE case_id = $1", [active])).rows[0].status, "unresolved");
+  cli.setMailFailure(false);
   run("awaiting-mailbox", "establish", active, account, "corroborated-records");
   const message = await cli.lastMail();
   assert.equal(message.to, replacement);

@@ -150,11 +150,17 @@ export function accountPages(locale: string, messages: typeof english, render: R
       next();
     };
   }
-  async function sendLink(to: string, path: string, token: string, subject: string, intro: string) {
-    if (!origin) throw new Error("Account email origin is missing.");
-    const link = new URL(base + path, origin);
-    link.searchParams.set("token", token);
-    return sendMail({ to, subject, text: intro + "\n\n" + link.href });
+  async function sendLink(proofs: Accounts | LegacyClaims, to: string, path: string, token: string, subject: string, intro: string) {
+    try {
+      if (!origin) throw new Error("Account email origin is missing.");
+      const link = new URL(base + path, origin);
+      link.searchParams.set("token", token);
+      await sendMail({ to, subject, text: intro + "\n\n" + link.href });
+      return true;
+    } catch {
+      await proofs.discardRecoveryToken(token);
+      return false;
+    }
   }
 
   function passwordError(password: unknown, confirmation: unknown) {
@@ -168,10 +174,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (!email) return page(request, response.status(422), { error: messages.invalidEmail });
     const uid = response.locals.partnerFlow?.uid;
     const token = await accounts.requestPasswordReset(email, uid);
-    if (token) {
-      // Mail service latency and failures must not disclose whether this address has an account.
-      void sendLink(email, uid ? `/partner/${uid}/reset-password` : "/reset-password", token, messages.resetPassword, resetMailIntro)
-        .catch(() => console.error("Password reset email delivery failed."));
+    const path = uid ? `/partner/${uid}/reset-password` : "/reset-password";
+    if (token && !await sendLink(accounts, email, path, token, messages.resetPassword, resetMailIntro)) {
+      return page(request, response.status(503), { email, error: messages.mailUnavailable });
     }
     page(request, response, { email, notice: resetRequested });
   });
@@ -216,12 +221,21 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const error = passwordError(password, confirmation);
     if (error) return page(request, response.status(422), { error });
     const { token, code } = await accounts.register(email, password, locale);
-    await sendRegistrationCode(response, email, token, code);
+    try {
+      await sendRegistrationCode(email, code);
+    } catch {
+      await accounts.discardRegistration(token);
+      return page(request, response.status(503), { email, error: messages.mailUnavailable });
+    }
+    setRegistrationCookie(response, token);
     response.redirect(303, request.baseUrl + "/verify");
   });
 
-  async function sendRegistrationCode(response: Response, email: string, token: string, code: string) {
-    await sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + code });
+  function sendRegistrationCode(email: string, code: string) {
+    return sendMail({ to: email, subject: messages.verify, text: messages.mailIntro + "\n\n" + code });
+  }
+
+  function setRegistrationCookie(response: Response, token: string) {
     response.cookie(registrationCookieName(response), token, {
       httpOnly: true, secure: true, sameSite: "strict", path: "/", maxAge: registrationLifetime,
     });
@@ -260,10 +274,13 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const correction = action === "change" && typeof email === "string" ? email.trim().slice(0, 254) : undefined;
     if (result.status === "renewed") {
       try {
-        await sendRegistrationCode(response, result.email, result.token, result.code);
+        await sendRegistrationCode(result.email, result.code);
       } catch {
-        return page(request, response.status(503), { email: result.email, problem: messages.accountUnavailable });
+        const pending = await accounts.pendingRegistration(result.token);
+        return page(request, response.status(503), { email: pending?.email, correction, problem: messages.mailUnavailable });
       }
+      if (!await result.activate()) return response.redirect(303, request.baseUrl + "/verify");
+      setRegistrationCookie(response, result.token);
       return page(request, response, { email: result.email, notice: messages.latestCode });
     }
     if (result.status === "limited") {
@@ -495,8 +512,10 @@ export function accountPages(locale: string, messages: typeof english, render: R
       });
     }
     const proof = await legacyClaims.requestRecovery(current.id, username, evidence.trim());
-    if (proof) void sendLink(proof.mailbox, "/verify-signpuddle", proof.token, messages.verifySignPuddle, messages.legacyMailIntro)
-      .catch(() => console.error("Legacy recovery email delivery failed."));
+    if (proof && !await sendLink(legacyClaims, proof.mailbox, "/verify-signpuddle", proof.token,
+      messages.verifySignPuddle, messages.legacyMailIntro)) {
+      return page(request, response.status(503), { legacyUsername: username, evidence, error: messages.mailUnavailable });
+    }
     response.redirect(303, base + recoveryPath + "?submitted=1");
   });
   router.get("/verify-signpuddle", async (request, response) => {
@@ -577,8 +596,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     if (result.status === "limited") return page(request, response.status(429), { problem: messages.tooManyAttempts });
     if (result.status === "denied") return show(401, { email, error: messages.checkCurrentPassword });
     if (result.token) {
-      void sendLink(email, "/verify-email-change", result.token, messages.verifyEmailChange, messages.changeMailIntro)
-        .catch(() => console.error("Email change verification delivery failed."));
+      const sent = await sendLink(accounts, email, "/verify-email-change", result.token, messages.verifyEmailChange, messages.changeMailIntro);
+      if (await accounts.session(session) !== id) return response.redirect(303, signInPath(base, request.path));
+      if (!sent) return show(503, { email, error: messages.mailUnavailable });
     }
     return show(200, { email: "", notice: messages.changeRequested });
   };

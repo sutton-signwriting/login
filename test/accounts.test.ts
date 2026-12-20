@@ -199,7 +199,7 @@ test("a mail outage leaves registration at the form with no access or exposed pa
   assert.equal(unavailable.status, 503);
   assert.equal(unavailable.headers.get("set-cookie"), null);
   const html = await unavailable.text();
-  assert.match(html, /temporarily unavailable/);
+  assert.match(html, /couldn’t send the email right now. Please try again later/);
   assert.match(html, /value="outage@example.test"/);
   assert.ok(!html.includes(password));
   assert.equal((await f.post("login", { email, password })).status, 401);

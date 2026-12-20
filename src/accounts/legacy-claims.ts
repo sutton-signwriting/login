@@ -418,6 +418,10 @@ export class LegacyClaims {
     });
   }
 
+  async discardRecoveryToken(token: string) {
+    await this.pool.query("DELETE FROM legacy_recovery_tokens WHERE token_hash = $1", [digest(token)]);
+  }
+
   async requestRecovery(accountId: string, username: string, evidence: string) {
     return inTransaction(this.pool, async db => {
       const [candidate] = await lockLegacyAccounts(db, [username]);
