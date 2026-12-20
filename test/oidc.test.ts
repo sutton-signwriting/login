@@ -1742,6 +1742,8 @@ test("two partner processes share one renewal and keep tokens out of browser tra
   t.after(() => rm(dir, { recursive: true, force: true }));
   const har = join(dir, "browser.har");
   const ports: number[] = [];
+  const stopWorkers: (() => Promise<void>)[] = [];
+  t.after(() => Promise.all(stopWorkers.map(stop => stop())));
   let worker = 0;
   const { issuer, partner, page, config, advance, start } = await timedPartner(t, true,
     () => ports.length ? ports[worker++ % ports.length] : undefined, har);
@@ -1764,7 +1766,7 @@ test("two partner processes share one renewal and keep tokens out of browser tra
         TEST_CLOCK: String(start + 600_000), PGHOST: partner.database.host, PGUSER: partner.database.user,
         PGDATABASE: partner.database.database, PGPORT: String(partner.database.port) },
     }, chunk => { logs += chunk; });
-    t.after(stop);
+    stopWorkers.push(stop);
     ports.push(port);
   }
   const tab = await page.context().newPage();

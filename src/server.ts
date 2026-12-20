@@ -1,3 +1,4 @@
+import { postgresClients } from "./postgres-clients.js";
 import { partnerLookup } from "./oidc/partner-lookup.js";
 import { LegacyReviews } from "./accounts/legacy-reviews.js";
 import { EmailChangeNotices } from "./accounts/email-change-notices.js";
@@ -27,10 +28,19 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
     connectionTimeoutMillis: 2_000,
     query_timeout: 2_000,
   });
+  const clients = postgresClients();
+  pool.on("connect", clients.connected);
   // PostgreSQL can disconnect an idle client during an outage. The pool removes it.
   pool.on("error", () => {
     console.error("An idle PostgreSQL connection failed.");
   });
+
+  const background = new Set<Promise<unknown>>();
+  function track(task: Promise<unknown>) {
+    background.add(task);
+    const done = () => background.delete(task);
+    void task.then(done, done);
+  }
 
   const app = express();
   app.set("trust proxy", "127.0.0.1");
@@ -50,7 +60,7 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
         throw error;
       });
     };
-    void publishSites().catch(() => console.error("Could not publish registered OIDC sites."));
+    track(publishSites().catch(() => console.error("Could not publish registered OIDC sites.")));
     app.use(async (_request, response, next) => {
       try {
         await publishSites();
@@ -87,16 +97,17 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
       request.headers["x-forwarded-host"] = host;
       next();
     });
-    app.use(partnerLookup(issuer, pool));
+    app.use(partnerLookup(issuer, pool, track));
   }
   const telemetryFile = process.env.LOGIN_TELEMETRY_FILE;
   if (telemetryFile) app.use(activityTelemetry(pool, telemetryFile));
   const sendMail = options.sendMail ?? sendTransactionalMail;
   const notices = new EmailChangeNotices(pool, sendMail);
+  const deliverNotice = (id?: string) => track(notices.deliver(id));
   const grants = new DelegatedGrants(pool, now);
   const directory = new Directory(pool, grants, origin ? new URL(origin).hostname : "login.signwriting.org", now);
   app.use(createPages(new Places(pool), directory, new ActivityMap(pool, now), {
-    accounts, profiles, legacyClaims: new LegacyClaims(pool, now, origin), origin, sendMail, notices,
+    accounts, profiles, legacyClaims: new LegacyClaims(pool, now, origin), origin, sendMail, deliverNotice,
     administration: issuer ? { issuer, pool, grants, reviews: new LegacyReviews(grants, issuer.issuer, now) } : undefined,
   }));
 
@@ -117,24 +128,34 @@ export function startLogin(port: number, database: PoolConfig = {}, options: Acc
       console.error("Inspection cleanup unavailable.");
     }
   }
-  void expireInspections();
-  const inspectionCleanup = setInterval(expireInspections, 60 * 60_000).unref();
+  track(expireInspections());
+  const inspectionCleanup = setInterval(() => track(expireInspections()), 60 * 60_000).unref();
   const retryLogout = oidc && setInterval(() => {
-    void oidc.deliver().catch(() => console.error("Logout delivery storage unavailable."));
+    track(oidc.deliver().catch(() => console.error("Logout delivery storage unavailable.")));
   }, 250).unref();
   const deliverClaim = oidc?.deliverClaim;
   const retryClaims = deliverClaim && setInterval(() => {
-    void deliverClaim().catch(() => console.error("Account Claim delivery will be retried."));
+    track(deliverClaim().catch(() => console.error("Account Claim delivery will be retried.")));
   }, 500).unref();
-  const retryNotices = setInterval(() => {
-    void notices.deliver();
-  }, 10_000).unref();
+  const retryNotices = setInterval(deliverNotice, 10_000).unref();
+
+  async function shutdownDatabase() {
+    await Promise.allSettled(background);
+    await pool.end();
+    await clients.disconnected();
+  }
+  const dispose = server[Symbol.asyncDispose].bind(server);
+  let shutdown: Promise<void>;
+  server[Symbol.asyncDispose] = async () => {
+    await dispose();
+    await shutdown;
+  };
   server.once("close", () => {
     clearInterval(inspectionCleanup);
     clearInterval(retryClaims);
     clearInterval(retryNotices);
     clearInterval(retryLogout);
-    void pool.end();
+    shutdown = shutdownDatabase();
   });
   return server;
 }

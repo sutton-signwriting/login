@@ -9,7 +9,6 @@ import type { LegacyClaims } from "../accounts/legacy-claims.js";
 import { errors, type Provider } from "oidc-provider";
 import type { Pool } from "pg";
 import type { DelegatedGrants } from "../delegated-grants.js";
-import type { EmailChangeNotices } from "../accounts/email-change-notices.js";
 import { Router, urlencoded, type Request, type RequestHandler, type Response, type ErrorRequestHandler } from "express";
 import { Accounts, canonicalEmail, hasPassword, sessionLifetime, type AccountAction } from "../accounts/accounts.js";
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
@@ -48,14 +47,14 @@ export interface AccountPageServices {
   legacyClaims: LegacyClaims;
   origin: string | undefined;
   sendMail: SendMail;
-  notices: EmailChangeNotices;
+  deliverNotice(id: string): void;
   administration?: { issuer: Provider; pool: Pool; grants: DelegatedGrants; reviews: LegacyReviews };
 }
 
 export function accountPages(locale: string, messages: typeof english, render: Render,
   placeOptions: ReturnType<typeof localizedPlaceOptions>, services: AccountPageServices,
   adminLinks: (ReturnType<typeof adminPage>["link"] & { shortcut: AdminShortcut })[]) {
-  const { accounts, profiles, legacyClaims, origin, sendMail, notices, administration } = services;
+  const { accounts, profiles, legacyClaims, origin, sendMail, deliverNotice, administration } = services;
   const base = "/" + locale;
   const { passwordMinimum } = registrationPolicy;
   const passwordHint = messages.passwordMinimum.replace("{minimum}", String(passwordMinimum));
@@ -596,7 +595,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const token = validToken(request.body.token);
     if (token) {
       const id = await accounts.verifyEmailChange(token, messages.emailChanged, messages.emailChangedNotice);
-      if (id) void notices.deliver(id);
+      if (id) deliverNotice(id);
     }
     page(request, response, { notice: messages.changeResult });
   });

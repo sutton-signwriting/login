@@ -1,3 +1,4 @@
+import { postgresClients } from "../../src/postgres-clients.js";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,8 +17,10 @@ export async function testPostgres(t: TestContext) {
     run("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
     running = false;
   };
+  const clients = postgresClients();
   let running = false;
   t.after(async () => {
+    await clients.disconnected();
     if (running) stop();
     await rm(root, { recursive: true, force: true });
   });
@@ -37,7 +40,7 @@ export async function testPostgres(t: TestContext) {
 
   start();
 
-  const config = { host: root, port: databasePort, user: "login_test", database: "postgres" };
+  const config = { host: root, port: databasePort, user: "login_test", database: "postgres", onConnect: clients.connected };
   const psql = (args: string[]) => run("psql", ["-X", "-v", "ON_ERROR_STOP=1",
     "-h", config.host, "-p", String(config.port), "-U", config.user, "-d", config.database, ...args]);
   return { config, start, stop, psql };

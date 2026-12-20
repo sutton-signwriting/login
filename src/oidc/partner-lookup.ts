@@ -180,7 +180,7 @@ async function authorizedLookup(pool: Pool, issuer: Provider, operation: string,
   }
 }
 
-export function partnerLookup(issuer: Provider, pool: Pool) {
+export function partnerLookup(issuer: Provider, pool: Pool, track: (task: Promise<unknown>) => void) {
   const router = Router();
   const retryAfter = lookupQuota(pool);
   const parse = json({ limit: "4kb" });
@@ -188,10 +188,10 @@ export function partnerLookup(issuer: Provider, pool: Pool) {
     router.all("/api/v1/partner/accounts/" + operation, (request, response, next) => {
       response.set("Cache-Control", "no-store");
       if (operation === "search") response.once("finish", () => {
-        void pool.query(`
+        track(pool.query(`
           INSERT INTO partner_search_metrics (status, requests) VALUES ($1, 1)
           ON CONFLICT (status) DO UPDATE SET requests = partner_search_metrics.requests + 1
-        `, [response.statusCode]).catch(() => console.error("Partner search metrics unavailable."));
+        `, [response.statusCode]).catch(() => console.error("Partner search metrics unavailable.")));
       });
       if (request.method !== "POST" || request.is("application/json") === false) return invalidRequest(response);
       parse(request, response, error => error ? invalidRequest(response) : next());
