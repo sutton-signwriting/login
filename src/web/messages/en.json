@@ -184,7 +184,7 @@
   "partnerRenewal": "This site can keep you signed in until your application session expires.",
   "partnerSave": "Save Entry {entry}",
   "partnerRead": "Return to Entry {entry}",
-  "partnerCancel": "Cancel and return to SignPuddle",
+  "partnerCancel": "Cancel and return to {site}",
   "partnerCurrent": "Use current account",
   "partnerContinue": "Continue to {site}",
   "partnerShareId": "Share your account identifier and applicable permissions with this site.",

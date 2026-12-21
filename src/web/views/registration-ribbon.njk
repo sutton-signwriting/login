@@ -1,1 +1,3 @@
-  {% if entrySummary %}<div class="ribbon">{{ entrySummary }} · <bdi>{{ partner }}</bdi></div>{% endif %}
+  {% if partner and loginUrl %}
+    <div class="ribbon">{% if entrySummary %}{{ entrySummary }} · {% endif %}<bdi>{{ partner }}</bdi></div>
+  {% endif %}

@@ -1,7 +1,7 @@
 {% extends "orbit.njk" %}
 {% from "password-field.njk" import passwordField %}
 {% macro finishRegistration(label, destination) %}
-  {% if entrySummary %}
+  {% if partner %}
     <form method="post" action="{{ loginUrl }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button type="submit" name="useCurrent" value="yes">{{ label }}</button>

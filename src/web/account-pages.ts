@@ -14,11 +14,11 @@ import { Accounts, canonicalEmail, hasPassword, sessionLifetime, type AccountAct
 import { sharedProfile, type ProfileFields, type Profiles } from "../accounts/profiles.js";
 import { placeSelectionError, type localizedPlaceOptions } from "./place-options.js";
 import { parseProfileForm, profileError, profileInput, signLanguageCodes } from "./profile-form.js";
-import { partnerInteraction, resetPartnerPassword, verifyPartnerRegistration } from "./partner-interaction.js";
+import { boundInteraction, partnerInteraction, resetPartnerPassword, verifyPartnerRegistration } from "./partner-interaction.js";
 import { signWritingName } from "./signwriting-name.js";
 import type { SendMail } from "../accounts/mail.js";
 import type english from "./messages/en.json";
-import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, tokenPattern, uuid } from "./form-protection.js";
+import { browserToken, sessionCookie, formToken, hasValidFormToken, parseForm, submittedEmail, tokenPattern, uuid } from "./form-protection.js";
 
 const linkingCookie = "__Host-login-linking";
 const registrationCookie = "__Host-login-registration";
@@ -100,11 +100,9 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const pagePath = accountPath(request);
     const step = signupStep(request);
     const login = pagePath === "/login";
-    const credentials = login || pagePath === "/signup" || pagePath === "/reset-password";
     const emailForm = login || pagePath === "/signup" || pagePath === "/forgot-password" || pagePath === "/change-email";
-    const input = emailForm && hasValidFormToken(request, response.locals.partnerFlow?.uid) ? request.body : undefined;
-    const email = typeof input?.email === "string" ? input.email.trim().slice(0, 254) : "";
-    response.send(render({ pagePath, flowBase: response.locals.partnerFlow?.loginUrl ?? base, loginUrl: base + "/login", credentials, email, task: login && returnTask(request),
+    const email = emailForm ? submittedEmail(request, response.locals.partnerFlow?.uid) : "";
+    response.send(render({ pagePath, flowBase: response.locals.partnerFlow?.loginUrl ?? base, loginUrl: base + "/login", email, task: login && returnTask(request),
       switching: switchingAccount(request), passwordMinimum, passwordHint, registrationCodePattern,
       title: titles[pagePath], signupLinking: step === "link", localeQuery: step && signupQueries[step],
       csrf: formToken(request, response, response.locals.partnerFlow?.uid), ...response.locals.partnerFlow, ...fields }));
@@ -120,18 +118,25 @@ export function accountPages(locale: string, messages: typeof english, render: R
     }
     next();
   };
-  const checkOrigin: RequestHandler = (request, response, next) => {
+  // Missing or mismatched interactions must not disclose the site or offer a live form.
+  function rejectInteraction(response: Response, status: number) {
+    const interactionProblem = status === 503 ? messages.accountUnavailable : messages.invalidRequest;
+    response.status(status).send(render({ pagePath: "/login", title: messages.login, interactionProblem }));
+  }
+  function validOrigin(request: Request) {
     const source = request.get("origin");
     const expected = request.secure && origin ? origin : request.protocol + "://" + request.get("host");
     const site = request.get("sec-fetch-site");
     // A no-referrer form can send Origin: null even on a same-origin navigation.
     const redacted = source === "null" && site === "same-origin";
-    if (site === "cross-site" || (source && source !== expected && !redacted)) {
+    return site !== "cross-site" && (!source || source === expected || redacted);
+  }
+  const checkOrigin: RequestHandler = (request, response, next) => {
+    if (!validOrigin(request)) {
       return page(request, response.status(403), { problem: messages.invalidRequest });
     }
     next();
   };
-  routesWithPartner.post("/partner/:uid", checkOrigin);
   router.post(["/login", "/signup", "/verify", "/forgot-password", "/reset-password", "/change-password",
     "/change-email", "/verify-email-change", "/sessions"], checkOrigin);
   router.post(routes.filter(path => path !== "/profile" && path !== "/connect-signpuddle" && path !== "/assist-signpuddle"), parseForm, requireFormToken);
@@ -140,6 +145,11 @@ export function accountPages(locale: string, messages: typeof english, render: R
   // A shared mailbox can submit hundreds of independent radio groups.
   router.post("/connect-signpuddle", urlencoded({ extended: false, limit: "64kb", parameterLimit: 4096 }), requireFormToken);
   router.post("/profile", parseProfileForm, requireFormToken);
+
+  router.post(["/signup", "/forgot-password"], (request, response, next) => {
+    if (response.locals.partnerFlow && request.body.action === "language") return page(request, response);
+    next();
+  });
 
   function throttle(action: AccountAction): RequestHandler {
     return async (request, response, next) => {
@@ -253,6 +263,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   router.get("/verify", async (request, response) => {
     const token = browserToken(request, registrationCookieName(response));
     const pending = token ? await accounts.pendingRegistration(token) : undefined;
+    if (issuer && response.locals.partnerFlow) await boundInteraction(issuer, request, response);
     const error = !pending ? messages.verifyResult : pending.expired ? messages.expiredCode : undefined;
     page(request, response, { email: pending?.email, error });
   });
@@ -323,7 +334,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     response.redirect(303, base + "/" + (task || "account"));
   });
   if (administration) routesWithPartner.use("/partner/:uid", partnerInteraction(
-    administration, accounts, profiles, locale, { signIn, setSession }, messages, render), (request, response, next) => {
+    administration, accounts, profiles, locale, { signIn, setSession, validOrigin, reject: rejectInteraction }, messages, render), (request, response, next) => {
       if (response.locals.standaloneReset) {
         if (request.method !== "GET") return unusableReset(request, response);
       } else if (!response.locals.partnerFlow) return next();
@@ -828,7 +839,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
   });
   const failure: ErrorRequestHandler = (error, request, response, _next) => {
     if (error instanceof errors.SessionNotFound) {
-      if (accountPath(request) !== "/reset-password") return response.sendStatus(400);
+      if (accountPath(request) !== "/reset-password") return rejectInteraction(response, 400);
       delete response.locals.partnerFlow;
       return unusableReset(request, response);
     }

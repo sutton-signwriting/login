@@ -1,5 +1,6 @@
 body { padding-block: 18px; background: #292452 }
-.brand, main { width: min(420px, 100%) }
+body:has(main.identities) { --card-width: 600px }
+.brand, main { width: min(var(--card-width, 420px), 100%) }
 .brand {
   margin: 0;
   padding: 19px;
@@ -14,6 +15,7 @@ main {
   border-radius: 0 0 28px 28px;
   overflow-wrap: anywhere;
 }
+main > h1:first-child { padding-top: 22px }
 .ribbon {
   display: flex;
   align-items: center;

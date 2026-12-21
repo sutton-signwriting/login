@@ -143,7 +143,7 @@
   "partnerRenewal": "يمكن لهذا الموقع إبقاؤك مسجّل الدخول حتى انتهاء جلسة التطبيق.",
   "partnerSave": "حفظ المدخل {entry}",
   "partnerRead": "العودة إلى المدخل {entry}",
-  "partnerCancel": "إلغاء والعودة إلى SignPuddle",
+  "partnerCancel": "إلغاء والعودة إلى {site}",
   "partnerCurrent": "استخدام الحساب الحالي",
   "partnerContinue": "المتابعة إلى {site}",
   "partnerShareId": "شارك معرّف حسابك وصلاحياتك السارية مع هذا الموقع.",

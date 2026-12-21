@@ -59,7 +59,7 @@ export function createPages(places: Places, directory: Directory, activityMap: A
       const home = fields.pagePath === "/account" && !fields.problem;
       const logout = fields.pagePath === "/logout" && !fields.problem;
       const recovery = fields.pagePath === "/recovery-review" || fields.pagePath === "/verify-recovery-mailbox";
-      const template = fields.credentials ? "login.njk"
+      const template = fields.pagePath === "/login" || fields.pagePath === "/signup" || fields.pagePath === "/reset-password" ? "login.njk"
         : fields.pagePath === "/profile" ? "profile.njk"
         : fields.pagePath === "/connect-signpuddle" ? "linked-identities.njk"
         : fields.pagePath === "/assist-signpuddle" ? "assistance.njk"

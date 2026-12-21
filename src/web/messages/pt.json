@@ -143,7 +143,7 @@
   "partnerRenewal": "Este site pode manter a sua sessão iniciada até que a sessão da aplicação expire.",
   "partnerSave": "Salvar entrada {entry}",
   "partnerRead": "Voltar à entrada {entry}",
-  "partnerCancel": "Cancelar e voltar ao SignPuddle",
+  "partnerCancel": "Cancelar e voltar ao {site}",
   "partnerCurrent": "Usar conta atual",
   "partnerContinue": "Continuar para {site}",
   "partnerShareId": "Compartilhe seu identificador de conta e suas permissões aplicáveis com este site.",

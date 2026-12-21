@@ -54,6 +54,12 @@ export function hasValidFormToken(request: Request, interaction?: string) {
     timingSafeEqual(Buffer.from(bindToken(expected, interaction), "hex"), Buffer.from(submitted, "hex"));
 }
 
+export function submittedEmail(request: Request, interaction?: string) {
+  if (!hasValidFormToken(request, interaction)) return "";
+  const email = interaction && request.body.action === "language" ? request.body.retryEmail : request.body.email;
+  return typeof email === "string" ? email.trim().slice(0, 254) : "";
+}
+
 export function uuid(value: unknown) {
   return typeof value === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
     ? value.toLowerCase() : undefined;

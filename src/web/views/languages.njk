@@ -1,13 +1,26 @@
+{% set retry = partner and email and not notice and not consent and not reuse and (formAction or pagePath == "/signup" or pagePath == "/forgot-password") %}
+{% if retry %}
+  <script type="module" src="/assets/orbit/translate-retry.js"></script>
+  <form method="post" id="translate-retry" hidden>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="retryEmail" value="{{ email }}">
+  </form>
+  {% set translationForm = "translate-retry" %}
+{% elif choiceReference %}
+  {% set translationForm = "translate-choices" %}
+{% elif pagePath == "/profile" and fields and not summary %}
+  {% set translationForm = "choose-country" %}
+{% endif %}
 <ul>
   {% for option in locales %}
-  {% if entrySummary %}
-    {% set target = flowBase + pagePath + (localeQuery + "&" if localeQuery else "?") + "language=" + option.bcp47 %}
+  {% if partner or formAction %}
+    {% set target = (formAction or flowBase + pagePath) + (localeQuery + "&" if localeQuery else "?") + "language=" + option.bcp47 %}
   {% endif %}
-  {% if choiceReference or (pagePath == "/profile" and fields and not summary) %}
-  <li><button form="{{ "translate-choices" if choiceReference else "choose-country" }}" name="action" value="language" formaction="{{ target if entrySummary else '/' + option.bcp47 + pagePath + (localeQuery or '') }}"
+  {% if translationForm %}
+  <li><button form="{{ translationForm }}" name="action" value="language" formaction="{{ target if partner else '/' + option.bcp47 + pagePath + (localeQuery or '') }}"
     lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</button></li>
   {% else %}
-  <li><a href="{% if localeLinks %}{{ localeLinks[option.bcp47] }}{% elif entrySummary %}{{ target }}{% elif partner %}{{ formAction }}?language={{ option.bcp47 }}{% else %}/{{ option.bcp47 }}{{ pagePath }}{% if localeQuery %}{{ localeQuery }}{% elif token %}?token={{ token }}{% endif %}{% endif %}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
+  <li><a href="{% if localeLinks %}{{ localeLinks[option.bcp47] }}{% elif partner or formAction %}{{ target }}{% else %}/{{ option.bcp47 }}{{ pagePath }}{% if localeQuery %}{{ localeQuery }}{% elif token %}?token={{ token }}{% endif %}{% endif %}" lang="{{ option.bcp47 }}" dir="{{ option.dir }}"{% if option.code == locale.code %} aria-current="page"{% endif %}>{{ option.native }}</a></li>
   {% endif %}
   {% endfor %}
 </ul>

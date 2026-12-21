@@ -1,7 +1,7 @@
 {% extends "orbit.njk" %}
-{% if notice and entrySummary %}{% set pagePath = "" %}
+{% if notice and partner %}{% set pagePath = "" %}
 {% elif notice %}{% set pagePath = "/login" %}{% set switching = true %}{% endif %}
-{% if entrySummary and token %}{% set localeQuery = "?token=" + token %}
+{% if partner and token %}{% set localeQuery = "?token=" + token %}
 {% elif task %}{% set localeQuery = "?task=" + task %}
 {% elif switching %}{% set localeQuery = "?switch=1" %}{% endif %}
 {% set signup = pagePath == "/signup" %}
@@ -9,7 +9,6 @@
 {% from "password-field.njk" import passwordField %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
-  {% if summary %}<link rel="stylesheet" href="/assets/orbit/partner.css">{% endif %}
   <script defer src="/assets/orbit/password.js"></script>
 {% endblock %}
 {% block card %}
@@ -25,11 +24,13 @@
       </div>
     {% endif %}
     <h1>{{ title }}</h1>
-    {% if consent %}
+    {% if interactionProblem %}
+      <p role="alert" tabindex="-1" autofocus>{{ interactionProblem }}</p>
+    {% elif consent %}
       {% include "consent.njk" %}
     {% elif reuse %}
       <p>{{ messages.loginIntro }} <bdi>{{ partner }}</bdi></p>
-      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+      {% if error %}<p role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
       <form method="post" action="{{ formAction }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button type="submit" name="useCurrent" value="yes">{{ messages.partnerCurrent }}</button>
@@ -44,12 +45,10 @@
         <a href="{{ loginUrl }}">{{ messages.login }}</a>
       </nav>
     {% else %}
-      {% if summary %}
-        <p>{{ messages.loginIntro }} <bdi>{{ partner }}</bdi></p>
-      {% elif signup or reset %}
+      {% if signup or reset %}
         {% if error != passwordHint %}<p>{{ passwordHint }}</p>{% endif %}
       {% else %}
-        <p>{{ messages.loginIntro }}</p>
+        <p>{{ messages.loginIntro }}{% if partner %} <bdi>{{ partner }}</bdi>{% endif %}</p>
       {% endif %}
       <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ flowBase }}{{ pagePath }}{% if not reset %}{{ localeQuery }}{% endif %}{% endif %}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -74,8 +73,8 @@
         {% if signup or reset %}
           <a href="{{ loginUrl }}">{{ messages.login }}</a>
         {% else %}
-          <a href="{{ formAction if summary else base }}/forgot-password">{{ messages.forgotPassword }}</a>
-          {% if not summary or canRegister %}<a href="{{ formAction if canRegister else base }}/signup">{{ messages.signup }}</a>{% endif %}
+          <a href="{{ formAction if partner else base }}/forgot-password">{{ messages.forgotPassword }}</a>
+          {% if not partner or canRegister %}<a href="{{ formAction if canRegister else base }}/signup">{{ messages.signup }}</a>{% endif %}
         {% endif %}
       </nav>
     {% endif %}

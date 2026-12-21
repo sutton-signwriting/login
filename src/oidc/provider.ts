@@ -98,10 +98,10 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     const details = prompt.details;
     prompt.details = async ctx => {
       const original = await details(ctx);
-      if (!ctx.oidc.params?.signpuddle) return original;
+      if (!ctx.oidc.client?.site) return original;
       const token = browserToken(ctx.req, sessionCookie);
       const account = token && await accounts.session(token, "background");
-      return { ...original, loginBinding: loginBinding(ctx.req), loginAccount: account, site: ctx.oidc.client?.site };
+      return { ...original, loginBinding: loginBinding(ctx.req), loginAccount: account, site: ctx.oidc.client.site };
     };
   }
   policy.get("login")!.checks.add(new interactionPolicy.Check("account_session", "Sign in again", "login_required", async ctx => {

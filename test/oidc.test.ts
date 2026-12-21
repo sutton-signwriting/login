@@ -3085,6 +3085,279 @@ async function signPuddleFixture(t: TestContext, javaScriptEnabled = false, site
   return { partner, issuer, config, page, clock, requestEntry, advanceReader(ms: number) { readerTime += ms; } };
 }
 
+function checkPartnerHeaders(headers: Record<string, string>) {
+  assert.match(headers["content-security-policy"], /default-src 'self'/);
+  assert.match(headers["content-security-policy"], /frame-ancestors 'none'/);
+  assert.match(headers["content-security-policy"], /base-uri 'none'/);
+  assert.equal(headers["cross-origin-opener-policy"], "same-origin");
+  assert.match(headers["cache-control"], /no-store/);
+  assert.equal(headers["referrer-policy"], "no-referrer");
+}
+
+async function checkPartnerCard(page: Page) {
+  await page.waitForLoadState();
+  const styles = await page.evaluate(() => ({
+    sheets: Array.from(document.styleSheets, sheet => sheet.href && new URL(sheet.href).pathname),
+    font: getComputedStyle(document.body).fontFamily,
+    backdrop: getComputedStyle(document.body).backgroundColor,
+    card: getComputedStyle(document.querySelector("main")!).backgroundColor,
+    action: getComputedStyle(document.querySelector("button[type=submit]")!).backgroundImage,
+    width: document.documentElement.scrollWidth,
+  }));
+  for (const file of ["orbit.css", "login.css", "partner.css"]) {
+    assert.equal(styles.sheets.filter(path => path === "/assets/orbit/" + file).length, 1, file);
+  }
+  assert.match(styles.font, /Manrope/);
+  assert.equal(styles.backdrop, "rgb(41, 36, 82)");
+  assert.equal(styles.card, "rgb(255, 255, 255)");
+  assert.match(styles.action, /linear-gradient/);
+  assert.equal(styles.width, page.viewportSize()!.width);
+  assert.equal(await page.locator('script[src="/assets/orbit/password.js"]').count(), 1);
+  assert.equal(await page.locator("button[name=cancel]").isVisible(), true);
+}
+
+for (const javaScriptEnabled of [false, true]) {
+  test("plain OIDC sign-in and consent use Orbit without an Entry, JS " + (javaScriptEnabled ? "on" : "off"), async t => {
+    const { page, partner, issuer } = await signPuddleFixture(t, javaScriptEnabled);
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("response", response => {
+      const path = new URL(response.url()).pathname;
+      if (path.startsWith("/assets/orbit/") && !response.ok() && response.status() !== 304) errors.push(path);
+    });
+    await page.setViewportSize(javaScriptEnabled ? { width: 1440, height: 900 } : { width: 390, height: 844 });
+    const response = await page.goto(partner.origin + "/start/login" + (javaScriptEnabled ? "?device=choose&renew=yes" : ""));
+    assert.equal(new URL(page.url()).origin, issuer.origin);
+    checkPartnerHeaders(response!.headers());
+    await checkPartnerCard(page);
+    const main = await page.locator("main").innerText();
+    assert.match(main, /Use your SignWriting account.*test.signpuddle.org/s);
+    assert.doesNotMatch(main, /Entry/);
+    const field = page.getByLabel("Password", { exact: true });
+    assert.equal(await field.getAttribute("type"), "password");
+    assert.equal(await field.evaluate(el => getComputedStyle(el.parentElement!).height), "65px");
+    assert.equal(await page.getByRole("button", { name: "Show password" }).isVisible(), javaScriptEnabled);
+    if (javaScriptEnabled) {
+      await page.getByRole("button", { name: "Show password" }).press("Enter");
+      assert.equal(await field.getAttribute("type"), "text");
+      await page.getByRole("button", { name: "Hide password" }).click();
+      assert.equal(await field.getAttribute("type"), "password");
+    }
+    const interaction = new URL(page.url()).pathname;
+    await page.locator("summary").click();
+    await page.getByRole("link", { name: "العربية" }).click();
+    assert.equal(new URL(page.url()).pathname, interaction.replace("/en/", "/ar/"));
+    assert.equal(await page.locator("html").getAttribute("dir"), "rtl");
+    await checkPartnerCard(page);
+    await page.locator("[name=email]").fill(email);
+    await page.locator("[name=password]").fill(password);
+    await page.getByRole("button", { name: "تسجيل الدخول" }).click();
+    const consent = page.waitForResponse(issuer.origin + "/ar/partner/**");
+    await page.getByRole("button", { name: "التخطي الآن" }).click();
+    checkPartnerHeaders((await consent).headers());
+    await checkPartnerCard(page);
+    assert.equal(await page.locator("[name=password]").count(), 0);
+    assert.equal(await page.getByRole("checkbox").count(), 0);
+    assert.equal(await page.locator("[name=confirmDevice]").isVisible(), javaScriptEnabled);
+    if (javaScriptEnabled) {
+      await page.getByRole("button", { name: "هذا الجهاز غير مشترك" }).click();
+      await checkPartnerCard(page);
+      assert.equal(await page.getByRole("checkbox").isChecked(), false);
+    }
+    await page.locator("summary").click();
+    await page.getByRole("link", { name: "Português (Brasil)" }).click();
+    await checkPartnerCard(page);
+    if (javaScriptEnabled) await page.getByRole("checkbox").check();
+    await page.getByRole("button", { name: "Continuar para test.signpuddle.org" }).click();
+    assert.equal(page.url(), partner.origin + "/account");
+    const [session] = await partner.storedSessions();
+    assert.equal(session.sub, subject);
+    assert.equal(session.remembered, javaScriptEnabled);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("plain OIDC allows a different Global Account at an ordinary sign-in", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  await addOtherWriter(t, issuer.database);
+  await page.goto(issuer.origin + "/en/login");
+  await enterCredentials(page);
+  await page.goto(partner.origin + "/start/login");
+  await enterCredentials(page, "other@example.test");
+  assert.equal(new URL(page.url()).pathname, "/en/profile");
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  assert.equal(page.url(), partner.origin + "/account");
+  await checkRegisteredSubject(page, issuer.origin, partner);
+});
+
+test("plain OIDC outage shows a private Orbit error and leaves the prompt usable", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  await page.goto(partner.origin + "/start/login");
+  issuer.stopDatabase();
+  try {
+    const failure = await page.reload();
+    assert.equal(failure!.status(), 503);
+    checkPartnerHeaders(failure!.headers());
+    assert.equal(await page.getByRole("alert").count(), 1);
+    assert.equal(await page.locator("form").count(), 0);
+    assert.doesNotMatch(await page.locator("body").innerText(), /signpuddle|postgres|Error:/i);
+  } finally {
+    issuer.startDatabase();
+  }
+  await page.reload();
+  await checkPartnerCard(page);
+});
+
+test("plain OIDC cancellation during verification lookup withholds the pending address", async t => {
+  const { page, issuer, partner } = await signPuddleFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await page.goto(partner.origin + "/start/login");
+  const prompt = page.url();
+  await requestWriterCode(page, issuer, /test\.signpuddle\.org/);
+  const csrf = await page.locator("[name=csrf]").first().inputValue();
+  const blocked = await readBlockedQueue(db, page, page.url(),
+    lock => lock.query("LOCK TABLE pending_registrations IN ACCESS EXCLUSIVE MODE"), async () => {
+      const canceled = await page.request.post(prompt, { form: { csrf, cancel: "yes" }, maxRedirects: 0 });
+      assert.equal(canceled.status(), 303);
+    });
+  assert.equal(blocked.status(), 400);
+  assert.doesNotMatch(await blocked.text(), /new-writer|name="code"|name="password"/);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("plain OIDC expiry during device confirmation cannot offer a remembered session", async t => {
+  const { page, issuer, partner, clock } = await signPuddleFixture(t);
+  const db = new Pool({ ...issuer.database, maxUses: 1 });
+  t.after(() => db.end());
+  await page.goto(partner.origin + "/start/login?device=choose");
+  await enterCredentials(page);
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  const csrf = await page.locator("[name=csrf]").first().inputValue();
+  const blocked = await readBlockedQueue(db, page, page.url(),
+    lock => lock.query("SELECT FROM account_sessions FOR UPDATE"),
+    () => issuer.setTime(clock + 601_000), { csrf, confirmDevice: "yes" });
+  assert.equal(blocked.status(), 400);
+  assert.doesNotMatch(await blocked.text(), /name="remember"|name="approve"/);
+  assert.deepEqual(await partner.storedSessions(), []);
+});
+
+test("plain OIDC retries and cancellation stay bound to the original prompt", async t => {
+  const { page, partner } = await signPuddleFixture(t, false, "partner.example.test");
+  const start = partner.origin + "/start/login";
+  await page.goto(start);
+  const prompt = page.url();
+  const csrf = await page.locator("[name=csrf]").first().inputValue();
+  for (const headers of [{ origin: partner.origin }, undefined]) {
+    const denied = await page.request.post(prompt, {
+      headers, form: { email, password, csrf: headers ? csrf : "wrong" }, maxRedirects: 0,
+    });
+    assert.equal(denied.status(), 403);
+    checkPartnerHeaders(denied.headers());
+    const html = await denied.text();
+    assert.match(html, /orbit\/orbit\.css/);
+    assert.ok(!html.includes(email) && !html.includes(password));
+  }
+  const failed = page.waitForResponse(prompt);
+  await enterCredentials(page, email, "wrong synthetic password");
+  assert.equal((await failed).status(), 401);
+  await checkPartnerCard(page);
+  assert.equal(await page.getByRole("alert").count(), 1);
+  assert.equal(await page.getByLabel("Email").inputValue(), email);
+  assert.equal(await page.getByLabel("Password").inputValue(), "");
+  assert.doesNotMatch(await page.content(), /wrong synthetic password/);
+  await page.locator("summary").click();
+  await page.getByRole("button", { name: "Português (Brasil)" }).click();
+  assert.equal(await page.locator("#email").inputValue(), email);
+  await page.locator("summary").click();
+  await page.getByRole("button", { name: "English" }).click();
+  assert.equal(page.url(), prompt);
+  async function cancel() {
+    const post = page.waitForRequest(request => request.method() === "POST");
+    await page.getByRole("button", { name: "Cancel and return to partner.example.test" }).click();
+    assert.doesNotMatch((await post).postData()!, /password|email/);
+    const callback = new URL(page.url());
+    assert.equal(callback.origin + callback.pathname, partner.origin + "/callback");
+    assert.equal(callback.searchParams.get("error"), "access_denied");
+    assert.ok(callback.searchParams.get("state"));
+    assert.equal(callback.searchParams.has("code"), false);
+    assert.deepEqual(await partner.storedSessions(), []);
+  }
+  await cancel();
+  const expired = await page.request.get(prompt);
+  assert.equal(expired.status(), 400);
+  assert.match(await expired.text(), /orbit\/orbit\.css/);
+  await page.goto(start);
+  await enterCredentials(page);
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await cancel();
+});
+
+test("plain OIDC password reset keeps the original request and requires fresh credentials", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t);
+  await page.goto(partner.origin + "/start/login");
+  const prompt = page.url();
+  await requestEntryReset(page);
+  const link = new URL(resetLink(issuer));
+  assert.equal(link.origin + link.pathname, prompt + "/reset-password");
+  await page.goto(link.href);
+  await checkPartnerCard(page);
+  await completeReset(page);
+  assert.equal(await page.getByRole("status").count(), 1);
+  assert.deepEqual(await partner.storedSessions(), []);
+  await page.getByRole("link", { name: "Sign in", exact: true }).click();
+  assert.equal(page.url(), prompt);
+  await enterCredentials(page, email, replacementPassword);
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  assert.equal(page.url(), partner.origin + "/account");
+  assert.equal((await partner.storedSessions())[0].sub, subject);
+});
+
+test("plain OIDC recovery and signup links preserve the interaction and localized return", async t => {
+  const { page, partner, issuer } = await signPuddleFixture(t, true);
+  await page.goto(partner.origin + "/start/login");
+  const prompt = page.url();
+  await page.getByRole("link", { name: "Request a password reset" }).click();
+  assert.equal(page.url(), prompt + "/forgot-password");
+  await checkPartnerCard(page);
+  await page.getByRole("link", { name: "Sign in", exact: true }).click();
+  assert.equal(page.url(), prompt);
+  await page.getByRole("link", { name: "Create account" }).click();
+  assert.equal(page.url(), prompt + "/signup");
+  await checkPartnerCard(page);
+  await page.locator("summary").click();
+  await page.getByRole("link", { name: "Português (Brasil)" }).click();
+  assert.equal(page.url(), prompt.replace("/en/", "/pt-BR/") + "/signup");
+  await page.locator("[name=email]").fill(registeringEmail);
+  await page.locator("[name=password]").fill(password);
+  await page.locator("[name=confirmation]").fill("mismatched synthetic password");
+  const invalid = page.waitForResponse(page.url());
+  await page.getByRole("button", { name: "Criar conta" }).click();
+  assert.equal((await invalid).status(), 422);
+  await checkPartnerCard(page);
+  assert.equal(await page.locator("[name=email]").inputValue(), registeringEmail);
+  assert.equal(await page.locator("[name=password]").inputValue(), "");
+  assert.equal(await page.locator("[name=confirmation]").inputValue(), "");
+  await page.locator("#email").fill("corrected@example.test");
+  await page.locator("[name=password]").fill(password);
+  await page.locator("summary").click();
+  const translate = page.waitForRequest(request => request.method() === "POST");
+  await page.getByRole("button", { name: "English" }).click();
+  assert.doesNotMatch((await translate).postData()!, /password|confirmation/);
+  assert.equal(page.url(), prompt + "/signup");
+  assert.equal(await page.locator("[name=email]").inputValue(), "corrected@example.test");
+  assert.equal(await page.locator("[name=password]").inputValue(), "");
+  await page.getByRole("link", { name: "Sign in", exact: true }).click();
+  const code = await requestWriterCode(page, issuer, /test\.signpuddle\.org/);
+  await page.locator("[name=code]").fill(code);
+  await page.getByRole("button", { name: "Verify email" }).click();
+  await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
+  assert.equal(page.url(), partner.origin + "/account");
+  await checkRegisteredSubject(page, issuer.origin, partner);
+});
+
 test("SignPuddle Entry context comes from the confidential client and survives language changes", async t => {
   const { config, page, requestEntry } = await signPuddleFixture(t);
   const url = await oidc.buildAuthorizationUrlWithPAR(config, {
@@ -3321,6 +3594,7 @@ test("SignPuddle Entry rejects a changed Login session and reuses a direct sign-
   await issuer.setTime(clock + 901_000);
   await page.goto(start);
   assert.equal(await page.locator("[name=password]").count(), 0);
+  await checkPartnerCard(page);
   await page.getByRole("button", { name: "Use current account" }).click();
   await page.getByRole("button", { name: "Continue to test.signpuddle.org" }).click();
   assert.equal((await partner.storedSessions())[0].signedInAt, Math.floor(clock / 1000));
@@ -3481,14 +3755,16 @@ test("SignPuddle Entry stays available for retry and cancellation after oversize
 
 const registeringEmail = "new-writer@example.test";
 
-async function requestWriterCode(login: Page, issuer: Awaited<ReturnType<typeof issuerFixture>>) {
+async function requestWriterCode(login: Page, issuer: Awaited<ReturnType<typeof issuerFixture>>,
+  expectedContext = /(?:Salvar entrada|Save Entry) 42.*test.signpuddle.org/s) {
   await login.getByRole("link", { name: /Create account|Criar conta/ }).click();
   await login.locator("[name=email]").fill(registeringEmail);
   await login.locator("[name=password]").fill(password);
   await login.locator("[name=confirmation]").fill(password);
   await login.getByRole("button", { name: /Create account|Criar conta/ }).click();
   const main = await login.locator("main").innerText();
-  assert.match(main, /(?:Salvar entrada|Save Entry) 42.*test.signpuddle.org/s);
+  assert.match(main, expectedContext);
+  await checkPartnerCard(login);
   assert.doesNotMatch(main, /HistoricalWriter|DeferredWriter|Continue to linking/);
   const message = issuer.mail.at(-1)!;
   assert.equal(message.to, registeringEmail);
@@ -3540,6 +3816,9 @@ test("SignPuddle Entry registration links a selected name and leaves the other f
   await page.goto(partner.origin + "/reader/42");
   const login = await openEntryWindow(page, issuer.origin);
   await registerWriter(login, issuer);
+  await login.setViewportSize({ width: 768, height: 1024 });
+  await login.waitForLoadState();
+  assert.equal((await login.locator(".brand").boundingBox())!.width, (await login.locator("main").boundingBox())!.width);
   assert.match(await login.locator("main").innerText(), /Matches for your verified email \(2\)/);
   await login.getByRole("link", { name: "Continue to linking" }).click();
   await login.getByRole("group", { name: "HistoricalWriter" }).getByLabel("Mine", { exact: true }).check();

@@ -716,6 +716,18 @@ test("direct visits recognize a session and resume only the localized task after
   assert.equal(new URL(page.url()).pathname, "/pt-BR/change-email");
 });
 
+test("rejected account and logout forms show Orbit errors without prompting for credentials", async t => {
+  await using f = await accountFixture(t);
+  for (const path of ["account", "logout"]) {
+    const response = await f.post(path, { csrf: "wrong" });
+    assert.equal(response.status, 403);
+    const html = await response.text();
+    assert.match(html, /orbit\/orbit\.css/);
+    assert.match(html, /role="alert"/);
+    assert.doesNotMatch(html, /name="password"|name="email"/);
+  }
+});
+
 test("Arabic sign-in rejects cross-site submissions and ignores forged return destinations", async t => {
   await using f = await accountFixture(t);
   const email = "local@example.test";

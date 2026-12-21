@@ -31,8 +31,8 @@ button:hover { filter: brightness(.85) }
 nav { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 20px; margin-top: 12px; color: var(--accent); font-size: 14px; font-weight: 700 }
 nav a { padding: 10px 0 }
 nav a.primary { width: 100%; padding: 14px 20px; text-align: center }
-li button[form=translate-choices] { width: 100%; padding: 10px 12px; text-align: start; border-radius: 8px }
-li button[form=translate-choices]:hover { background: #f0effc }
+li button[form^=translate-] { width: 100%; padding: 10px 12px; text-align: start; border-radius: 8px }
+li button[form^=translate-]:hover { background: #f0effc }
 form[hidden] { display: none }
 
 @media (max-width: 610px) {
@@ -93,7 +93,7 @@ main.identities { width: min(100%, 600px); text-align: start }
 .reviews input:focus-visible, .matches input:focus-visible { outline: 3px solid var(--accent) }
 .matches label:has(:checked) { color: var(--accent) }
 .matches [role=status] { margin: 0; font-size: 14px; color: var(--muted) }
-.assistance label.writing { display: grid; gap: 6px; margin-block: 8px; padding: 0 }
+.assistance label.writing { position: static; display: grid; gap: 6px; margin-block: 8px; padding: 0 }
 .assistance .writing :is(input, textarea) {
   font: inherit;
   color: #211e42;

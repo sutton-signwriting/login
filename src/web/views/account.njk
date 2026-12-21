@@ -1,39 +1,32 @@
-{% extends "layout.njk" %}
-{% if resume %}{% set localeQuery = "?resume=" + resume %}{% endif %}
-{% block content %}
+{% extends "orbit.njk" %}
+{% block assets %}
+  <link rel="stylesheet" href="/assets/orbit/login.css">
+{% endblock %}
+{% block card %}
+<main>
   <h1>{{ title }}</h1>
   {% if problem %}
-    <p role="alert">{{ problem }}</p>
-  {% elif notice %}
-    <p role="status">{{ notice }}</p>
-    <p><a href="{{ base }}/login">{{ messages.login }}</a></p>
-    <p><a href="{{ base }}/signup">{{ messages.signup }}</a></p>
+    <p role="alert" tabindex="-1" autofocus>{{ problem }}</p>
+    <nav><a href="{{ base }}/account">{{ messages.account }}</a></nav>
   {% elif pagePath == "/recover-signpuddle" or pagePath == "/verify-signpuddle" %}
-    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if error %}<p role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
     {% if submitted %}<p role="status">{{ messages.legacyRecoveryRequested }}</p>{% endif %}
     {% if pagePath == "/recover-signpuddle" %}<p>{{ messages.disputeGuide }}</p>{% endif %}
-    <form method="post" action="{{ base }}{{ pagePath }}">
+    <form class="assistance" method="post" action="{{ base }}{{ pagePath }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      {% if pagePath != "/verify-signpuddle" %}
-        <p><label>{{ messages.legacyUsername }} <input name="legacyUsername" value="{{ legacyUsername }}" autocomplete="off" required></label></p>
-        <p><label>{{ messages.legacyEvidence }} <textarea name="evidence" maxlength="1000">{{ evidence }}</textarea></label></p>
-        <button>{{ messages.legacyEmailRecovery }}</button>
+      {% if pagePath == "/recover-signpuddle" %}
+        <div class="field">
+          <label for="legacyUsername">{{ messages.legacyUsername }}</label>
+          <input id="legacyUsername" name="legacyUsername" value="{{ legacyUsername }}" autocomplete="off" required>
+        </div>
+        <label class="writing">{{ messages.legacyEvidence }}<textarea name="evidence" maxlength="1000">{{ evidence }}</textarea></label>
+        <button type="submit">{{ messages.legacyEmailRecovery }}</button>
       {% else %}
         <input type="hidden" name="proof" value="{{ proof }}">
-        <button>{{ title }}</button>
+        <button type="submit">{{ title }}</button>
       {% endif %}
     </form>
-    <p><a href="{{ base }}/connect-signpuddle">{{ messages.linkedIdentities }}</a></p>
-  {% elif consent %}
-    {% include "consent.njk" %}
-  {% else %}
-    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-    <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ base }}{{ pagePath }}{% endif %}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <p><label>{{ messages.email }} <input type="email" name="email" value="{{ email }}" autocomplete="username" required></label></p>
-      <p><label>{{ messages.password }} <input type="password" name="password" autocomplete="current-password" required></label></p>
-      <button>{{ title }}</button>
-    </form>
-    {% if pagePath == "/login" %}<p><a href="{{ base }}/forgot-password">{{ messages.forgotPassword }}</a></p>{% endif %}
+    <nav><a href="{{ base }}/connect-signpuddle">{{ messages.linkedIdentities }}</a></nav>
   {% endif %}
+</main>
 {% endblock %}

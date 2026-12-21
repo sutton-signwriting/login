@@ -1,6 +1,7 @@
 {% extends "orbit.njk" %}
 {% block assets %}
   <link rel="stylesheet" href="/assets/orbit/login.css">
+  {% if partner %}<script defer src="/assets/orbit/password.js"></script>{% endif %}
 {% endblock %}
 {% block card %}
   <main>
