@@ -30,7 +30,10 @@ function handleOversizedForm(renderError: () => string): ErrorRequestHandler {
 export function createPages(places: Places, directory: Directory, activityMap: ActivityMap, services: AccountPageServices) {
   const { accounts, administration } = services;
   const pages = Router();
-  pages.use("/assets/orbit", serveStatic(fileURLToPath(new URL("./views/orbit/", import.meta.url))));
+  const orbit = fileURLToPath(new URL("./views/orbit/", import.meta.url));
+  pages.use("/assets/orbit", serveStatic(orbit));
+  pages.get("/favicon.svg", (_request, response) => response.sendFile("favicon.svg", { root: orbit }));
+  pages.get("/favicon.ico", (_request, response) => response.type("image/x-icon").sendFile("favicon.ico", { root: orbit }));
   pages.use("/assets/signwriting", signWritingAssets());
 
   const namesScript = fileURLToPath(new URL("../assistance-names.js", import.meta.url));

@@ -138,3 +138,32 @@ test("unavailable and oversized Arabic sign-in responses offer a private retry",
     if (!oversized) assert.match(html, /value="retry@example.test"/);
   }
 });
+
+test("Orbit and standard pages link to both public favicons", async () => {
+  await using server = startLogin(0);
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}`;
+
+  const svg = await fetch(base + "/favicon.svg", { redirect: "error" });
+  assert.equal(svg.status, 200);
+  assert.match(svg.headers.get("content-type") ?? "", /^image\/svg\+xml(?:;|$)/);
+  assert.equal(svg.headers.get("cache-control"), "public, max-age=0");
+  assert.match(await svg.text(), /^<svg\b[^>]*xmlns="http:\/\/www.w3.org\/2000\/svg"/);
+
+  const ico = await fetch(base + "/favicon.ico", { redirect: "error" });
+  assert.equal(ico.status, 200);
+  assert.equal(ico.headers.get("content-type"), "image/x-icon");
+  assert.equal(ico.headers.get("cache-control"), "public, max-age=0");
+  const bytes = Buffer.from(await ico.arrayBuffer());
+  assert.deepEqual([...bytes.subarray(0, 6)], [0, 0, 1, 0, 2, 0]);
+  const sizes = [6, 22].map(offset => [bytes[offset], bytes[offset + 1]]);
+  assert.deepEqual(sizes.sort(), [[16, 16], [32, 32]]);
+
+  for (const path of ["/en/", "/ar/form"]) {
+    const html = await (await fetch(base + path)).text();
+    assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg">'));
+    assert.ok(html.includes('<link rel="icon" href="/favicon.ico" sizes="32x32">'));
+  }
+});
