@@ -1,3 +1,4 @@
   {% if partner and loginUrl %}
-    <div class="ribbon">{% if entrySummary %}{{ entrySummary }} · {% endif %}<bdi>{{ partner }}</bdi></div>
+    <div class="ribbon">{% if entrySummary %}{{ entrySummary }} · {% endif %}<bdi>{{ partnerName or partner }}</bdi></div>
+    {% if partnerName %}<p class="partner-site" dir="ltr">{{ partner }}</p>{% endif %}
   {% endif %}

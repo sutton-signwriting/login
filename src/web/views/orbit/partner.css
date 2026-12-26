@@ -1,27 +1,14 @@
-body { padding-block: 18px; background: #292452 }
-body:has(main.identities) { --card-width: 600px }
-.brand, main { width: min(var(--card-width, 420px), 100%) }
-.brand {
-  margin: 0;
-  padding: 19px;
-  justify-content: center;
-  font-size: 21px;
-  background: #4036ab url(sky.svg) center/cover;
-  border-radius: 28px 28px 0 0;
-}
-main {
-  --inset: min(38px, 6vw);
-  padding: 0 var(--inset) 14px;
-  border-radius: 0 0 28px 28px;
-  overflow-wrap: anywhere;
-}
-main > h1:first-child { padding-top: 22px }
+main { overflow-wrap: anywhere }
+main:has(> .ribbon) { padding-top: 0 }
+.partner-site { font-size: 14px; color: var(--muted) }
+.ribbon + .partner-site { margin: -10px 0 14px }
 .ribbon {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  margin: 0 calc(-1 * var(--inset)) 22px;
+  margin: 0 -42px 22px;
+  border-radius: 28px 28px 0 0;
   padding: 14px 18px;
   background: #f3f1ff;
   color: #463aa3;
@@ -31,7 +18,9 @@ main > h1:first-child { padding-top: 22px }
 .ribbon svg { width: 20px; stroke: currentColor; stroke-width: 2; fill: none }
 h1 { font-size: clamp(26px, 7.5vw, 36px) }
 h1 + p, p + p { margin-block: 10px; color: var(--muted) }
-bdi { display: block; color: #211e42; font-weight: 700 }
+@media (max-width: 610px) {
+  .ribbon { margin-inline: -6vw; border-radius: 23px 23px 0 0 }
+}
 form { margin-top: 20px; gap: 13px }
 form.cancel { margin-top: 6px; border-top: 1px solid #e7e5f2 }
 .cancel button, .confirm-device { min-height: 44px; font-size: 14px; font-weight: 700; color: var(--muted) }

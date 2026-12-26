@@ -10,6 +10,8 @@
   {% set translationForm = "translate-choices" %}
 {% elif pagePath == "/profile" and fields and not summary %}
   {% set translationForm = "choose-country" %}
+  {# Save must precede language buttons for implicit submission with Enter. #}
+  <button form="choose-country" type="submit" name="action" value="save" hidden></button>
 {% endif %}
 <ul>
   {% for option in locales %}

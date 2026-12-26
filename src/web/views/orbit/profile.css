@@ -56,8 +56,6 @@ h2 { margin: 0 0 18px; font-size: 21px }
   dd { margin-bottom: 10px }
   dt { font-size: 14px }
 }
-li button { width: 100%; padding: 10px 12px; border-radius: 8px; text-align: start }
-li button:hover { background: #f0effc }
 #handle-hint, #handle-hint ~ small { display: block }
 #handles { grid-column: 1 / -1 }
 #handles p + p { margin-top: 8px }

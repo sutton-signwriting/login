@@ -125,7 +125,7 @@ If another trusted proxy fronts nginx, configure nginx's real-IP module for that
 
 Open `/en/signup` to register with a password of at least 12 characters or `/en/login` to sign in. Enter the six-digit email code in the browser where you started registration. Each code allows five guesses. Account and recovery forms throttle each action to five attempts per canonical email and twenty per IP in a ten-minute window.
 
-Use **Request a password reset** on the sign-in page for a reset link or to open a manual recovery case. On the account page, **Change sign-in email** requires the current password and verification of the proposed address. After a switch, Login sends a notice to the previous address and retries pending notices after a mail outage.
+Use **Forgot password?** on the sign-in page for a reset link or to open a manual recovery case. On the account page, **Change sign-in email** requires the current password and verification of the proposed address. After a switch, Login sends a notice to the previous address and retries pending notices after a mail outage.
 
 Verifying the code signs you in and opens the optional profile. Use **Save** or **Skip for now** to continue to the account page, and **Edit profile** to return later. Choose your preferred UI language by name. Select a sign language and use **Add sign language** for each additional preference, or leave **No preference** selected. The sharing preview reflects the fields the account holder has chosen to share. The preferred UI language is saved for the OIDC `locale` claim.
 
@@ -263,12 +263,16 @@ Apply `db/accounts.sql` and `db/oidc.sql` to the Login database. Import the geog
     "id": "signpuddle",
     "secret": "<random partner-specific client secret>",
     "site": "www.signpuddle.org",
+    "name": "SignPuddle",
+    "homeUrl": "https://www.signpuddle.org/",
     "redirectUri": "https://www.signpuddle.org/auth/callback",
     "postLogoutUri": "https://www.signpuddle.org/signed-out",
     "backchannelLogoutUri": "http://127.0.0.1:3100/oidc/backchannel-logout"
   }]
 }
 ```
+
+Set the optional `name` to a display name without leading or trailing spaces. Login falls back to `site` when it is omitted. Set `homeUrl` to include the partner under **Your apps** on My account. Use an HTTPS URL on the registered site's origin in production or the approved staging origin (for example, `https://test.signpuddle.org/`).
 
 Generate an RSA key of at least 2048 bits and export its private JWK. Generate each cookie key and client secret independently from at least 32 random bytes, encoded as base64url. Each client ID identifies the ID token audience and maps to one operator-registered site. Register exact HTTPS callback and post-logout URIs. Set each client's required `backchannelLogoutUri` to its private HTTP or HTTPS listener on `127.0.0.1`. Reload configuration by restarting the service.
 

@@ -259,7 +259,7 @@ test("Orbit supports correction and resend in Portuguese and password controls i
     assert.match(await page.getByRole("status").innerText({ timeout: 2000 }), /30 minutos/);
     await page.getByText("Alterar e-mail").click();
     await page.locator("input[type=email]").fill(owner);
-    await page.getByRole("button", { name: "Solicitar redefinição de senha" }).click();
+    await page.getByRole("button", { name: "Enviar link de redefinição" }).click();
     const first = lastProof(f);
     await page.getByRole("button", { name: "Reenviar link" }).click();
     assert.equal(f.mailbox.length, 3);
@@ -311,7 +311,7 @@ test("Orbit offers localized lost-mailbox intake without JavaScript", async t =>
     const previous = page.getByLabel("E-mail de acesso anterior");
     const contact = page.getByLabel("E-mail para contato");
     await previous.fill("previous@example.test");
-    const submit = page.getByRole("button", { name: "Solicitar análise para recuperar a conta" });
+    const submit = page.getByRole("button", { name: "Enviar pedido de recuperação" });
     await contact.fill("a".repeat(245) + "@example.test");
     await submit.click();
     assert.equal(await page.getByRole("alert").innerText(), "Informe um e-mail de acesso e um e-mail de contato válidos.");
@@ -342,16 +342,16 @@ test("a holder can reset, change address, and find manual review in forms withou
       await page.goto(f.origin + link.pathname + link.search);
     };
     await page.goto(f.origin + "/en/login");
-    await page.getByRole("link", { name: "Request a password reset" }).click();
+    await page.getByRole("link", { name: "Forgot password?" }).click();
     await page.getByRole("link", { name: /lost access/ }).click();
     await page.getByLabel("Previous sign-in email").fill(owner);
     await page.getByLabel("Email where we can reach you").fill("review@example.test");
-    await page.getByRole("button", { name: "Request account recovery review" }).click();
+    await page.getByRole("button", { name: "Submit recovery request" }).click();
     assert.match(await page.getByRole("status").innerText(), /recorded/);
     await page.getByRole("link", { name: "Sign in" }).click();
-    await page.getByRole("link", { name: "Request a password reset" }).click();
+    await page.getByRole("link", { name: "Forgot password?" }).click();
     await page.getByLabel("Email").fill(owner);
-    await page.getByRole("button", { name: "Request a password reset" }).click();
+    await page.getByRole("button", { name: "Send reset link" }).click();
     await followMail();
     const password = "changed synthetic password";
     await page.getByLabel("New password").fill(password);

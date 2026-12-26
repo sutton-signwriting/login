@@ -20,6 +20,16 @@ h2 {
 h2:dir(rtl) { letter-spacing: normal }
 h2:first-child { margin-top: 0 }
 h2::after { content: ""; flex: 1; border-top: 1px solid #e8e7f2 }
+.rail { display: flex; flex-direction: column }
+.rail form { margin-top: auto; padding-top: 20px }
+.rail button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid #dedced;
+  border-radius: 24px;
+  color: var(--muted);
+}
+.rail button:hover { background: #f5f3ff }
 .identity {
   display: flex;
   gap: 12px;
@@ -77,5 +87,17 @@ dd { margin: 0 0 6px }
   .identity { margin: 14px 0 4px }
   .tasks { margin-top: 20px }
 }
-.tasks a { flex-wrap: wrap }
+.tasks a { position: relative; padding-inline-end: 18px; flex-wrap: wrap }
+.tasks a::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: 5px;
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid;
+  border-right: 2px solid;
+  transform: rotate(45deg);
+  opacity: .65;
+}
+.tasks a:dir(rtl)::after { transform: rotate(-135deg) }
 .tasks a span { background: #eeeaff; font-size: 12px; border-radius: 16px; padding: 3px 9px }

@@ -161,7 +161,10 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
     if ((params.signpuddle && !entry) || partner !== prompt.details.site
       || !client.redirectUriAllowed(String(params.redirect_uri))) return reject(res, 400);
     const summary = entry && (entry.save ? messages.partnerSave : messages.partnerRead).replace("{entry}", entry.number);
-    const cancelLabel = messages.partnerCancel.replace("{site}", entry ? "SignPuddle" : String(partner));
+    const partnerName = client.clientName;
+    const label = (message: string) => message.replace("{site}", () => partnerName || String(partner));
+    const cancelLabel = label(messages.partnerCancel);
+    const continuePartner = label(messages.partnerContinue);
     const consent = prompt.name === "consent";
     const existing = browserToken(req, sessionCookie);
     const authentication = partner && existing ? await accounts.sessionAuthentication(existing) : undefined;
@@ -173,12 +176,12 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
     const canRegister = partner && !session && !authentication && !consent && !requiredAccount(interaction);
     const requestedScopes = new Set(String(params.scope).split(" "));
     const offerRemember = consent && requestedScopes.has(rememberScope);
-    const title = consent ? messages.partnerContinue.replace("{site}", String(partner)) : messages.login;
+    const title = consent ? continuePartner : partner ? label(messages.partnerLogin) : messages.login;
     let privateDevice = prompt.details.privateDeviceConfirmed === true;
     function page(status = 200, error?: string) {
       const email = submittedEmail(req, interaction.uid);
       res.status(status).send(render({ title, summary, reuse: !!reuse, saving: entry?.save, email,
-        canRegister, consent, offerRemember, privateDevice, partner, cancelLabel, formAction: req.baseUrl,
+        canRegister, consent, offerRemember, privateDevice, partner, partnerName, cancelLabel, formAction: req.baseUrl,
         renewsSession: requestedScopes.has("offline_access"), sharesLocale: requestedScopes.has("profile"), pagePath: "/login",
         csrf: formToken(req, res, interaction.uid), error }));
     }
@@ -188,8 +191,8 @@ export function partnerInteraction({ issuer: provider, pool }: Partner,
       const canLink = registered && reuse && (req.query.signup === "offer" || req.query.signup === "link");
       const canRecover = partner && !consent && !reuse;
       if (!(linking ? canLink : recovering ? canRecover : canRegister)) return reject(res, 403);
-      res.locals.partnerFlow = { uid: interaction.uid, loginUrl: req.baseUrl, partner, cancelLabel, entrySummary: summary,
-        continuePartner: messages.partnerContinue.replace("{site}", String(partner)) };
+      res.locals.partnerFlow = { uid: interaction.uid, loginUrl: req.baseUrl, partner, partnerName, cancelLabel,
+        entrySummary: summary, continuePartner };
       return next();
     }
     if (req.method === "GET") return page();

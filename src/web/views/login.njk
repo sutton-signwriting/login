@@ -24,12 +24,13 @@
       </div>
     {% endif %}
     <h1>{{ title }}</h1>
+    {% if formAction and partnerName %}<p class="partner-site" dir="ltr">{{ partner }}</p>{% endif %}
     {% if interactionProblem %}
       <p role="alert" tabindex="-1" autofocus>{{ interactionProblem }}</p>
     {% elif consent %}
       {% include "consent.njk" %}
     {% elif reuse %}
-      <p>{{ messages.loginIntro }} <bdi>{{ partner }}</bdi></p>
+      <p>{{ messages.loginIntro }}</p>
       {% if error %}<p role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
       <form method="post" action="{{ formAction }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -48,12 +49,17 @@
       {% if signup or reset %}
         {% if error != passwordHint %}<p>{{ passwordHint }}</p>{% endif %}
       {% else %}
-        <p>{{ messages.loginIntro }}{% if partner %} <bdi>{{ partner }}</bdi>{% endif %}</p>
+        <p>{{ messages.loginIntro }}</p>
       {% endif %}
       <form method="post" action="{% if formAction %}{{ formAction }}{% else %}{{ flowBase }}{{ pagePath }}{% if not reset %}{{ localeQuery }}{% endif %}{% endif %}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         {% if problem or error %}
-          <p role="alert" tabindex="-1" autofocus>{{ problem or error }}</p>
+          <p role="alert" tabindex="-1" autofocus>
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4v-.2"/>
+            </svg>
+            {{ problem or error }}
+          </p>
         {% endif %}
         {% if reset %}
           <input type="hidden" name="token" value="{{ token }}">
@@ -67,13 +73,13 @@
         {% if signup or reset %}
           {{ passwordField("confirmation", messages.confirmation, messages.showConfirmation, messages.hideConfirmation, passwordMinimum) }}
         {% endif %}
-        <button type="submit">{{ title }}</button>
+        <button type="submit">{{ title if signup or reset else messages.login }}</button>
       </form>
-      <nav>
+      <nav class="login-links">
         {% if signup or reset %}
           <a href="{{ loginUrl }}">{{ messages.login }}</a>
         {% else %}
-          <a href="{{ formAction if partner else base }}/forgot-password">{{ messages.forgotPassword }}</a>
+          <a href="{{ formAction if partner else base }}/forgot-password">{{ messages.forgotPasswordLink }}</a>
           {% if not partner or canRegister %}<a href="{{ formAction if canRegister else base }}/signup">{{ messages.signup }}</a>{% endif %}
         {% endif %}
       </nav>

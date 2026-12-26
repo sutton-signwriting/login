@@ -22,7 +22,7 @@ test("visitors can navigate localized pages and read regional fallback messages"
   assert.match(page, /<html lang="pt-BR" dir="ltr">/);
   assert.match(page, /<h1>Entrar<\/h1>/);
   assert.match(page, /SignWriting Login/);
-  assert.match(page, /href="\/pt-BR\/forgot-password">Solicitar redefinição de senha/);
+  assert.match(page, /href="\/pt-BR\/forgot-password">Esqueceu a senha\?/);
   assert.doesNotMatch(page, /href="[^"]*\/(form|location|map|directory)\b/);
   assert.match(page, /href="\/pt-BR\/signup">Criar conta/);
   const discovery = await fetch(base + "/.well-known/openid-configuration");
@@ -165,5 +165,61 @@ test("Orbit and standard pages link to both public favicons", async () => {
     const html = await (await fetch(base + path)).text();
     assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg">'));
     assert.ok(html.includes('<link rel="icon" href="/favicon.ico" sizes="32x32">'));
+  }
+});
+
+test("Orbit keeps the language list on screen and localized actions readable at narrow widths", async t => {
+  const server = startLogin(0);
+  t.after(() => server[Symbol.asyncDispose]());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  for (const [locale, forgot, reset, submit, note] of [
+    ["en", "Forgot password?", "Send reset link", "Submit recovery request", "An operator will email this address after review."],
+    ["ar", "هل نسيت كلمة المرور؟", "إرسال رابط إعادة التعيين", "إرسال طلب الاسترداد", "سيراسلك المشغّل على هذا البريد بعد المراجعة."],
+    ...["pt", "pt-BR"].map(code => [code, "Esqueceu a senha?", "Enviar link de redefinição",
+      "Enviar pedido de recuperação", "Um operador enviará um e-mail após a análise."]),
+  ]) {
+    const base = `http://127.0.0.1:${address.port}/${locale}`;
+    await page.goto(base + "/login");
+    assert.equal(await page.getByRole("link", { name: forgot }).getAttribute("href"), "/" + locale + "/forgot-password");
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 844 });
+      const [first, second] = await page.locator("main nav a").evaluateAll(links => links.map(link => link.getBoundingClientRect()));
+      assert.ok(first.height >= 44 && second.top >= first.bottom && second.height >= 44);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    }
+    for (const [path, label] of [["forgot-password", reset], ["recovery-review", submit]]) {
+      await page.goto(base + "/" + path);
+      await page.evaluate(() => document.fonts.ready);
+      const button = page.getByRole("button", { name: label, exact: true });
+      assert.ok(await button.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight);
+      }));
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const hint = page.locator("#review-next");
+    assert.equal(await page.locator("#contact-email").getAttribute("aria-describedby"), "review-next");
+    assert.equal(await hint.innerText(), note);
+    assert.ok(await hint.evaluate(el => el.getBoundingClientRect().height <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))));
+    for (const path of ["recovery-review", "signup"]) {
+      await page.goto(base + "/" + path);
+      const summary = page.locator("body > details summary");
+      await summary.press("Enter");
+      const toggle = (await summary.boundingBox())!;
+      const menu = (await page.locator("body > details ul").boundingBox())!;
+      assert.ok(toggle.y < (await page.locator(".brand").boundingBox())!.y);
+      assert.ok(menu.y >= toggle.y + toggle.height && menu.y + menu.height <= 844);
+      assert.ok(menu.x >= 0 && menu.x + menu.width <= 390);
+      assert.ok(locale === "ar" ? toggle.x < 40 : toggle.x + toggle.width > 350);
+      const alignments = await page.locator("body > details li a").evaluateAll(links =>
+        links.map(link => getComputedStyle(link).textAlign));
+      assert.deepEqual(alignments, Array(4).fill(locale === "ar" ? "right" : "left"));
+    }
   }
 });

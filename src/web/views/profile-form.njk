@@ -2,8 +2,6 @@
 {% if error %}<p role="alert">{{ error }}{% if linkLegacy %} <a href="{{ base }}/connect-signpuddle">{{ messages.connectSignPuddle }}</a>{% endif %}</p>{% endif %}
 <form id="choose-country" data-picker="{{ base }}/location" method="post" action="{{ base }}/profile{% if resume %}?resume={{ resume }}{% endif %}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  {# Make Save the default when a text field is submitted with Enter. #}
-  <button type="submit" name="action" value="save" hidden></button>
   <p><label>{{ messages.communityHandle }} <input name="username" value="{{ fields.username }}" dir="ltr" maxlength="32" autocapitalize="none" spellcheck="false" aria-describedby="handle-hint"></label>
     <small id="handle-hint">{{ messages.handleHint }}</small>
     <button name="action" value="handle:">{{ messages.clearHandle }}</button>

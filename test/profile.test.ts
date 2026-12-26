@@ -57,6 +57,11 @@ test("Profile and languages opens the saved profile before editing", async t => 
   await page.getByRole("link", { name: "Descartar alterações" }).click();
   assert.equal(await shared.innerText(), draft);
   assert.doesNotMatch(await page.locator("main").innerText(), /Lua/);
+  await edit.click();
+  await display.fill("Luz");
+  await display.press("Enter");
+  assert.match(await page.getByRole("status").innerText(), /Perfil salvo/);
+  assert.match(await shared.innerText(), /Luz/);
 });
 
 test("a reference outage leaves the saved location intact even on blank submissions", async t => {

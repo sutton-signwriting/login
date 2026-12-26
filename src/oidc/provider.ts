@@ -35,6 +35,8 @@ interface Registration {
   id: string;
   secret: string;
   site: string;
+  name?: string;
+  homeUrl?: string;
   redirectUri: string;
   postLogoutUri: string;
   backchannelLogoutUri: string;
@@ -42,6 +44,8 @@ interface Registration {
   allowPartnerLookup?: boolean;
   receiveClaims?: boolean;
 }
+
+export type LauncherApp = { name: string; homeUrl: string; site: string };
 
 interface IssuerFile {
   jwks: { keys: JWK[] };
@@ -59,6 +63,17 @@ function readIssuerFile(path: string, origin: string): IssuerFile {
   const host = new URL(origin).hostname.replace(/\.$/, "");
   const staging = host === stagingHost;
   for (const client of file.clients) {
+    if (client.name !== undefined && (typeof client.name !== "string" || !client.name || client.name.trim() !== client.name)) {
+      throw Error("Invalid partner name.");
+    }
+    if (client.homeUrl !== undefined) {
+      const allowed = staging ? stagingPartnerOrigin(client.site) : "https://" + client.site;
+      if (typeof client.homeUrl !== "string" || !/^https:\/\/[^/]/i.test(client.homeUrl) || /[\s\\]/.test(client.homeUrl)) {
+        throw Error("Invalid partner home URL.");
+      }
+      const home = new URL(client.homeUrl);
+      if (home.origin !== allowed || home.username || home.password) throw Error("Invalid partner home URL.");
+    }
     const destinations = [new URL(client.redirectUri), new URL(client.postLogoutUri)];
     if (client.allowPartnerLookup === true && host === "login.signwriting.org" &&
         destinations.some(destination => {
@@ -132,7 +147,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
     clockTolerance: 0,
     jwks, adapter: name => postgresAdapter(pool, name),
     clients: [...clients.map(client => ({
-      client_id: client.id, client_secret: client.secret, require_auth_time: true, site: client.site,
+      client_id: client.id, client_name: client.name, client_secret: client.secret, require_auth_time: true, site: client.site,
       allowPartnerLookup: client.allowPartnerLookup === true,
       grant_types: client.allowRenewal === true ? ["authorization_code", "refresh_token"] : ["authorization_code"],
       backchannel_logout_uri: client.backchannelLogoutUri, backchannel_logout_session_required: true,
@@ -258,6 +273,7 @@ function configureIssuer(origin: string, { jwks, cookieKeys, clients }: IssuerFi
   });
   return {
     provider,
+    launcherApps: clients.flatMap(({ name, homeUrl, site }) => homeUrl ? [{ name: name || site, homeUrl, site }] : []),
     deliver: () => deliveries.deliver(provider),
     deliverClaim: receiver && claimDelivery(pool, origin, jwks.keys[0], receiver),
     publishRegisteredSites: () => pool.query(`INSERT INTO oidc_registered_sites (singleton, sites, claim_issuer) VALUES (true, $1, $2)

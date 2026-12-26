@@ -1,3 +1,12 @@
 {
+  "partnerLogin": "Entrar em {site}",
+  "yourApps": "Seus aplicativos",
+  "openApp": "Abrir",
+  "codeHint": "Não feche esta aba ao verificar o e-mail.",
+  "backToLogin": "Voltar para entrar",
+  "forgotPasswordLink": "Esqueceu a senha?",
+  "sendResetLink": "Enviar link de redefinição",
+  "submitRecovery": "Enviar pedido de recuperação",
+  "reviewNext": "Um operador enviará um e-mail após a análise.",
   "welcome": "Bem-vindo ao SignWriting"
 }

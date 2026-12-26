@@ -116,6 +116,12 @@ test("Orbit registration reveals each password independently and keeps code entr
   await page.getByRole("button", { name: "Show password" }).press("Enter");
   assert.equal(await password.getAttribute("type"), "text");
   await page.getByRole("button", { name: "Create account" }).click();
+  assert.equal(await page.locator("#code").getAttribute("aria-describedby"), "code-hint");
+  assert.match(await page.locator("#code-hint").innerText(), /Keep this tab open while checking email/);
+  assert.equal(await page.getByRole("button", { name: "Resend code" }).count(), 1);
+  assert.equal(await page.getByText("Change email", { exact: true }).count(), 1);
+  assert.equal(await page.getByRole("link", { name: "Back to sign in" }).getAttribute("href"), "/en/login");
+  assert.equal(await page.locator('main a[href$="/signup"]').count(), 0);
   await page.locator("body > details > summary").click();
   await page.getByRole("link", { name: "العربية" }).click();
   assert.equal(new URL(page.url()).pathname, "/ar/verify");
@@ -697,6 +703,11 @@ test("direct visits recognize a session and resume only the localized task after
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   assert.equal(await page.getByRole("heading").first().innerText(), "My account");
+  assert.equal(await page.getByRole("heading", { name: "Your apps" }).count(), 0);
+  const details = (await page.getByText("Account details").boundingBox())!;
+  const logout = page.getByRole("button", { name: "Sign out" });
+  assert.ok((await logout.boundingBox())!.y > details.y + details.height + 12);
+  assert.equal(await logout.evaluate(el => getComputedStyle(el).borderStyle), "solid");
   f.advance(8 * 60 * 60_000);
   await page.goto(f.origin + "/en/change-email?token=discard-me");
   assert.equal(new URL(page.url()).pathname, "/en/login");
@@ -709,6 +720,12 @@ test("direct visits recognize a session and resume only the localized task after
   await page.getByRole("button", { name: "Entrar" }).click();
   assert.equal(await page.getByRole("alert").innerText(), "Não foi possível entrar com esses dados.");
   assert.equal(await page.locator(":focus").getAttribute("role"), "alert");
+  const alert = page.getByRole("alert");
+  assert.equal(await alert.locator('svg[aria-hidden="true"]').count(), 1);
+  assert.deepEqual(await alert.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.borderRadius, style.backgroundColor, style.paddingTop];
+  }), ["12px", "rgb(255, 240, 242)", "12px"]);
   assert.equal(await page.getByLabel("E-mail").inputValue(), email);
   assert.equal(await page.getByLabel("Senha").inputValue(), "");
   await page.getByLabel("Senha").fill(password);

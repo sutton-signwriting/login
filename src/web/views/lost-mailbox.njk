@@ -23,12 +23,14 @@
             </div>
             <div class="field">
               <label for="contact-email">{{ messages.contactEmail }}</label>
-              <input id="contact-email" name="contactEmail" type="email" dir="ltr" value="{{ contact }}" autocomplete="email" spellcheck="false" required>
+              <input id="contact-email" name="contactEmail" type="email" dir="ltr" value="{{ contact }}" autocomplete="email" spellcheck="false"
+                aria-describedby="review-next" required>
             </div>
+            <p class="hint" id="review-next">{{ messages.reviewNext }}</p>
           {% else %}
             <input type="hidden" name="token" value="{{ token }}">
           {% endif %}
-          <button type="submit">{{ title }}</button>
+          <button type="submit">{{ messages.submitRecovery if intake else title }}</button>
         </form>
       {% endif %}
     {% endif %}

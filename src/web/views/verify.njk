@@ -17,8 +17,9 @@
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <div class="field">
           <label for="code">{{ messages.verificationCode }}</label>
-          <input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" pattern="{{ registrationCodePattern }}" required>
+          <input id="code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" pattern="{{ registrationCodePattern }}" aria-describedby="code-hint" required>
         </div>
+        <p class="hint" id="code-hint">{{ messages.codeHint }}</p>
         <button type="submit">{{ messages.verify }}</button>
       </form>
       <form class="resend" method="post" action="{{ flowBase }}/verify">
@@ -39,8 +40,7 @@
       </details>
     {% endif %}
     <nav>
-      <a href="{{ flowBase }}/signup">{{ messages.signup }}</a>
-      <a href="{{ loginUrl }}">{{ messages.login }}</a>
+      <a href="{{ loginUrl }}">{{ messages.backToLogin }}</a>
     </nav>
     {% include "partner-cancel.njk" %}
   </main>

@@ -1,3 +1,4 @@
+import type { LauncherApp } from "../oidc/provider.js";
 import { textField } from "../form-text.js";
 import { updateAssistance } from "../accounts/assistance.js";
 import { digest, registrationCodePattern, registrationPolicy, registrationLifetime, resetLifetime, verificationLifetime } from "../accounts/proofs.js";
@@ -42,6 +43,7 @@ function validToken(token: unknown) {
 }
 
 export interface AccountPageServices {
+  launcherApps: LauncherApp[];
   accounts: Accounts;
   profiles: Profiles;
   legacyClaims: LegacyClaims;
@@ -673,7 +675,7 @@ export function accountPages(locale: string, messages: typeof english, render: R
     const location = shared.country && locationName(shared,
       await profilePlaces(shared.country, shared.region ?? ""));
     page(request, response, {
-      shared, location, initials, username, displayName,
+      shared, location, initials, username, displayName, launcherApps: services.launcherApps,
       pending: (await legacyClaims.assistanceStatus(current.id)).pending,
       accountId: current.id, adminLinks: await adminShortcuts(current.id),
       signs: current.profile.signwriting_name && signWritingName(current.profile.signwriting_name),
